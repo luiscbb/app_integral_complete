@@ -25,9 +25,10 @@ Actualizado: 29 de noviembre de 2026, cierre del día.
   masiva. Si se necesita editar legítimamente un recurso protegido, quitar
   solo su atributo de solo lectura y acordar un nuevo respaldo antes de
   reemplazarlo; el atributo no se conserva necesariamente al copiar archivos.
-- El trabajo acumulado se guarda en un commit local de respaldo, sin publicar
-  ni desplegar. La configuración local `.vscode/settings.json` y el archivo
-  temporal `supabase/.temp/cli-latest` quedan fuera del commit, conservados
+- El trabajo acumulado se guardó en Git y se subió a `origin/master`; esto no
+  instaló ni desplegó la aplicación. La configuración local
+  `.vscode/settings.json` y el archivo temporal `supabase/.temp/cli-latest`
+  quedan fuera del commit, conservados
   en el árbol de trabajo. El ZIP de recursos es independiente del commit.
   Continuar mañana con los pendientes de la sección de reanudación; no repetir
   la recuperación si los recursos siguen intactos.
@@ -55,8 +56,9 @@ Actualizado: 29 de noviembre de 2026, cierre del día.
 ## Reanudación para mañana: leer antes de modificar
 
 1. **Conservar el trabajo actual.** El trabajo acumulado quedó en un commit
-   local de respaldo; revisar `git status` para detectar lo que quede fuera y
-   cambios posteriores. No ejecutar `git clean`, restauraciones masivas, resets
+   de respaldo subido a `origin/master`; revisar `git status` para detectar
+   lo que quede fuera y cambios posteriores. No ejecutar `git clean`,
+   restauraciones masivas, resets
    ni reemplazar archivos desde Git. Revisar cada cambio antes de tocarlo.
 2. **No borrar información.** El usuario indicó que aún no hay estadísticas
    que deban conservarse, pero eso no autoriza eliminar tablas, historial,
