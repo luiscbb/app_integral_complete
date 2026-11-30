@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../../core/services/sync_session.dart';
 import '../../../../core/storage/preferences_service.dart';
+import '../../../auth/domain/staff_access.dart';
 import '../../../inventory/data/repositories/product_repository.dart';
 import '../../../inventory/domain/entities/product_entity.dart';
 import '../../../inventory/presentation/widgets/product_sale_card.dart';
@@ -12,9 +15,18 @@ import '../../../sales/data/repositories/stock_reservation_service.dart';
 import '../../../sales/domain/entities/sale_item_entity.dart';
 import '../../../sales/presentation/services/ticket_service.dart';
 import '../../data/personal_client_repository.dart';
+import '../../data/staff_personal_account_adapter.dart';
+import '../../data/staff_personal_account_checkout.dart';
 
 class SpecialClientPage extends StatefulWidget {
-  const SpecialClientPage({super.key});
+  const SpecialClientPage({
+    super.key,
+    this.staffIntegration = false,
+    this.staffModules = const {},
+  });
+
+  final bool staffIntegration;
+  final Set<StaffModule> staffModules;
 
   @override
   State<SpecialClientPage> createState() => _SpecialClientPageState();
@@ -41,18 +53,38 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   final _ticket = TicketService();
   final _prefs = PreferencesService();
   final _searchController = TextEditingController();
+  StaffPersonalAccountAdapter? _staffAdapter;
+  StaffPersonalAccountCheckout? _staffCheckout;
 
   List<ProductEntity> _products = [];
   List<PlayerEntity> _players = [];
   List<PersonalClient> _clients = [];
+  List<StaffPersonalAccountTarget> _transferTargets = const [];
   final Map<String, PersonalCustomerAccount> _openAccounts = {};
   Map<int, double> _reservedStock = {};
   List<SaleItemEntity> _items = [];
+  PendingStaffPersonalAccountCheckout? _pendingCheckout;
   String? _selectedKey;
   String? _selectedName;
   bool _isLoading = true;
   bool _isSaving = false;
   String _search = '';
+
+  bool get _canOpen =>
+      !widget.staffIntegration ||
+      widget.staffModules.contains(StaffModule.personalAccountOpen);
+
+  bool get _canConsume =>
+      !widget.staffIntegration ||
+      widget.staffModules.contains(StaffModule.personalAccountConsume);
+
+  bool get _canCharge =>
+      !widget.staffIntegration ||
+      widget.staffModules.contains(StaffModule.personalAccountCharge);
+
+  bool get _canTransfer =>
+      widget.staffIntegration &&
+      widget.staffModules.contains(StaffModule.personalAccountTransfer);
 
   @override
   void initState() {
@@ -62,6 +94,15 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
         setState(() => _search = _searchController.text.trim().toLowerCase());
       }
     });
+    if (widget.staffIntegration) {
+      final client = Supabase.instance.client;
+      final guard = SyncSessionGuard(client, PreferencesService());
+      _staffAdapter = StaffPersonalAccountAdapter(client, guard.require);
+      _staffCheckout = StaffPersonalAccountCheckout(
+        client: client,
+        requireSession: guard.require,
+      );
+    }
     _load();
   }
 
@@ -74,10 +115,28 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   Future<void> _load() async {
     setState(() => _isLoading = true);
     try {
-      final products = await _productRepository.getAll();
-      final players = await _playerRepository.getAll();
-      final clients = await _clientRepository.getClients();
-      final accounts = await _clientRepository.getOpenAccounts();
+      List<ProductEntity> products;
+      List<PlayerEntity> players;
+      List<PersonalClient> clients;
+      List<PersonalCustomerAccount> accounts;
+      final staffAdapter = _staffAdapter;
+      if (staffAdapter != null) {
+        final data = await staffAdapter.load();
+        products = data.products;
+        players = const [];
+        clients = data.clients;
+        accounts = data.accounts;
+        _transferTargets = data.transferTargets;
+      } else {
+        products = await _productRepository.getAll();
+        players = await _playerRepository.getAll();
+        clients = await _clientRepository.getClients();
+        accounts = await _clientRepository.getOpenAccounts();
+      }
+      PendingStaffPersonalAccountCheckout? pendingCheckout;
+      if (staffAdapter != null && _canCharge) {
+        pendingCheckout = await _staffCheckout!.pending(staffAdapter.capture());
+      }
       _openAccounts.clear();
       for (final account in accounts) {
         _openAccounts[account.clientKey] = account;
@@ -93,6 +152,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
         _players = players;
         _clients = clients;
         _reservedStock = reserved;
+        _pendingCheckout = pendingCheckout;
         if (_selectedKey != null) {
           final account = _openAccounts[_selectedKey];
           _items =
@@ -120,6 +180,48 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     }
   }
 
+  Future<void> _recoverPendingCheckout() async {
+    if (_isSaving || !_canCharge || _staffAdapter == null) return;
+    final session = _staffAdapter!.capture();
+    final pending = _pendingCheckout;
+    setState(() => _isSaving = true);
+    try {
+      final localSaleId = await _staffCheckout!.recover(session);
+      if (localSaleId == null) {
+        if (mounted) setState(() => _pendingCheckout = null);
+        return;
+      }
+      if (pending != null) {
+        await _reservations.setCustomerReservation(pending.clientKey, const []);
+        _openAccounts.remove(pending.clientKey);
+      }
+      if (!mounted) return;
+      setState(() {
+        if (_selectedKey == pending?.clientKey) {
+          _selectedKey = null;
+          _selectedName = null;
+          _items = [];
+        }
+        _pendingCheckout = null;
+      });
+      await _load();
+      if (mounted) {
+        _showMessage(
+          'Cobro recuperado y conciliado. Venta local #$localSaleId.',
+        );
+      }
+    } catch (error, stackTrace) {
+      debugPrint(
+        '[SpecialClientPage] Could not recover checkout: $error\n$stackTrace',
+      );
+      if (mounted) {
+        _showMessage('No se pudo recuperar el cobro: $error', isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
   List<_PersonalCustomerOption> get _customerOptions => [
     for (final player in _players)
       if (player.enrollmentIsActive)
@@ -131,11 +233,12 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
               'Jugador inscrito${player.phone.isEmpty ? '' : ' · ${player.phone}'}',
         ),
     for (final client in _clients)
-      _PersonalCustomerOption(
-        key: 'client:${client.clientId}',
-        name: client.name,
-        detail: 'Cliente${client.phone.isEmpty ? '' : ' · ${client.phone}'}',
-      ),
+      if (client.isActive)
+        _PersonalCustomerOption(
+          key: 'client:${client.clientId}',
+          name: client.name,
+          detail: 'Cliente${client.phone.isEmpty ? '' : ' · ${client.phone}'}',
+        ),
   ];
 
   List<ProductEntity> get _visibleProducts =>
@@ -241,14 +344,15 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                   ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: OutlinedButton.icon(
-                  onPressed: () => Navigator.pop(context, (true, null)),
-                  icon: const Icon(Icons.person_add),
-                  label: const Text('ADMINISTRAR CLIENTES'),
+              if (_canOpen)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: OutlinedButton.icon(
+                    onPressed: () => Navigator.pop(context, (true, null)),
+                    icon: const Icon(Icons.person_add),
+                    label: const Text('ADMINISTRAR CLIENTES'),
+                  ),
                 ),
-              ),
             ],
           ),
         );
@@ -421,7 +525,10 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   }
 
   Future<void> _manageClients() async {
-    var clients = await _clientRepository.getClients(includeInactive: true);
+    var clients =
+        _staffAdapter != null
+            ? (await _staffAdapter!.load()).clients
+            : await _clientRepository.getClients(includeInactive: true);
     if (!mounted) return;
     await showDialog<void>(
       context: context,
@@ -457,22 +564,43 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                                             client: client,
                                           );
                                           if (edited != null) {
-                                            await _clientRepository.saveClient(
-                                              edited,
-                                            );
+                                            if (_staffAdapter
+                                                case final adapter?) {
+                                              await adapter.saveClient(edited);
+                                            } else {
+                                              await _clientRepository
+                                                  .saveClient(edited);
+                                            }
                                           }
                                         } else if (action == 'archive' &&
                                             client.isActive) {
-                                          await _clientRepository.archiveClient(
-                                            client.clientId,
-                                          );
+                                          if (_staffAdapter
+                                              case final adapter?) {
+                                            await adapter.archiveClient(
+                                              client.clientId,
+                                            );
+                                          } else {
+                                            await _clientRepository
+                                                .archiveClient(client.clientId);
+                                          }
                                         } else if (action == 'restore') {
-                                          await _clientRepository.saveClient(
-                                            client,
-                                          );
+                                          if (_staffAdapter
+                                              case final adapter?) {
+                                            await adapter.saveClient(client);
+                                          } else {
+                                            await _clientRepository.saveClient(
+                                              client,
+                                            );
+                                          }
                                         }
-                                        clients = await _clientRepository
-                                            .getClients(includeInactive: true);
+                                        clients =
+                                            _staffAdapter != null
+                                                ? (await _staffAdapter!.load())
+                                                    .clients
+                                                : await _clientRepository
+                                                    .getClients(
+                                                      includeInactive: true,
+                                                    );
                                         if (mounted) {
                                           await _load();
                                           setDialogState(() {});
@@ -523,10 +651,15 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                         final client = await _showClientForm();
                         if (client == null) return;
                         try {
-                          await _clientRepository.saveClient(client);
-                          clients = await _clientRepository.getClients(
-                            includeInactive: true,
-                          );
+                          if (_staffAdapter case final adapter?) {
+                            await adapter.saveClient(client);
+                            clients = (await adapter.load()).clients;
+                          } else {
+                            await _clientRepository.saveClient(client);
+                            clients = await _clientRepository.getClients(
+                              includeInactive: true,
+                            );
+                          }
                           if (mounted) {
                             await _load();
                             setDialogState(() {});
@@ -553,6 +686,10 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   }
 
   Future<void> _addProduct(ProductEntity product) async {
+    if (!_canConsume) {
+      _showMessage('No tienes permiso para anotar consumos.', isError: true);
+      return;
+    }
     if (_selectedKey == null || product.id == null) {
       _showMessage(
         'Selecciona un cliente antes de agregar productos.',
@@ -587,6 +724,10 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   }
 
   Future<void> _changeQuantity(int index, int delta) async {
+    if (!_canConsume) {
+      _showMessage('No tienes permiso para anotar consumos.', isError: true);
+      return;
+    }
     if (index < 0 || index >= _items.length) return;
     final item = _items[index];
     if (delta > 0 &&
@@ -616,11 +757,20 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     if (key == null || name == null) return;
     setState(() => _isSaving = true);
     try {
-      await _clientRepository.saveAccount(
-        clientKey: key,
-        clientName: name,
-        items: _itemsToMap(_items),
-      );
+      final staffAdapter = _staffAdapter;
+      if (staffAdapter != null) {
+        await staffAdapter.saveAccount(
+          clientKey: key,
+          clientName: name,
+          items: _itemsToMap(_items),
+        );
+      } else {
+        await _clientRepository.saveAccount(
+          clientKey: key,
+          clientName: name,
+          items: _itemsToMap(_items),
+        );
+      }
       if (_items.isEmpty) {
         _openAccounts.remove(key);
       } else {
@@ -719,6 +869,68 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                 ),
           ),
     );
+  }
+
+  Future<void> _transferAccount() async {
+    final clientKey = _selectedKey;
+    final clientName = _selectedName;
+    if (!_canTransfer || clientKey == null || clientName == null) return;
+    if (_transferTargets.isEmpty) {
+      _showMessage(
+        'No hay otro personal activo con acceso a Cuenta personal.',
+        isError: true,
+      );
+      return;
+    }
+    final target = await showDialog<StaffPersonalAccountTarget>(
+      context: context,
+      builder:
+          (context) => SimpleDialog(
+            title: Text('PASAR CUENTA · $clientName'),
+            children: [
+              for (final person in _transferTargets)
+                ListTile(
+                  leading: const Icon(Icons.swap_horiz),
+                  title: Text(person.fullName),
+                  subtitle: Text('@${person.username} · ${person.jobTitle}'),
+                  onTap: () => Navigator.pop(context, person),
+                ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('CANCELAR'),
+              ),
+            ],
+          ),
+    );
+    if (!mounted || target == null) return;
+    setState(() => _isSaving = true);
+    try {
+      await _staffAdapter!.transferAccount(
+        clientKey: clientKey,
+        targetActorId: target.userId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _selectedKey = null;
+        _selectedName = null;
+        _items = [];
+      });
+      await _load();
+      if (mounted) {
+        _showMessage('Cuenta pasada a ${target.fullName}.');
+      }
+    } catch (error, stackTrace) {
+      debugPrint(
+        '[SpecialClientPage] Could not transfer customer account: '
+        '$error\n$stackTrace',
+      );
+      if (mounted) {
+        setState(() => _isSaving = false);
+        _showMessage('No se pudo pasar la cuenta: $error', isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
   }
 
   Future<(double, String)?> _paymentDialog(double total) async {
@@ -827,6 +1039,20 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
 
   Future<void> _checkout() async {
     if (_isSaving || _selectedKey == null || _items.isEmpty) return;
+    if (!_canCharge) {
+      _showMessage(
+        'No tienes permiso para cobrar cuentas personales.',
+        isError: true,
+      );
+      return;
+    }
+    if (_pendingCheckout != null) {
+      _showMessage(
+        'Hay un cobro pendiente. Recupéralo antes de cobrar otra cuenta.',
+        isError: true,
+      );
+      return;
+    }
     if (_items.any((item) => item.productId == null)) {
       _showMessage(
         'Hay productos del consumo que no están disponibles en este dispositivo. '
@@ -836,6 +1062,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       return;
     }
     final total = _total;
+    final session = widget.staffIntegration ? _staffAdapter!.capture() : null;
     final payment = await _paymentDialog(total);
     if (payment == null || !mounted) return;
     setState(() => _isSaving = true);
@@ -843,6 +1070,37 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     final customerKey = _selectedKey!;
     final customerName = _selectedName ?? '';
     try {
+      if (widget.staffIntegration) {
+        final localSaleId = await _staffCheckout!.checkout(
+          session: session!,
+          clientKey: customerKey,
+          clientName: customerName,
+          accountItems: _itemsToMap(items),
+          paymentMethod: payment.$2,
+          total: total,
+          paid: payment.$1,
+        );
+        await _reservations.setCustomerReservation(customerKey, const []);
+        if (!mounted) return;
+        setState(() {
+          _items = [];
+          _openAccounts.remove(customerKey);
+          _selectedKey = null;
+          _selectedName = null;
+          _pendingCheckout = null;
+        });
+        _ticket.showPreviewSheet(
+          context: context,
+          items: items,
+          total: total,
+          paid: payment.$1,
+          paymentMethod: payment.$2,
+          saleType: 'Cuenta personal · $customerName',
+        );
+        await _load();
+        if (mounted) _showMessage('Cuenta cobrada. Venta local #$localSaleId.');
+        return;
+      }
       await _salesRepository.saveSale(
         items: items,
         total: total,
@@ -884,6 +1142,17 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       debugPrint(
         '[SpecialClientPage] Could not close customer account: $error\n$stackTrace',
       );
+      if (widget.staffIntegration && session != null) {
+        try {
+          final pending = await _staffCheckout!.pending(session);
+          if (mounted) setState(() => _pendingCheckout = pending);
+        } catch (pendingError, pendingStackTrace) {
+          debugPrint(
+            '[SpecialClientPage] Could not refresh pending checkout: '
+            '$pendingError\n$pendingStackTrace',
+          );
+        }
+      }
       if (mounted) {
         _showMessage('No se pudo cerrar la cuenta: $error', isError: true);
       }
@@ -916,11 +1185,18 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
           style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.1),
         ),
         actions: [
-          IconButton(
-            tooltip: 'Administrar clientes',
-            onPressed: _manageClients,
-            icon: const Icon(Icons.manage_accounts_outlined),
-          ),
+          if (_pendingCheckout != null && _canCharge)
+            IconButton(
+              tooltip: 'Recuperar cobro pendiente',
+              onPressed: _isSaving ? null : _recoverPendingCheckout,
+              icon: const Icon(Icons.cloud_sync_outlined),
+            ),
+          if (_canOpen)
+            IconButton(
+              tooltip: 'Administrar clientes',
+              onPressed: _manageClients,
+              icon: const Icon(Icons.manage_accounts_outlined),
+            ),
           IconButton(
             tooltip: 'Actualizar',
             onPressed: _isLoading ? null : _load,
@@ -952,29 +1228,34 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        IconButton.filledTonal(
-                          tooltip: 'Agregar cliente',
-                          onPressed: () async {
-                            final client = await _showClientForm();
-                            if (client == null) return;
-                            try {
-                              await _clientRepository.saveClient(client);
-                              await _load();
-                              if (mounted) _showMessage('Cliente guardado.');
-                            } catch (error, stackTrace) {
-                              debugPrint(
-                                '[SpecialClientPage] Could not save client: $error\n$stackTrace',
-                              );
-                              if (mounted) {
-                                _showMessage(
-                                  'No se pudo guardar el cliente: $error',
-                                  isError: true,
+                        if (_canOpen)
+                          IconButton.filledTonal(
+                            tooltip: 'Agregar cliente',
+                            onPressed: () async {
+                              final client = await _showClientForm();
+                              if (client == null) return;
+                              try {
+                                if (_staffAdapter case final adapter?) {
+                                  await adapter.saveClient(client);
+                                } else {
+                                  await _clientRepository.saveClient(client);
+                                }
+                                await _load();
+                                if (mounted) _showMessage('Cliente guardado.');
+                              } catch (error, stackTrace) {
+                                debugPrint(
+                                  '[SpecialClientPage] Could not save client: $error\n$stackTrace',
                                 );
+                                if (mounted) {
+                                  _showMessage(
+                                    'No se pudo guardar el cliente: $error',
+                                    isError: true,
+                                  );
+                                }
                               }
-                            }
-                          },
-                          icon: const Icon(Icons.person_add_alt_1),
-                        ),
+                            },
+                            icon: const Icon(Icons.person_add_alt_1),
+                          ),
                       ],
                     ),
                   ),
@@ -1043,21 +1324,33 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                                 final shownStock =
                                     stockAvailable < 0 ? 0.0 : stockAvailable;
                                 return GestureDetector(
-                                  onTap: () => _addProduct(product),
+                                  onTap:
+                                      _canConsume
+                                          ? () => _addProduct(product)
+                                          : null,
                                   child: ProductSaleCard(
                                     product: product.copyWith(
                                       stock: shownStock,
                                     ),
                                     quantity: quantity,
-                                    onAdd: () => _addProduct(product),
-                                    onRemove: () {
-                                      final itemIndex = _items.indexWhere(
-                                        (item) => item.productId == product.id,
-                                      );
-                                      if (itemIndex >= 0) {
-                                        _changeQuantity(itemIndex, -1);
-                                      }
-                                    },
+                                    onAdd:
+                                        _canConsume
+                                            ? () => _addProduct(product)
+                                            : () {},
+                                    onRemove:
+                                        _canConsume
+                                            ? () {
+                                              final itemIndex = _items
+                                                  .indexWhere(
+                                                    (item) =>
+                                                        item.productId ==
+                                                        product.id,
+                                                  );
+                                              if (itemIndex >= 0) {
+                                                _changeQuantity(itemIndex, -1);
+                                              }
+                                            }
+                                            : () {},
                                     allowOutOfStock:
                                         _prefs.allowNegativeStockSales,
                                   ),
@@ -1068,7 +1361,9 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                 ],
               ),
       bottomNavigationBar:
-          selected == null || _items.isEmpty
+          selected == null ||
+                  _items.isEmpty ||
+                  (widget.staffIntegration && !_canTransfer && !_canCharge)
               ? null
               : SafeArea(
                 child: Padding(
@@ -1100,20 +1395,27 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                         child: Text('CONSUMO (${_items.length})'),
                       ),
                       const SizedBox(width: 8),
-                      ElevatedButton.icon(
-                        onPressed: _isSaving ? null : _checkout,
-                        icon:
-                            _isSaving
-                                ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                                : const Icon(Icons.point_of_sale),
-                        label: const Text('COBRAR'),
-                      ),
+                      if (_canCharge)
+                        ElevatedButton.icon(
+                          onPressed: _isSaving ? null : _checkout,
+                          icon:
+                              _isSaving
+                                  ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                  : const Icon(Icons.point_of_sale),
+                          label: const Text('COBRAR'),
+                        ),
+                      if (widget.staffIntegration && _canTransfer)
+                        ElevatedButton.icon(
+                          onPressed: _isSaving ? null : _transferAccount,
+                          icon: const Icon(Icons.swap_horiz),
+                          label: const Text('PASAR CUENTA'),
+                        ),
                     ],
                   ),
                 ),

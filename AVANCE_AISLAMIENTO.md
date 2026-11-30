@@ -1,13 +1,587 @@
 # Avance: aislamiento por cuenta y sincronización
 
-Actualizado: 19 de noviembre de 2026.
+Actualizado: 29 de noviembre de 2026, cierre del día.
 
-## PUNTO DE REANUDACION VIGENTE
+## Protección de recursos y respaldo para reanudar
 
-**Leer esta sección primero. Es el estado vigente; las secciones posteriores
-conservan el historial y pueden describir bloqueos ya resueltos. No recomenzar
-los diagnósticos, migraciones, privatización ni despliegues ya confirmados.
-Revisarlos de nuevo únicamente si aparece un fallo nuevo relacionado.**
+- Los 22 recursos recuperados siguen presentes y coinciden con los hashes del
+  índice Git. Se creó una copia independiente, sin sobrescribir ninguna
+  existente, en
+  `D:\ProyectosCursoyMas\Flutter_Projects\Proyectos_Personales\app_integral_complete_respaldo_recursos_2026-11-29.zip`.
+  Se comprobó el ZIP completo y se comparó cada archivo con su original.
+  SHA-256 del ZIP:
+  `10597CFC733A52A5353D1877DF8688942CAE08ACE19CCEF8349A2F3378CA67D6`.
+- Se activó el atributo de Windows **solo lectura** en los 22 recursos y en
+  el ZIP. Una prueba independiente confirmó que Windows rechazó el borrado
+  normal de un archivo temporal con ese atributo. Esto dificulta borrados
+  accidentales, pero no impide borrados forzados, cambios de atributos,
+  eliminación de la carpeta o pérdida del disco. No se conoce la causa de la
+  desaparición anterior y no puede garantizarse que no vuelva a ocurrir.
+- El respaldo refleja las versiones recuperadas en este corte; no se actualiza
+  automáticamente y no debe usarse para reemplazar cambios posteriores.
+  Si falta un recurso, comprobar primero el ZIP y su SHA-256, recuperar
+  únicamente el archivo ausente sin sobrescribir otros, y verificar su hash
+  Git contra el índice. No borrar el respaldo ni usar limpieza o restauración
+  masiva. Si se necesita editar legítimamente un recurso protegido, quitar
+  solo su atributo de solo lectura y acordar un nuevo respaldo antes de
+  reemplazarlo; el atributo no se conserva necesariamente al copiar archivos.
+- El trabajo acumulado se guarda en un commit local de respaldo, sin publicar
+  ni desplegar. La configuración local `.vscode/settings.json` y el archivo
+  temporal `supabase/.temp/cli-latest` quedan fuera del commit, conservados
+  en el árbol de trabajo. El ZIP de recursos es independiente del commit.
+  Continuar mañana con los pendientes de la sección de reanudación; no repetir
+  la recuperación si los recursos siguen intactos.
+
+## Recuperación posterior de recursos
+
+- Por solicitud expresa del usuario se recuperaron los 22 archivos faltantes:
+  15 imágenes de bolas, dos logos, dos fuentes Lato, dos iconos foreground
+  Android y el icono de 1024 px de macOS. Ningún archivo existente se
+  sobrescribió. Los hashes Git de los 22 coinciden con el índice.
+- Los 19 archivos disponibles en los objetos locales de Git se restauraron
+  desde el índice. Los dos logos se recuperaron del APK instalado del
+  M2004J19C y coinciden con el objeto `33491c26fdd479a7779b84ceef70fab1fe41076e`;
+  ese objeto faltante se incorporó de nuevo a Git. El icono macOS se recuperó
+  del repositorio remoto como objeto
+  `82b6f9d9a33e198f5747104729e1fcef999772a5`.
+- La descarga del objeto activó un mantenimiento automático de Git que informó
+  un fallo de repack por el objeto del logo entonces ausente; después se
+  recuperó ese objeto. No se ha realizado una comprobación completa de
+  integridad del repositorio. La causa de la desaparición de los recursos
+  sigue sin conocerse; no volver a borrarlos ni restaurar cambios masivamente.
+- No se modificó producción, no se instaló la aplicación y no se retomaron
+  otros pendientes durante esta recuperación.
+
+## Reanudación para mañana: leer antes de modificar
+
+1. **Conservar el trabajo actual.** El trabajo acumulado quedó en un commit
+   local de respaldo; revisar `git status` para detectar lo que quede fuera y
+   cambios posteriores. No ejecutar `git clean`, restauraciones masivas, resets
+   ni reemplazar archivos desde Git. Revisar cada cambio antes de tocarlo.
+2. **No borrar información.** El usuario indicó que aún no hay estadísticas
+   que deban conservarse, pero eso no autoriza eliminar tablas, historial,
+   archivos o datos existentes. `match_results`, los registros anteriores,
+   los recursos restaurados y las solicitudes pendientes deben permanecer.
+   No reclasificar partidas históricas por suposición.
+3. **Mantener las decisiones funcionales:** Retas requieren confirmación en
+   línea; Training no suma estadísticas; el registro manual entre dos
+   jugadores se mantiene y puede guardarse sin conexión. Cajero y Encargado
+   son roles distintos con permisos configurables y se reutilizan las
+   pantallas originales de administración. No volver a crear el módulo
+   intermedio Partidas.
+4. **Concurrencia PostgreSQL probada localmente:** el 29 de noviembre pasó
+   tres veces `test/player_match_postgres_concurrency_test.cjs` en PostgreSQL
+   17.12 aislado, con conexiones separadas. Comprueba Retas simultáneas,
+   UUID repetidos, Reta y partida manual simultáneas, partidas manuales con
+   jugadores invertidos, totales, rachas, rollback y rechazo del guard ante
+   escritura directa de estadísticas. El esquema y permisos del test son
+   mínimos y no sustituyen la comprobación de RLS ni del esquema real.
+5. **Siguiente trabajo real:** conservar los recursos recuperados indicados
+   arriba e investigar con el usuario si vuelven a desaparecer. Completar el
+   cálculo seguro de la posición propia en torneos: el portal indica
+   «POSICIÓN NO DISPONIBLE» y no debe mostrar resultados ni identidades de
+   otros participantes. El usuario eligió el marcador de torneo existente,
+   no reportes desde cada cuenta.
+6. **Antes de instalar o desplegar:** completar la compatibilidad de clientes y
+   planificar la actualización coordinada de app y servidor. El historial propio
+   de torneos está preparado localmente, pero su RPC y las de Retas siguen sin
+   desplegar. La versión instalada observada no muestra los marcadores de las
+   RPC ni de las nuevas colas. El guard preparado rechazaría clientes antiguos
+   que envían agregados directamente. Solicitar autorización antes de modificar
+   producción y verificar concesiones y flujos después. No volver a ejecutar
+   scripts históricos de personal.
+7. **Finalmente:** comprobar la UI y los flujos en A60L y M2004J19C e
+   instalar/publicar solo cuando corresponda. No se ha hecho en este corte ni
+   se han creado transacciones reales de prueba.
+
+### Archivos y pruebas de este corte
+
+- Implementación principal: `lib/features/games/data/repositories/reta_repository.dart`,
+  `lib/features/games/presentation/providers/game_provider.dart`,
+  `lib/features/players/data/repositories/match_repository.dart`,
+  `lib/features/players/data/repositories/manual_match_sync.dart`,
+  `lib/features/players/data/repositories/player_repository.dart`,
+  `lib/core/services/sync_service.dart`, `lib/core/database/database_helper.dart`
+  y `supabase/player_reta_partial.sql`. No descartar estos repositorios ni sus
+  pruebas. El historial propio
+  de torneos agrega `supabase/player_tournament_history_partial.sql`,
+  `test/player_tournament_history_test.cjs` y
+  `test/player_tournament_history_repository_test.dart`.
+- SQLite está en **v64**: `pending_player_retas` protege el reintento de Reta
+  y `pending_manual_matches` conserva las partidas manuales pendientes. Las
+  colas se aíslan por cuenta/billar; no borrarlas para «arreglar» sincronización.
+  Las partidas manuales esperan a que ambos jugadores tengan identidad remota.
+- Una ejecución dirigida anterior terminó con **14 pruebas Flutter aprobadas**:
+  `manual_match_sync_test.dart`, `manual_match_migration_test.dart`,
+  `player_manual_cache_test.dart`, `player_reta_migration_test.dart`,
+  `reta_repository_test.dart`, `game_provider_test.dart` y
+  `player_portal_access_test.dart`. También pasó `node --test
+  test\player_reta_test.cjs`, el análisis Dart de los archivos afectados y
+  cuatro pruebas de acceso/inicio. Una ejecución anterior de regresión de
+  migraciones y flujos completó 47 pruebas. No se ejecutó la suite completa.
+  Repetir pruebas relevantes si se cambian esas partes, no por rutina.
+- Se repararon archivos ausentes de caché del SDK/dependencias tras verificar
+  hashes; las pruebas finales citadas ya pasaron. Si aparecen nuevos errores
+  de caché, distinguirlos de fallos del proyecto y verificar el origen antes
+  de restaurar únicamente los archivos faltantes.
+- El 29 de noviembre se inició Docker Desktop y se ejecutó el test PostgreSQL
+  tres veces con éxito en un contenedor dedicado sin red ni montajes. La primera
+  ejecución reveló un dato inválido en el test (motivo de victoria en una
+  derrota), que se corrigió; también se comprobó el mensaje específico del
+  guard y el rollback. Se verificó que no quedaran bases temporales y se
+  eliminaron únicamente los dos contenedores creados para la prueba. El Supabase
+  local existente y producción no se utilizaron como base de prueba.
+- En esta reanudación la prueba PGlite inicialmente no pudo cargar por faltar
+  `node_modules\@electric-sql\pglite\dist\index.cjs`. Después pasó usando el
+  paquete 0.5.16 ya disponible en la caché aislada de la sesión, sin modificar
+  `node_modules`. El test PostgreSQL volvió a pasar con comprobaciones de
+  concesiones: `authenticated` puede ejecutar las tres RPC públicas; `anon`
+  no puede, y ninguno de ambos puede ejecutar el cálculo interno ni leer la
+  tabla de bases de racha. Esto valida el esquema de prueba, no producción.
+- El preflight remoto de solo lectura confirmó columnas, tipos, restricciones
+  e índices relevantes; `has_staff_module_access` existe y concede ejecución
+  a `authenticated`, no a `anon`. No existen aún las RPC nuevas ni la tabla de
+  bases de racha. `match_results` tiene RLS activo: aunque hay políticas
+  permisivas amplias, se combinan con políticas restrictivas que exigen cuenta
+  administradora y pertenencia administrativa al billar.
+- El usuario confirmó `administrador=partidas`: el administrador agrega
+  estadísticas registrando partidas, no editando números de estadísticas.
+  Las políticas actuales permiten al administrador escribir directamente en
+  `match_results`. El SQL local ahora protege resultados nuevos etiquetados
+  `reta` o `manual` contra inserción, modificación y eliminación directas de
+  los roles de aplicación; el registro autorizado sigue mediante las RPC.
+  Los registros anteriores sin etiqueta mantienen su comportamiento. También
+  impide eliminar físicamente jugadores con partidas confirmadas, para evitar
+  que las claves foráneas borren resultados por cascada; el flujo existente de
+  la app los archiva. No hay todavía una operación de corrección de esos
+  resultados confirmados. No borrar ni reclasificar historial por suposición.
+- La prueba PostgreSQL aislada detectó primero que la cascada pasaba por alto
+  el guard de resultados; tras añadir la protección del jugador volvió a pasar
+  con claves foráneas como las remotas, incluyendo eliminación de un jugador
+  sin partidas dentro de una transacción revertida. PGlite pasó con el SQL
+  aplicado dos veces y comprobó el rechazo de cambios directos y la conservación
+  del comportamiento de resultados anteriores. No se modificó producción.
+- Torneos ya permite en su marcador sumar una partida al jugador ganador y
+  seleccionar el método: normal, Golden Break, Break & Run, combinación,
+  faltas o bola 8 anticipada del rival; se puede deshacer la última partida.
+  Los puntos y métodos se guardan en `billar_tournaments.matches` y el detalle
+  calcula el historial a partir de ellos. El usuario confirmó `marcador_actual`:
+  no crear un flujo de reporte desde la cuenta de cada jugador. El preflight de
+  solo lectura muestra que las políticas remotas de torneos exigen acceso
+  administrativo/de gestión; la consulta directa del portal de jugador no
+  demuestra acceso a su propio historial y puede mostrarlo vacío. El usuario
+  confirmó `historial_torneos=propio`: mostrar solo sus resultados y estadísticas,
+  sin exponer información financiera ni resultados de otros participantes.
+- Se preparó la RPC local `list_own_tournament_history`, filtrada por identidad
+  y billar, que entrega solo enfrentamientos propios y oculta identidades,
+  métodos del rival y finanzas. La app la usa únicamente en el portal de jugador;
+  no guarda su respuesta parcial en la caché administrativa. La posición aparece
+  como «POSICIÓN NO DISPONIBLE»: calcularla requiere el cuadro completo, que no
+  se entrega al jugador. No inventar la posición; queda pendiente calcularla
+  de forma segura en servidor si se quiere mostrar. La RPC no está desplegada.
+- Validación de este corte: pasaron 20 pruebas Flutter dirigidas de historial,
+  marcador, portal y reintento de Reta con `--no-test-assets`, usando copias
+  temporales de dependencias verificadas por hash. Pasaron PGlite para privacidad
+  de torneos, idempotencia y protección de partidas, y PostgreSQL real para
+  concurrencia, concesiones y protección contra cascadas. El análisis Dart de
+  repositorio, dominio y pruebas de torneos pasó; al incluir `player_detail_page`
+  el analizador informó tres errores de resolución, aunque la prueba del portal
+  compiló y pasó. No se ejecutó la suite completa.
+- Tras añadir la validación de respuestas incompletas, volvieron a pasar 18
+  pruebas dirigidas de historial y dominio de torneos con `--no-test-assets`;
+  el análisis Dart de esos archivos y pruebas no informó errores. No se
+  repitieron todas las pruebas anteriores después de ese cambio.
+- Con autorización del usuario se restauró solo el snapshot AOT faltante del SDK
+  Dart desde la caché del motor, verificando SHA-256 y sin reemplazar archivos.
+  La ejecución normal de Flutter quedó bloqueada durante la preparación de
+  assets; `--no-test-assets` permitió las pruebas dirigidas. La caché compartida
+  también carecía de archivos de `printing` e `image`; se usaron copias aisladas
+  verificadas con `pubspec.lock`, sin reparar ni sobrescribir esas cachés.
+- Solo estaba conectado el dispositivo M2004J19C. La app instalada indica
+  versión 2.0.0+1 y última actualización el 22/11; su `kernel_blob.bin` contiene
+  marcadores de tablas existentes, pero no los nombres de las RPC ni las colas
+  nuevas. Esto indica una compilación anterior, no identifica su código exacto.
+  A60L no estaba conectado. No se instaló ni modificó ninguna app o dato.
+- **Estado observado al cierre anterior (ya recuperados según el corte
+  superior):** Git mostraba eliminaciones de las imágenes
+  de launcher Android/macOS, `assets/fonts/Lato-Bold.ttf` y `Lato-Regular.ttf`,
+  todas las bolas `assets/balls/bola_1.png` a `bola_15.png` y los logos
+  `assets/balls/baumar_8_personal-sf.png` y `assets/baumar_8_personal-sf.png`.
+  Se comprobó que una muestra de bolas, ambos logos y ambas fuentes no existe en
+  disco. Las bolas y el logo habían sido restaurados en un corte anterior; no se
+  conoce la causa de su nueva ausencia. La recuperación posterior está
+  documentada arriba.
+- Docker Desktop quedó ejecutándose; los contenedores dedicados de prueba y sus
+  bases temporales se retiraron. No detener ni borrar el Supabase local existente
+  por suposición. Al cierre solo se observó conectado M2004J19C; A60L no.
+  `supabase/.temp/cli-latest` figura modificado: no descartarlo por rutina.
+- `git diff --check` general informó un objeto Git que no pudo leer y una
+  línea vacía al final de `README.md`; no se repararon cambios ajenos. El
+  `diff --check` limitado a los archivos rastreados de esta tarea pasó.
+
+Las secciones posteriores conservan historia y decisiones anteriores: si
+describen acceso, estadísticas o pendientes contradichos por este corte, manda
+esta reanudación y el corte actual inmediatamente siguiente.
+
+## Corte actual: Retas y partidas manuales, aún sin despliegue
+
+- El usuario confirmó que no hay estadísticas anteriores que deban conservarse
+  y pidió mantener el registro manual, también sin conexión. No se borraron
+  datos ni se reiniciaron estadísticas.
+
+- El portal del jugador ya abre Retas / Training. Training no registra
+  estadísticas; Reta registra cada partida únicamente tras confirmación remota.
+  El detalle propio muestra el historial nuevo y métodos de victoria; no se
+  borraron ni reclasificaron los registros históricos.
+- `supabase/player_reta_partial.sql` prepara RPCs para registrar y consultar
+  retas del jugador autenticado. Cada registro usa un UUID idempotente y una
+  transacción que guarda `match_results` y actualiza `players`. La identidad se
+  deriva de la sesión, sin conceder escritura directa a las tablas. El archivo
+  **no se ha aplicado en producción**.
+- SQLite v63 agrega `pending_player_retas`, aislada por cuenta y billar. La
+  solicitud se conserva antes del envío y se reintenta con el mismo UUID si se
+  pierde la respuesta; el marcador no avanza sin confirmación. Al volver del
+  juego, la selección vuelve a resolver cualquier solicitud pendiente antes de
+  permitir otra Reta. Un fallo al guardar localmente se informa: en ese caso
+  salir puede perder el resultado que aún solo está en memoria.
+- El registro manual se conserva en Jugadores, sin restaurar el módulo
+  intermedio Partidas. SQLite v64 guarda partida, estadísticas locales y
+  `pending_manual_matches` en una transacción. La sincronización espera a que
+  ambos jugadores tengan identidad en la nube, congela la solicitud y usa el
+  mismo UUID tras una respuesta perdida. Las estadísticas locales pendientes
+  no se reemplazan al refrescar jugadores. Se conserva la fecha original y
+  los empates se registran como tales. Al iniciar o recuperar una sesión de
+  encargado anterior se programa también el reintento de pendientes.
+- El SQL incremental preparado agrega un registro manual transaccional y
+  bloquea actualizaciones directas de estadísticas desde clientes. El envío
+  normal de perfiles ya no incluye esos agregados. Las escrituras confirmadas
+  de Retas y partidas manuales bloquean las filas de jugadores; una respuesta
+  manual ya confirmada puede recuperarse aun si después se retiró el permiso.
+  Las rachas se recalculan en orden de fecha, incluyendo partidas manuales
+  registradas sin conexión que llegan después de otras partidas.
+  Los clientes antiguos que intenten enviar agregados serán rechazados: deben
+  actualizarse junto con el despliegue, no seguir usándose para registrar.
+- Validación local: 47 pruebas Flutter de los flujos y migraciones afectadas
+  pasaron; también pasaron las pruebas dirigidas de caché y registro manual,
+  la prueba PGlite de las RPC y `dart analyze` de los archivos afectados.
+  Incluyen reapertura de la cola, pérdida de respuesta, rollback, permisos y
+  rechazo de estadísticas obsoletas. La prueba adicional de acceso de personal
+  y otras pruebas de inicio pasaron tras restaurar archivos ausentes de las
+  cachés de Flutter verificando sus hashes. No se ejecutó la suite completa.
+- **Pendiente antes de desplegar:** validar concurrencia real con PostgreSQL
+  (PGlite no demuestra bloqueos entre conexiones); Docker no estaba disponible
+  y no se encontró un servidor PostgreSQL local. Revisar también el esquema,
+  permisos y clientes instalados mediante preflight de solo lectura antes de
+  aplicar `player_reta_partial.sql`. La consulta de metadatos de solo lectura
+  ya confirmó los tipos y columnas base, incluido `match_results.is_draw`,
+  que existe `has_staff_module_access` y que su EXECUTE está concedido a
+  `authenticated` y revocado a `anon`; faltan las verificaciones finales de
+  compatibilidad de clientes y los permisos de las nuevas RPC tras desplegar.
+  No repetir despliegues históricos de personal.
+- No se instaló ni publicó la aplicación, no se probaron estas modificaciones
+  en A60L/M2004J19C y no se crearon ni modificaron datos reales de prueba.
+
+## Diagnóstico anterior de Retas / Training (histórico)
+
+- Los dispositivos A60L y M2004J19C están conectados, pero aún no se ha
+  comprobado esta versión en ellos ni se ha instalado o publicado la app.
+- El corte anterior no demuestra el flujo real del jugador: el portal de jugador
+  solo muestra su registro y estadísticas, sin acceso a Retas / Training.
+- La sincronización de estadísticas tampoco está garantizada: la política de
+  `players` restringe la actualización a administradores/encargados, mientras
+  que el guardado actual usa la actualización directa de ese repositorio y no
+  informa el fallo de sincronización. Una actualización local puede no llegar
+  a la nube y la recarga remota puede sobrescribirla. El dato de bola 8 tampoco
+  se incluye en el mapa de sincronización actual. No dar por cerrado este
+  requisito ni usar partidas reales como prueba hasta corregirlo.
+- Corrección sobre el historial: antes del cambio de Retas / Training,
+  `GameProvider` llamaba a `GamesRepository.saveMatch`, que insertaba en la
+  tabla SQLite existente `match_results`. Al modificar ese proveedor se quitó
+  esa llamada; no se borraron la tabla, el repositorio ni sus registros. El
+  flujo anterior no vinculaba los IDs de jugador en la selección, guardaba
+  también Training y ocultaba los errores, por lo que no demuestra que esas
+  partidas llegaran a las estadísticas del jugador ni a la nube. Recuperar el
+  registro de partidas aprovechando el modelo existente, sin borrar ni
+  reclasificar datos anteriores.
+- Las imágenes originales de bolas y el logo se restauraron con autorización
+  del usuario; el objeto Git del logo no estaba disponible, así que se recuperó
+  de una compilación local y su hash Git coincide con el original.
+- El usuario confirmó **confirmación en línea** para Retas e indicó que ya
+  existía una forma de guardar. Mantener el registro existente y sus datos;
+  no asumir que se autoriza descartar el historial o sus formas de victoria.
+- Se consultaron únicamente metadatos de producción mediante Supabase CLI:
+  `match_results.player1_id` y `player2_id` admiten NULL y existen las columnas
+  de marcador y notas; sus políticas actuales restringen el acceso al
+  administrador. `players` permite al jugador leer su perfil, pero no actualizarlo;
+  no tiene columna remota `opponent_8_ball_foul`. No se escribieron datos ni se
+  modificaron políticas. La conexión visual del cliente de BD no estaba activa,
+  por lo que la consulta se hizo con `supabase db query --remote --read-only`.
+- El acceso desde el portal y la corrección local preparada para la
+  sincronización heredada se describen en el corte actual; todavía falta
+  validar la concurrencia real antes de desplegar.
+- No repetir despliegues ni pruebas históricas ya aprobadas salvo que cambie el
+  código correspondiente. El corte siguiente describe la implementación previa,
+  pero sus afirmaciones sobre acceso y sincronización quedan corregidas aquí.
+
+## Corte previo a publicación: Retas / Training (histórico)
+
+- En el hub de Jugadores se sustituyó el acceso intermedio «Partidas» por
+  «Retas / Training» al mismo nivel que Jugadores y Torneos. La ruta abre
+  directamente la selección de modalidad y tipo de juego.
+- Training y Reta se activan/desactivan como estados excluyentes; el inicio se
+  bloquea si ambos están desactivados. Training no actualiza estadísticas.
+- El marcador conserva la selección del juego y las bolas, separa partidas de
+  sets, permite sets libres o un formato manual (mejor de un número impar de
+  sets, inicial 1) y partidas manuales por set (inicial 7).
+- Al ganar una partida se solicita el método usado: juego normal, Golden break,
+  Break & Run, combinación, faltas del rival o bola 8 anticipada del rival.
+  Los botones del marcador ahora indican partida/juego, no set.
+- Reta requiere que la sesión esté vinculada a un perfil de jugador. Cada
+  partida ganada o perdida actualiza las estadísticas agregadas de ese jugador
+  y se sincroniza mediante el repositorio existente; los métodos que ya tienen
+  contador individual actualizan Golden break, Break & Run y bola 8. El modelo
+  actual no conserva un historial individual de cada partida ni contadores
+  separados para combinación/faltas.
+- Validación de este corte: `flutter test test/game_provider_test.dart` pasó
+  (5 pruebas) y `dart analyze` no encontró problemas en los siete archivos
+  Dart modificados. No se instaló ni publicó la aplicación.
+
+**Pendiente histórico antes de publicar:** comprobar en dispositivo A60L/M2004J19C la
+selección de modalidad, configuración manual, marcador y estadísticas de una
+Reta; confirmar también si se requiere historial detallado de cada partida o
+estadísticas separadas para combinación/faltas. No repetir las pruebas focales
+ya aprobadas salvo que cambie el código correspondiente.
+
+## Corte vigente: Cajero, Encargado y cobro aislado
+
+- Cajero y Encargado tienen recomendaciones separadas. Ambos reciben Venta
+  rápida y, en Mesas, Comandas y Cuenta personal, cobrar y ver cuentas/servicios
+  de otros, sin abrir ni anotar consumos. Encargado añade registro de jugadores;
+  no recibe edición, archivo, renovación ni restablecimiento.
+- Cuenta personal ya cobra desde la `SpecialClientPage` original. El RPC
+  `record_staff_sale` valida permiso y propiedad, registra venta/inventario y
+  vacía la cuenta en una transacción. SQLite v62 conserva un outbox para reintento
+  con el mismo UUID y conciliación idempotente.
+- Producción `lxsikbxeuktwufhmsucs`: se aplicaron los incrementales
+  `staff_role_templates_operational_update.sql`,
+  `staff_account_update_operational.sql`,
+  `staff_account_creation_partial.sql` y `staff_sale_recording_partial.sql`.
+  `player-admin` está `ACTIVE`, versión 15, `verify_jwt=true`. No se ejecutó
+  `staff_rollout_install.sql`, no se modificaron membresías y no se asignaron
+  permisos a cuentas existentes.
+- El preflight/postflight remoto confirmó el constraint de `players_create`
+  con su padre `players`, los guards de cobro/propiedad/cierre, EXECUTE para
+  `authenticated` y sin EXECUTE para `anon`; sigue habiendo una cuenta de
+  personal. No había ventas incompletas ni plantillas guardadas que migrar.
+- Validación: seis suites Flutter dirigidas pasaron; también pasó la migración
+  SQLite 61→62. Pasaron las pruebas PGlite de venta, creación de personal,
+  plantillas e instalación agrupada, y 11 pruebas TypeScript de identidad y
+  permisos. `dart analyze` no encontró problemas en los archivos modificados.
+  Deno no está instalado; el despliegue remoto de Edge finalizó correctamente.
+
+**Pendiente:** comprobar la UI actualizada en A60L/M2004J19C e instalar/publicar
+la app móvil. Esa comprobación física no se realizó en este corte; tampoco se
+crearon cuentas, plantillas ni transacciones de prueba en producción.
+
+## Estado anterior y contexto histórico
+
+Las secciones siguientes conservan instrucciones y bloqueos del corte del
+23/11/2026. Si contradicen el corte vigente de arriba, no seguir la instrucción
+antigua ni repetir despliegues ya completados. Mantener el historial y consultar
+el diagnóstico remoto de solo lectura antes de futuros cambios de producción.
+
+## PUNTO DE REANUDACION ANTERIOR
+
+### Cierre de Mesero y Cuenta personal al 23/11/2026 (histórico)
+
+**Todos los roles deben usar las páginas visuales originales de
+administración.** La regla quedó implementada para los módulos actuales de
+Mesero: no hay rutas visuales “personal”, listas paralelas ni cabeceras nuevas.
+Mesas/Comandas montan `BilliardTablesPage`; Venta rápida, Inventario, Compras e
+Informes montan sus páginas administrativas. Solo cambian repositorios seguros,
+datos y acciones según permisos.
+
+**Acciones remotas ya realizadas; no repetir:**
+
+- `player-admin` se desplegó como versión 10, `ACTIVE`, `verify_jwt=true`.
+- Se desplegó `staff_account_update_operational.sql`; no modificó datos por sí
+  sola. Permitió guardar los permisos operativos autorizados.
+- `mesero1` fue auditado en producción y conserva únicamente Mesas/Comandas
+  y Cuenta personal para abrir/iniciar/anotar. No tiene cobro, vista de cuentas
+  de otros ni transferencia.
+- Se desplegó `staff_table_service_partial.sql`: apertura, consumo, visibilidad
+  y protección de escrituras legacy.
+- `staff_business_profile_rate_update.sql` amplió la lectura autenticada con
+  `hourly_rate`; `authenticated` conserva EXECUTE y `anon` sigue revocado.
+- Se desplegaron los incrementales de Cuenta personal:
+  `staff_account_update_operational.sql`,
+  `staff_role_templates_operational_update.sql` y
+  `staff_personal_account_partial.sql`.
+- `player-admin` quedó `ACTIVE`, versión 14, `verify_jwt=true`. Ya acepta las
+  cinco acciones independientes de Cuenta personal.
+
+**Cuenta personal ya implementada con la UI administrativa original:**
+
+- Acciones configurables visibles en el formulario: Abrir cuenta, Anotar
+  consumos, Cobrar o cerrar, Ver cuentas de otros y Pasar cuenta.
+- El staff conserva `SpecialClientPage`; no se creó otra pantalla.
+- Lectura, cliente, consumos y transferencia usan RPCs aisladas; no se ejecuta
+  el repositorio propietario desde staff.
+- La transferencia solo aparece con `personal_account_transfer`, enumera
+  personal activo del mismo negocio con Cuenta personal y bloquea cuentas
+  ajenas salvo permiso `view_all`.
+- `staff_personal_transfer_account` conserva los consumos y cambia únicamente
+  el propietario. No cobra, no crea venta ni descuenta existencias.
+- En aquel corte, Cobro/cierre seguía oculto para staff mientras faltaba un
+  flujo de caja aislado. Esta condición fue resuelta en el corte vigente de
+  arriba; no conectar el checkout propietario.
+- Producto de Cuenta personal conserva validación de precio en servidor,
+  propiedad por `actor_id`, clientes activos y bloqueo de archivado con saldo.
+
+**Prueba física real:** Mesa 9 se abrió sin conexión, se confirmó al volver la
+red y mostró tarifa 60/tiempo correcto. No había productos reales, por lo que no
+se inventó ni se registró consumo. La prueba física de consumo queda omitida por
+ausencia de catálogo real; las pruebas aisladas de outbox/consumo ya pasan.
+Los servicios de prueba de Mesa 9 y Mesa 1 no tenían consumos: ambos se cerraron
+y las dos mesas quedaron libres, con `orders=[]` y `start_time=null`. Sus
+borradores locales se reconcilian como cerrados al leer visibilidad fresca.
+
+**Validación final ejecutada hoy:** la prueba PGlite de Cuenta personal y las
+6 pruebas de identidad pasaron; 10 pruebas Flutter afectadas pasaron. Incluyen
+propiedad, cambio de dueño, destino inválido, denegación sin `view_all`,
+cinco acciones visibles y rutas sobre páginas originales. El formulario y la
+página del A60L recibieron hot reload. `git diff --check` solo reporta un
+aviso preexistente de línea vacía al final de `README.md`; no hay error de
+espacios en los cambios de Cuenta personal.
+
+**No repetir:** instalaciones, concurrencia PostgreSQL, despliegues de
+servicio/cobro/ajuste, limpieza de Mesa 1/9, cambio de tarifa ni las pruebas
+aprobadas, salvo modificar el código correspondiente.
+
+**Estado a 23/11/2026:** Mesero y el núcleo de Cuenta personal quedaban
+cerrados local y remotamente. Solo falta comprobar físicamente en A60L/M2004J19C
+que el formulario y el rol muestran los permisos correctos después de
+actualizar. Esta comprobación física sigue pendiente; Cajero/Encargado ya se
+implementaron después, según el corte vigente.
+
+**Bloque remoto preparado hoy para Cajero/Encargado:**
+`staff_table_checkout_partial.sql`, `staff_table_late_adjustment_partial.sql`
+y su dependencia `staff_table_conflict_review_partial.sql` quedaron
+desplegados. Las mutaciones de cobro/ajuste siguen revocadas a `authenticated`
+y `anon`; consultas de snapshot/revisión exigen permisos SQL. Cero solicitudes
+de cobro y cero ajustes fueron creados. No se asignaron `charge` ni `view_all`.
+
+Comandas no se marca ocupada al entrar o abrir su detalle: el servicio se crea
+con la primera anotación de consumo. Mantener este comportamiento.
+
+**Al retomar, continuar únicamente aquí:**
+
+1. En A60L, abrir Personal, editar `mesero1` y comprobar que Cuenta personal
+   ofrece las cinco acciones; dejar solo Abrir y Anotar, sin guardar cambios
+   adicionales ni repetir los guardados ya confirmados.
+2. En M2004J19C, refrescar permisos/instalar o hot reload y comprobar Cuenta
+   personal: cliente, consumo y guardado; Cobrar/Pasar no deben aparecer.
+3. No realizar una transferencia real si no se crea explícitamente un segundo
+   personal autorizado para la prueba.
+4. Tras la comprobación física, comenzar Cajero/Encargado sobre las páginas
+   originales, usando el bloque de cobro ya desplegado. No desplegarlo de nuevo.
+
+### Corte final para continuar mañana: 23/11/2026 21:49 CST
+
+**NO REPETIR EN LA SIGUIENTE SESIÓN:**
+
+- No reinstalar ni reconfigurar WSL, Docker, PostgreSQL, Supabase CLI, CLI de
+  Node ni dependencias Flutter.
+- No volver a ejecutar la concurrencia PostgreSQL de Mesas.
+- No repetir limpieza ni comprobación remota de Mesa 1/Mesa 9.
+- No redesplegar `staff_table_service_partial.sql`, checkout, revisión de
+  conflictos ni ajuste tardío: ya están instalados.
+- No volver a desplegar `staff_personal_account_partial.sql`, los dos
+  incrementales de permisos ni `player-admin`: ya quedaron aplicados en esta
+  sesión.
+- No repetir las pruebas ya aprobadas salvo que cambie código relacionado:
+  - PGlite de Cuenta personal: 1 aprobada.
+  - Identidad Edge: 6 aprobadas.
+  - Flutter de formulario/rutas de personal: 10 aprobadas.
+- `player-admin` está `ACTIVE`, versión 14 y `verify_jwt=true`.
+- `mesero1` fue auditado con billar `BILLAR_20261016_103057`; tiene Mesas,
+  Comandas y Cuenta personal con abrir/anotar, sin cobro, vista total ni
+  transferencia.
+- A60L recibió hot reload con el código final de Cuenta personal.
+
+**CAMBIOS LOCALES COMPLETADOS HOY:**
+
+- `personal_account_transfer` quedó conectado en enum, parser, formulario,
+  Edge, constraints SQL, adapter y la `SpecialClientPage` original.
+- Cuenta personal muestra Abrir, Anotar, Cobrar/cerrar, Ver cuentas de otros y
+  Pasar cuenta como acciones independientes.
+- La lectura devuelve únicamente destinatarios activos, del mismo negocio y
+  con acceso a Cuenta personal.
+- Transferencia válida cambia `actor_id` y conserva consumos; no vende, cobra,
+  cierra ni descuenta stock.
+- La UI de staff aplica sus permisos: abrir/administrar clientes, anotar y
+  pasar aparecen únicamente cuando corresponde.
+- No se incorporó una UI paralela ni se modificó la página administrativa por
+  otra pantalla.
+
+**PRÓXIMO PASO EXACTO:**
+
+1. Abrir el código/app ya instalado en A60L sin modificar ni redesplegar.
+2. Confirmar físicamente las cinco acciones en el formulario de `mesero1`.
+3. Mantener/confirmar para ese usuario solo Abrir y Anotar.
+4. Abrir Cuenta personal en M2004J19C y comprobar que no muestra Cobrar ni
+   Pasar; no crear datos ficticios.
+5. Si esa comprobación queda bien, continuar inmediatamente con el rol
+   Cajero, después Encargado, reutilizando UI y backend de cobro ya preparados.
+
+**Advertencias existentes, no relacionadas con este avance:** `git diff --check`
+reporta una línea vacía al final de `README.md`; hay avisos de compatibilidad
+futura de Gradle, AGP y Kotlin al compilar. No perder tiempo corrigiéndolos salvo
+que se conviertan en un bloqueo real.
+
+### Corte al 21/11/2026 y reanudación exacta para mañana
+
+**YA REALIZADO HOY; NO REPETIR, REINSTALAR NI VOLVER A EJECUTAR:**
+
+- WSL 3.0.5, Ubuntu 24.04 LTS, Docker Desktop 4.100.0 y Supabase CLI 3.2.0
+  quedaron instalados y verificados.
+- Docker quedó integrado con WSL y se comprobó su motor con `hello-world`.
+- PostgreSQL 17.12 quedó iniciado desde un proyecto Supabase local aislado,
+  creado en la carpeta de sesión, sin vincular el proyecto remoto.
+- `test/staff_table_postgres_concurrency_test.cjs` fue creado **y ya ejecutado
+  hoy** contra PostgreSQL real. Pasó la ejecución con:
+  `STAFF_POSTGRES_DB_CONTAINER=supabase_db_supabase-local`.
+- Ese mismo archivo validó y cerró hoy: apertura simultánea, doble cobro,
+  consumo tardío compitiendo con cobro y revocación durante el cobro. La base
+  temporal se eliminó al terminar. Resultado: **1 prueba aprobada, 0 fallos**.
+- Se comprobó además que, sin `STAFF_POSTGRES_DB_CONTAINER`, la prueba se omite
+  de forma segura. `node --check` y `git diff --check` pasaron.
+- Durante el 21/11 no se modificaron esos puntos remotos; los despliegues
+  autorizados posteriores del 22/11 se registran en el corte anterior.
+
+**AL RETOMAR MAÑANA, CONTINUAR ÚNICAMENTE AQUÍ:**
+
+1. Comprobar el estado del contenedor existente con
+   `docker ps`/`supabase status --workdir ...`; no reinstalar WSL, Docker,
+   Supabase CLI ni ejecutar de nuevo la prueba PostgreSQL salvo cambio real del
+   código SQL o fallo nuevo.
+2. Preparar la validación física autorizada en dispositivos para trabajo sin
+   conexión:
+   - apertura y consumo offline;
+   - volver a conectar y conservar UUID/outbox;
+   - respuesta perdida seguida de recuperación del mismo cobro;
+   - rechazo por revisión obsoleta con nueva consulta;
+   - revisión visual de conflicto y ajuste tardío.
+   No crear datos reales ni ficticios fuera de fixtures/dispositivos
+   autorizados.
+3. Después de validar en dispositivos, hacer el preflight de despliegue
+   coordinado. Seguir sin ejecutar `staff_rollout_install.sql` ni habilitar
+   permisos/roles mientras falten esas pruebas o el preflight no esté aprobado.
+
+**Archivos locales de este corte:** `AVANCE_AISLAMIENTO.md` y
+`test/staff_table_postgres_concurrency_test.cjs` quedan sin publicar.
+`supabase/.temp/cli-latest` sigue siendo un cambio generado automáticamente de
+la CLI (`v3.2.0`), ajeno al código funcional; no incluirlo al publicar cambios.
 
 ### Continuación: propiedad y visibilidad aisladas de Mesero
 
@@ -121,26 +695,33 @@ que no estén relacionadas con cambios nuevos.
    Driver y no hay una ventana de espejo para manejar el teléfono desde aquí.
    La migración SQL ya está aplicada, pero todavía no existe ninguna plantilla
    remota.
-10. Antes de habilitar, probar concurrencia real en PostgreSQL aislado, permisos
-    y revocación, dobles aperturas/cobros, consumos tardíos y dispositivos sin
-    conexión. En esta máquina no se encontraron `psql`, `postgres`, `initdb` ni
-    servicio PostgreSQL; Docker/Podman tampoco está disponible. PGlite no
-    sustituye la prueba concurrente. Se necesita un entorno PostgreSQL aislado;
-    no probar en producción ni habilitar mientras siga pendiente cualquiera de
-    esos bloqueos.
+10. **Concurrencia real completada localmente:** quedó preparado un entorno
+    PostgreSQL aislado para no usar producción. El servidor serializa
+    correctamente dos aperturas simultáneas (una activa y un conflicto), dos
+    cobros simultáneos (una venta y un rechazo sin duplicar stock), el consumo
+    que compite con el cobro (venta con consumo tardío o rechazo por revisión)
+    y una revocación que ocurre durante el cobro (la transacción autorizada
+    termina y la actualización posterior revoca al actor). Queda pendiente la
+    prueba física autorizada en dispositivos sin conexión y la experiencia de
+    recuperación de cobro/ajuste; no desplegar ni habilitar RPC/roles antes de
+    completar esas verificaciones y el preflight coordinado.
 
-**Preparación del entorno aislado (reanudación actual):** el intento no elevado
-`wsl --install --no-distribution` terminó con error porque WSL aún no está
-instalado. `winget` encontró el paquete oficial `Microsoft.WSL` 3.0.5 y verificó
-su hash, pero la instalación falló con `0x80073d28` porque exige privilegios de
-administrador. Docker sigue sin instalarse; no se ingresaron credenciales ni se
-inició un reinicio desde esta sesión. El usuario reportó que la operación
-solicitada terminó correctamente y que Windows aplicará los cambios al reiniciar.
-WSL aún no se ha verificado como activo. **Siguiente paso:** el usuario reinicia
-Windows manualmente y, al volver, verificar `wsl --status` y `wsl --version`.
-Después, continuar con Docker Desktop/Supabase local y recién entonces probar
-concurrencia; no usar producción ni habilitar RPC/roles mientras esas pruebas
-sigan pendientes.
+**Preparación del entorno aislado (reanudación actual):** WSL 3.0.5, kernel
+6.18.58 y Ubuntu 24.04 LTS quedaron instalados y verificados. Docker Desktop
+4.100.0 quedó integrado con WSL; su motor y `hello-world` funcionan tanto desde
+Windows como desde Ubuntu. Supabase CLI 3.2.0 levanta PostgreSQL 17.12 local
+en una configuración exclusiva de la carpeta de sesión, sin vincular ni
+modificar el proyecto remoto. No se ingresaron credenciales de Docker ni se
+inició sesión en esa aplicación.
+
+La prueba persistente
+`test/staff_table_postgres_concurrency_test.cjs` crea una base temporal, instala
+los SQL preparados y ejecuta sesiones `psql` simultáneas reales. Se salta
+fuera del entorno aislado si no se define `STAFF_POSTGRES_DB_CONTAINER`.
+Pasó en PostgreSQL 17.12 y eliminó su base temporal al terminar. **Siguiente
+paso:** validar en dispositivos autorizados la recuperación sin conexión del
+cobro/ajuste y la experiencia de conflictos, sin repetir las pruebas PGlite ni
+las carreras ya verificadas en PostgreSQL real.
 
 **Código validado y publicado (19/11/26, `2d12b24`):** se publicó en
 `origin/master` el conjunto de código, SQL, pruebas y documentación relacionada

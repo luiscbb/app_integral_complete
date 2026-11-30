@@ -475,6 +475,44 @@ void main() {
       },
     );
 
+    test('private tournament history counts only own games without guessing placement', () {
+      const entry = TournamentEntry(id: 'own', name: '');
+      const tournament = TournamentEntity(
+        id: 'private',
+        billarId: '',
+        name: 'COPA',
+        format: 'single',
+        capacity: null,
+        entries: [entry],
+        matches: [
+          TournamentMatch(
+            id: 'own_match',
+            round: 1,
+            matchNumber: 1,
+            player1Id: 'own',
+            player2Id: 'rival',
+            winnerEntryId: 'own',
+            sets1: 1,
+            points: [
+              TournamentPoint(entryId: 'own', method: 'combination'),
+              TournamentPoint(entryId: 'rival', method: 'rival'),
+            ],
+          ),
+        ],
+        createdAt: '',
+        updatedAt: '',
+      );
+      final history = TournamentPlayerHistory.fromTournament(
+        tournament,
+        entry,
+        ownOnly: true,
+      );
+      expect(history.gamesWon, 1);
+      expect(history.gamesLost, 1);
+      expect(history.combinations, 1);
+      expect(history.placement, 'POSICIÓN NO DISPONIBLE');
+    });
+
     test(
       'creates a complete round-robin calendar that survives local caching',
       () {

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../../../core/utils/scoped_remote_image.dart';
+import '../../../games/data/repositories/reta_repository.dart';
 import '../../../tournaments/data/tournament_repository.dart';
 import '../../../tournaments/domain/tournament.dart';
 import '../../../tournaments/presentation/pages/tournament_detail_page.dart';
@@ -23,14 +24,22 @@ class PlayerDetailPage extends StatefulWidget {
 
 class _PlayerDetailPageState extends State<PlayerDetailPage> {
   late final Future<List<TournamentPlayerHistory>> _tournamentHistory;
+  late final Future<List<RetaHistoryEntry>> _retaHistory;
 
   @override
   void initState() {
     super.initState();
-    _tournamentHistory = TournamentRepository().historyForPlayer(
-      playerCode: widget.player.playerCode,
-      cloudId: widget.player.cloudId,
-    );
+    _tournamentHistory =
+        widget.readOnly
+            ? TournamentRepository().historyForCurrentPlayer()
+            : TournamentRepository().historyForPlayer(
+              playerCode: widget.player.playerCode,
+              cloudId: widget.player.cloudId,
+            );
+    _retaHistory =
+        widget.readOnly
+            ? RetaRepository().listOwnResults()
+            : Future.value(const <RetaHistoryEntry>[]);
   }
 
   @override
@@ -53,8 +62,13 @@ class _PlayerDetailPageState extends State<PlayerDetailPage> {
             _StatsTab(
               player: widget.player,
               tournamentHistory: _tournamentHistory,
+              retaHistory: _retaHistory,
             ),
-            _HistoryTab(player: widget.player),
+            _HistoryTab(
+              player: widget.player,
+              retaHistory: _retaHistory,
+              readOnly: widget.readOnly,
+            ),
             _TournamentsTab(
               player: widget.player,
               tournamentHistory: _tournamentHistory,
@@ -70,7 +84,12 @@ class _PlayerDetailPageState extends State<PlayerDetailPage> {
 class _StatsTab extends StatelessWidget {
   final PlayerEntity player;
   final Future<List<TournamentPlayerHistory>> tournamentHistory;
-  const _StatsTab({required this.player, required this.tournamentHistory});
+  final Future<List<RetaHistoryEntry>> retaHistory;
+  const _StatsTab({
+    required this.player,
+    required this.tournamentHistory,
+    required this.retaHistory,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -123,137 +142,157 @@ class _StatsTab extends StatelessWidget {
         final totalMatches = stats.totalMatches + tournamentGamesPlayed;
         final winRate =
             totalMatches == 0 ? 0.0 : (totalWins / totalMatches) * 100;
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _SectionTitle('RESUMEN'),
-              const SizedBox(height: 12),
-              GridView.extent(
-                maxCrossAxisExtent: 220,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                mainAxisSpacing: 12,
-                crossAxisSpacing: 12,
-                childAspectRatio: 1.3,
+        return FutureBuilder<List<RetaHistoryEntry>>(
+          future: retaHistory,
+          builder: (context, retaSnapshot) {
+            if (retaSnapshot.hasError) {
+              return Center(
+                child: Text(
+                  'No se pudo cargar el historial de retas: ${retaSnapshot.error}',
+                ),
+              );
+            }
+            if (!retaSnapshot.hasData) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final retaResults = retaSnapshot.data!;
+            int retaWins(String method) =>
+                retaResults
+                    .where((result) => result.won && result.method == method)
+                    .length;
+            return SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _StatCard(
-                    'Partidas',
-                    '$totalMatches',
-                    Icons.sports_bar,
-                    Colors.white70,
+                  _SectionTitle('RESUMEN'),
+                  const SizedBox(height: 12),
+                  GridView.extent(
+                    maxCrossAxisExtent: 220,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    mainAxisSpacing: 12,
+                    crossAxisSpacing: 12,
+                    childAspectRatio: 1.3,
+                    children: [
+                      _StatCard(
+                        'Partidas',
+                        '$totalMatches',
+                        Icons.sports_bar,
+                        Colors.white70,
+                      ),
+                      _StatCard(
+                        'Victorias',
+                        '$totalWins',
+                        Icons.emoji_events,
+                        Colors.greenAccent,
+                      ),
+                      _StatCard(
+                        'Derrotas',
+                        '$totalLosses',
+                        Icons.close,
+                        Colors.redAccent,
+                      ),
+                      _StatCard(
+                        'Empates',
+                        '${stats.draws}',
+                        Icons.handshake_outlined,
+                        Colors.blueAccent,
+                      ),
+                      _StatCard(
+                        'Golden Breaks',
+                        '${stats.goldenBreaks + tournamentGoldenBreaks}',
+                        Icons.star,
+                        Colors.amber.shade700,
+                      ),
+                      _StatCard(
+                        'Break & Run',
+                        '${stats.breakAndRun + tournamentBreakAndRuns}',
+                        Icons.flash_on,
+                        Colors.purpleAccent,
+                      ),
+                      _StatCard(
+                        'Combinación',
+                        '${tournamentCombinations + retaWins('combination')}',
+                        Icons.linear_scale,
+                        Colors.cyanAccent,
+                      ),
+                      _StatCard(
+                        'Por faltas',
+                        '${tournamentWinsByFouls + retaWins('fouls')}',
+                        Icons.rule,
+                        Colors.deepOrangeAccent,
+                      ),
+                      _StatCard(
+                        'Juego normal',
+                        '${tournamentNormalWins + retaWins('normal')}',
+                        Icons.sports,
+                        Colors.lightBlueAccent,
+                      ),
+                      _StatCard(
+                        'Mejor Racha',
+                        '${stats.bestStreak}',
+                        Icons.local_fire_department,
+                        Colors.orangeAccent,
+                      ),
+                    ],
                   ),
-                  _StatCard(
-                    'Victorias',
-                    '$totalWins',
-                    Icons.emoji_events,
-                    Colors.greenAccent,
-                  ),
-                  _StatCard(
-                    'Derrotas',
-                    '$totalLosses',
-                    Icons.close,
-                    Colors.redAccent,
-                  ),
-                  _StatCard(
-                    'Empates',
-                    '${stats.draws}',
-                    Icons.handshake_outlined,
-                    Colors.blueAccent,
-                  ),
-                  _StatCard(
-                    'Golden Breaks',
-                    '${stats.goldenBreaks + tournamentGoldenBreaks}',
-                    Icons.star,
-                    Colors.amber.shade700,
-                  ),
-                  _StatCard(
-                    'Break & Run',
-                    '${stats.breakAndRun + tournamentBreakAndRuns}',
-                    Icons.flash_on,
-                    Colors.purpleAccent,
-                  ),
-                  _StatCard(
-                    'Combinación',
-                    '$tournamentCombinations',
-                    Icons.linear_scale,
-                    Colors.cyanAccent,
-                  ),
-                  _StatCard(
-                    'Por faltas',
-                    '$tournamentWinsByFouls',
-                    Icons.rule,
-                    Colors.deepOrangeAccent,
-                  ),
-                  _StatCard(
-                    'Juego normal',
-                    '$tournamentNormalWins',
-                    Icons.sports,
-                    Colors.lightBlueAccent,
-                  ),
-                  _StatCard(
-                    'Mejor Racha',
-                    '${stats.bestStreak}',
-                    Icons.local_fire_department,
-                    Colors.orangeAccent,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 24),
-              Row(
-                children: [
-                  Expanded(
-                    child: Container(
-                      height: 126,
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        color: cs.surface,
-                        border: Border.all(
-                          color: Colors.amber.withValues(alpha: 0.35),
+                  const SizedBox(height: 24),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          height: 126,
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(20),
+                            color: cs.surface,
+                            border: Border.all(
+                              color: Colors.amber.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Text(
+                                'WIN RATE',
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 1.2,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '${winRate.toStringAsFixed(1)}%',
+                                style: const TextStyle(
+                                  color: Colors.amber,
+                                  fontSize: 34,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              Text(
+                                '$totalWins ganadas de $totalMatches partidas',
+                                style: const TextStyle(
+                                  color: Colors.white54,
+                                  fontSize: 11,
+                                ),
+                                maxLines: 2,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Text(
-                            'WIN RATE',
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 1.2,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${winRate.toStringAsFixed(1)}%',
-                            style: const TextStyle(
-                              color: Colors.amber,
-                              fontSize: 34,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          Text(
-                            '$totalWins ganadas de $totalMatches partidas',
-                            style: const TextStyle(
-                              color: Colors.white54,
-                              fontSize: 11,
-                            ),
-                            maxLines: 2,
-                          ),
-                        ],
-                      ),
-                    ),
+                      const SizedBox(width: 12),
+                      _PlayerStatsIdentity(player: player),
+                    ],
                   ),
-                  const SizedBox(width: 12),
-                  _PlayerStatsIdentity(player: player),
                 ],
               ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
@@ -352,10 +391,67 @@ class _PlayerStatsIdentity extends StatelessWidget {
 
 class _HistoryTab extends StatelessWidget {
   final PlayerEntity player;
-  const _HistoryTab({required this.player});
+  final Future<List<RetaHistoryEntry>> retaHistory;
+  final bool readOnly;
+  const _HistoryTab({
+    required this.player,
+    required this.retaHistory,
+    required this.readOnly,
+  });
 
   @override
   Widget build(BuildContext context) {
+    if (readOnly) {
+      return FutureBuilder<List<RetaHistoryEntry>>(
+        future: retaHistory,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(
+              child: Text(
+                'No se pudo cargar el historial de retas: ${snapshot.error}',
+              ),
+            );
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final results = snapshot.data!;
+          if (results.isEmpty) {
+            return _EmptyTab('Sin retas registradas', Icons.history);
+          }
+          return ListView.builder(
+            padding: const EdgeInsets.all(16),
+            itemCount: results.length,
+            itemBuilder: (context, index) {
+              final result = results[index];
+              final method = switch (result.method) {
+                'normal' => 'Juego ganado',
+                'golden_break' => 'Golden break',
+                'break_and_run' => 'Break & Run',
+                'combination' => 'Combinación',
+                'fouls' => 'Por faltas del rival',
+                'early_eight' => 'Bola 8 anticipada del rival',
+                'own_early_eight' => 'Bola 8 anticipada',
+                'rival' => 'Ganó el rival',
+                _ => result.method,
+              };
+              return ListTile(
+                leading: Icon(result.won ? Icons.emoji_events : Icons.close),
+                title: Text(
+                  '${result.gameType} · ${result.won ? 'Victoria' : 'Derrota'}',
+                ),
+                subtitle: Text(
+                  '$method · ${MaterialLocalizations.of(context).formatMediumDate(result.date)}',
+                ),
+                trailing: Text(
+                  '${result.playerScore} - ${result.opponentScore}',
+                ),
+              );
+            },
+          );
+        },
+      );
+    }
     if (player.stats.totalMatches == 0) {
       return _EmptyTab('Sin partidas registradas', Icons.history);
     }

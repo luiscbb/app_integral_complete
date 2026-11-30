@@ -16,10 +16,13 @@ alter table public.business_memberships
             'billiard_tables_charge', 'billiard_tables_view_all',
             'dine_in_open', 'dine_in_consume',
             'dine_in_charge', 'dine_in_view_all',
-            'personal_account', 'inventory', 'purchases',
+            'personal_account', 'personal_account_open',
+            'personal_account_consume', 'personal_account_charge',
+            'personal_account_view_all', 'personal_account_transfer',
+            'inventory', 'purchases',
             'reports', 'reports_sales', 'reports_purchases',
             'reports_cash_flow', 'reports_kardex', 'reports_profit',
-            'players', 'settings'
+            'players', 'players_create', 'settings'
         ]::text[]
         and array_position(allowed_modules, null) is null
         and ('billiard_tables' = any(allowed_modules)) is not distinct from (
@@ -34,6 +37,15 @@ alter table public.business_memberships
                 'dine_in_charge', 'dine_in_view_all'
             ]::text[]
         )
+        and ('personal_account' = any(allowed_modules)) is not distinct from (
+            allowed_modules && array[
+                'personal_account_open', 'personal_account_consume',
+                'personal_account_charge', 'personal_account_view_all',
+                'personal_account_transfer'
+            ]::text[]
+        )
+        and (not 'players_create' = any(allowed_modules)
+            or 'players' = any(allowed_modules))
     );
 
 create or replace function public.staff_role_template_save(
@@ -62,8 +74,12 @@ begin
            'billiard_tables_charge', 'billiard_tables_view_all',
            'dine_in', 'dine_in_open', 'dine_in_consume',
            'dine_in_charge', 'dine_in_view_all',
+           'personal_account', 'personal_account_open',
+           'personal_account_consume', 'personal_account_charge',
+           'personal_account_view_all', 'personal_account_transfer',
            'inventory', 'purchases', 'reports_sales',
-           'reports_purchases', 'reports_cash_flow', 'reports_kardex', 'reports_profit'
+           'reports_purchases', 'reports_cash_flow', 'reports_kardex', 'reports_profit',
+           'players', 'players_create'
        ]::text[]
        or ('billiard_tables' = any(template_modules)) is distinct from (
            template_modules && array[
@@ -77,6 +93,14 @@ begin
                'dine_in_charge', 'dine_in_view_all'
            ]::text[]
        )
+       or ('personal_account' = any(template_modules)) is distinct from (
+           template_modules && array[
+               'personal_account_open', 'personal_account_consume',
+               'personal_account_charge', 'personal_account_view_all',
+               'personal_account_transfer'
+           ]::text[]
+       )
+       or ('players_create' = any(template_modules) and not 'players' = any(template_modules))
        or (template_id is null) <> (expected_revision is null)
        or expected_revision < 0 then
         raise exception 'Datos de plantilla inválidos.' using errcode = '22023';

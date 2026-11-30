@@ -113,6 +113,9 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
         if (account.billarId.isNotEmpty) {
           await prefs.setBillarId(account.billarId);
         }
+        if (account.kind == AccountKind.manager && !account.mustChangePassword) {
+          SyncService().schedulePendingSync();
+        }
         final route =
             account.mustChangePassword
                 ? AppRoutes.changeTemporaryPassword

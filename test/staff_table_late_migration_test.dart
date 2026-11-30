@@ -10,7 +10,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
-    'migration 57 to 61 preserves consumptions and creates staff table caches',
+    'migration 57 to 64 preserves consumptions and creates staff table caches',
     () async {
       final directory = await Directory.systemTemp.createTemp(
         'staff_table_late_',
@@ -67,7 +67,7 @@ void main() {
       await previous.close();
       final db = await DatabaseHelper.instance.database;
       try {
-        expect(await db.getVersion(), 61);
+        expect(await db.getVersion(), 64);
         final items = await db.query(
           'staff_table_service_consumptions',
           orderBy: 'sequence',

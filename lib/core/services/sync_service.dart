@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../features/players/domain/entities/player_stats.dart';
+import '../../features/players/data/repositories/manual_match_sync.dart';
 import '../../features/purchases/domain/entities/provider_entity.dart';
 import '../../features/inventory/data/repositories/product_repository.dart';
 import '../../features/quick_sale/data/quick_sale_repository_impl.dart';
@@ -280,16 +281,7 @@ class SyncService {
         'avatar_url': avatarUrl,
         'handicap': player.handicap,
         'client_id': player.clientId,
-        'wins': player.stats.wins,
-        'losses': player.stats.losses,
-        'draws': player.stats.draws,
-        'total_matches': player.stats.totalMatches,
         'total_seconds': player.totalSeconds,
-        'break_and_run': player.stats.breakAndRun,
-        'golden_breaks': player.stats.goldenBreaks,
-        'high_run': player.stats.highRun,
-        'current_streak': player.stats.currentStreak,
-        'best_streak': player.stats.bestStreak,
       };
 
       requireSameSession();
@@ -822,6 +814,14 @@ class SyncService {
         }
       }
 
+      try {
+        await ManualMatchSync(_sup, _prefs).sync(db, scope);
+      } catch (error, stack) {
+        debugPrint('[SyncService] Partida manual pendiente: $error');
+        if (kDebugMode) debugPrint('$stack');
+      }
+      if (!ensureSession()) return;
+
       // ── Retiros/Gastos pendientes ──
       final pendingOutflows = await db.query(
         'cash_outflows',
@@ -898,6 +898,14 @@ class SyncService {
   Future<bool> _hasPendingUploads(Database db) async {
     final session = _sup.auth.currentSession;
     if (session != null) {
+      final pendingMatches = await db.query(
+        'pending_manual_matches',
+        columns: ['request_id'],
+        where: 'actor_id = ? AND billar_id = ?',
+        whereArgs: [session.user.id, _prefs.billarId],
+        limit: 1,
+      );
+      if (pendingMatches.isNotEmpty) return true;
       final pendingProviders = await db.query(
         'pending_provider_operations',
         columns: ['id'],

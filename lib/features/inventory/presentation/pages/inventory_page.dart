@@ -22,9 +22,14 @@ import '../../../sales/presentation/pages/create_promo_page.dart';
 import '../../../sales/data/repositories/sales_repository.dart';
 import '../../../purchases/data/repositories/purchases_repository.dart';
 import '../../../purchases/domain/entities/provider_entity.dart';
+import '../../../../core/services/sync_session.dart';
+import '../../data/repositories/staff_inventory_repository.dart';
+import '../../../../core/storage/account_storage.dart';
 
 class InventoryPage extends StatefulWidget {
-  const InventoryPage({super.key});
+  const InventoryPage({super.key, this.staffIntegration = false});
+
+  final bool staffIntegration;
 
   @override
   State<InventoryPage> createState() => _InventoryPageState();
@@ -41,6 +46,7 @@ class _InventoryPageState extends State<InventoryPage> {
   List<String> _categories = [];
   String? _selectedCategory;
   bool _isLoading = true;
+  String? _loadError;
   bool _isGrid = true;
   StreamSubscription<void>? _productChangesSubscription;
   Timer? _productRefreshDebounce;
@@ -54,24 +60,24 @@ class _InventoryPageState extends State<InventoryPage> {
   void initState() {
     super.initState();
     _refresh();
-    ProductRepository.conflictChanges.addListener(_loadStockConflicts);
-    _loadStockConflicts();
     _searchCtrl.addListener(_filter);
-    _productChangesSubscription = ProductRealtimeService.instance.changes
-        .listen((_) {
-          _productRefreshDebounce?.cancel();
-          _productRefreshDebounce = Timer(
-            const Duration(milliseconds: 250),
-            _refreshFromRealtime,
-          );
-        });
-    _subscribeToTableChanges();
+    if (!widget.staffIntegration) {
+      ProductRepository.conflictChanges.addListener(_loadStockConflicts);
+      _loadStockConflicts();
+      _productChangesSubscription = ProductRealtimeService.instance.changes.listen((_) {
+        _productRefreshDebounce?.cancel();
+        _productRefreshDebounce = Timer(const Duration(milliseconds: 250), _refreshFromRealtime);
+      });
+      _subscribeToTableChanges();
+    }
   }
 
   @override
   void dispose() {
     _searchCtrl.dispose();
-    ProductRepository.conflictChanges.removeListener(_loadStockConflicts);
+    if (!widget.staffIntegration) {
+      ProductRepository.conflictChanges.removeListener(_loadStockConflicts);
+    }
     _productRefreshDebounce?.cancel();
     _productChangesSubscription?.cancel();
     _tablesChannel?.unsubscribe();
@@ -90,21 +96,29 @@ class _InventoryPageState extends State<InventoryPage> {
   Future<void> _reviewStockConflicts() async {
     final selected = await showDialog<ProductEntity>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Inventario pendiente de revisión'),
-        content: SizedBox(
-          width: 400,
-          child: ListView(
-            shrinkWrap: true,
-            children: _stockConflicts.map((product) => ListTile(
-              title: Text(product.name),
-              subtitle: Text('Existencia local: ${product.stock}'),
-              onTap: () => Navigator.pop(context, product),
-            )).toList(),
+      builder:
+          (context) => AlertDialog(
+            title: const Text('Inventario pendiente de revisión'),
+            content: SizedBox(
+              width: 400,
+              child: ListView(
+                shrinkWrap: true,
+                children:
+                    _stockConflicts
+                        .map(
+                          (product) => ListTile(
+                            title: Text(product.name),
+                            subtitle: Text('Existencia local: ${product.stock}'),
+                            onTap: () => Navigator.pop(context, product),
+                          ),
+                        )
+                        .toList(),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cerrar')),
+            ],
           ),
-        ),
-        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cerrar'))],
-      ),
     );
     if (selected?.id == null || !mounted) return;
     try {
@@ -112,11 +126,12 @@ class _InventoryPageState extends State<InventoryPage> {
       if (!mounted) return;
       final result = await showDialog<double>(
         context: context,
-        builder: (_) => StockConflictDialog(
-          productName: snapshot.product.name,
-          localStock: snapshot.product.stock,
-          remoteStock: snapshot.remoteStock,
-        ),
+        builder:
+            (_) => StockConflictDialog(
+              productName: snapshot.product.name,
+              localStock: snapshot.product.stock,
+              remoteStock: snapshot.remoteStock,
+            ),
       );
       if (result == null || !mounted) return;
       await _repo.resolveStockConflict(snapshot, result);
@@ -125,14 +140,16 @@ class _InventoryPageState extends State<InventoryPage> {
       await _refresh();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Existencia revisada. Los demás cambios pendientes se sincronizarán.')),
+          const SnackBar(
+            content: Text('Existencia revisada. Los demás cambios pendientes se sincronizarán.'),
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('No se pudo resolver el conflicto: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('No se pudo resolver el conflicto: $e')));
       }
     }
   }
@@ -142,9 +159,11 @@ class _InventoryPageState extends State<InventoryPage> {
     setState(() {
       _filtered =
           _products.where((p) {
-            final matchesSearch = q.isEmpty || p.name.toLowerCase().contains(q);
-            final matchesCategory =
-                _selectedCategory == null || p.category == _selectedCategory;
+            final matchesSearch =
+                q.isEmpty ||
+                p.name.toLowerCase().contains(q) ||
+                (p.barcode?.toLowerCase().contains(q) ?? false);
+            final matchesCategory = _selectedCategory == null || p.category == _selectedCategory;
             return matchesSearch && matchesCategory;
           }).toList();
     });
@@ -158,8 +177,55 @@ class _InventoryPageState extends State<InventoryPage> {
   }
 
   Future<void> _refresh() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+      if (widget.staffIntegration) {
+        _products = [];
+        _filtered = [];
+      }
+    });
     try {
+      if (widget.staffIntegration) {
+        if (!AccountStorage.instance.isActive) {
+          throw StateError('La cuenta ya no está activa.');
+        }
+        final client = Supabase.instance.client;
+        final guard = SyncSessionGuard(client, PreferencesService());
+        final session = guard.capture();
+        final staffProducts = await StaffInventoryRepository(client, guard.require).load(session);
+        if (mounted) {
+          setState(() {
+            _products = staffProducts
+                .map(
+                  (product) => ProductEntity(
+                    id: product.id,
+                    barcode: product.barcode,
+                    name: product.name,
+                    price: product.price,
+                    cost: product.cost,
+                    stock: product.stock,
+                    isPromo: product.isPromo ? 1 : 0,
+                    parentId: product.parentId,
+                    category: product.category,
+                    presentation: product.presentation,
+                  ),
+                )
+                .toList(growable: false);
+            _categories =
+                _products
+                    .map((product) => product.category)
+                    .where((category) => category.isNotEmpty)
+                    .toSet()
+                    .toList()
+                  ..sort();
+            _tableReserved = {};
+            _filter();
+            _isLoading = false;
+          });
+        }
+        return;
+      }
       final data = await _repo.getAll();
       final cats = await _repo.getCategories();
       await _salesRepo.refreshTablesFromCloud();
@@ -174,7 +240,12 @@ class _InventoryPageState extends State<InventoryPage> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _loadError = e.toString();
+        });
+      }
     }
   }
 
@@ -197,9 +268,7 @@ class _InventoryPageState extends State<InventoryPage> {
         });
       } while (_productRefreshRequestedWhileRunning);
     } catch (e) {
-      debugPrint(
-        '[InventoryPage] Error actualizando productos por Realtime: $e',
-      );
+      debugPrint('[InventoryPage] Error actualizando productos por Realtime: $e');
     } finally {
       _refreshingFromRealtime = false;
     }
@@ -216,10 +285,7 @@ class _InventoryPageState extends State<InventoryPage> {
               schema: 'public',
               table: 'billiard_tables',
               callback: (payload) async {
-                final record =
-                    payload.newRecord.isNotEmpty
-                        ? payload.newRecord
-                        : payload.oldRecord;
+                final record = payload.newRecord.isNotEmpty ? payload.newRecord : payload.oldRecord;
                 if (record['billar_id']?.toString() != billarId) return;
                 await _refreshTableReservations();
               },
@@ -233,9 +299,7 @@ class _InventoryPageState extends State<InventoryPage> {
       final reserved = await _salesRepo.getReservedQuantities();
       if (mounted) setState(() => _tableReserved = reserved);
     } catch (e) {
-      debugPrint(
-        '[InventoryPage] Error actualizando apartados de mesas/comandas: $e',
-      );
+      debugPrint('[InventoryPage] Error actualizando apartados de mesas/comandas: $e');
     }
   }
 
@@ -301,9 +365,7 @@ class _InventoryPageState extends State<InventoryPage> {
       debugPrint('[InventoryPage] Error archivando producto $productId: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No se pudo archivar el producto. Intenta de nuevo.'),
-          ),
+          const SnackBar(content: Text('No se pudo archivar el producto. Intenta de nuevo.')),
         );
       }
     } finally {
@@ -322,10 +384,7 @@ class _InventoryPageState extends State<InventoryPage> {
       appBar: AppBar(
         title: const Text(
           'INVENTARIO',
-          style: TextStyle(
-            color: Color(0xFF43A047),
-            fontWeight: FontWeight.bold,
-          ),
+          style: TextStyle(color: Color(0xFF43A047), fontWeight: FontWeight.bold),
         ),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(98),
@@ -361,14 +420,9 @@ class _InventoryPageState extends State<InventoryPage> {
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: ChoiceChip(
-                          label: const Text(
-                            'TODOS',
-                            style: TextStyle(fontSize: 11),
-                          ),
+                          label: const Text('TODOS', style: TextStyle(fontSize: 11)),
                           selected: _selectedCategory == null,
-                          selectedColor: const Color(
-                            0xFF43A047,
-                          ).withValues(alpha: 0.3),
+                          selectedColor: const Color(0xFF43A047).withValues(alpha: 0.3),
                           backgroundColor: Colors.white10,
                           checkmarkColor: const Color(0xFF43A047),
                           labelStyle: TextStyle(
@@ -377,9 +431,7 @@ class _InventoryPageState extends State<InventoryPage> {
                                     ? const Color(0xFF43A047)
                                     : Colors.white70,
                             fontWeight:
-                                _selectedCategory == null
-                                    ? FontWeight.bold
-                                    : FontWeight.normal,
+                                _selectedCategory == null ? FontWeight.bold : FontWeight.normal,
                           ),
                           onSelected: (_) => _selectCategory(null),
                         ),
@@ -388,25 +440,16 @@ class _InventoryPageState extends State<InventoryPage> {
                         (c) => Padding(
                           padding: const EdgeInsets.only(right: 8),
                           child: ChoiceChip(
-                            label: Text(
-                              c,
-                              style: const TextStyle(fontSize: 11),
-                            ),
+                            label: Text(c, style: const TextStyle(fontSize: 11)),
                             selected: _selectedCategory == c,
-                            selectedColor: const Color(
-                              0xFF43A047,
-                            ).withValues(alpha: 0.3),
+                            selectedColor: const Color(0xFF43A047).withValues(alpha: 0.3),
                             backgroundColor: Colors.white10,
                             checkmarkColor: const Color(0xFF43A047),
                             labelStyle: TextStyle(
                               color:
-                                  _selectedCategory == c
-                                      ? const Color(0xFF43A047)
-                                      : Colors.white70,
+                                  _selectedCategory == c ? const Color(0xFF43A047) : Colors.white70,
                               fontWeight:
-                                  _selectedCategory == c
-                                      ? FontWeight.bold
-                                      : FontWeight.normal,
+                                  _selectedCategory == c ? FontWeight.bold : FontWeight.normal,
                             ),
                             onSelected: (_) => _selectCategory(c),
                           ),
@@ -419,214 +462,213 @@ class _InventoryPageState extends State<InventoryPage> {
           ),
         ),
         actions: [
-          IconButton(
-            icon: Icon(
-              _isGrid ? Icons.view_list : Icons.grid_view,
-              color: Colors.white70,
+          if (!widget.staffIntegration)
+            IconButton(
+              icon: Icon(_isGrid ? Icons.view_list : Icons.grid_view, color: Colors.white70),
+              onPressed: () => setState(() => _isGrid = !_isGrid),
             ),
-            onPressed: () => setState(() => _isGrid = !_isGrid),
-          ),
           IconButton(
             icon: const Icon(Icons.star_border, color: Colors.orange),
             tooltip: 'Crear Promo',
             onPressed:
-                () => Navigator.pushNamed(
-                  context,
-                  AppRoutes.createPromo,
-                ).then((_) => _refresh()),
+                () => Navigator.pushNamed(context, AppRoutes.createPromo).then((_) => _refresh()),
           ),
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _refresh),
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Actualizar inventario',
+            onPressed: _refresh,
+          ),
         ],
       ),
       body: Column(
         children: [
-          if (_stockConflicts.isNotEmpty)
+          if (!widget.staffIntegration && _stockConflicts.isNotEmpty)
             ListTile(
               leading: const Icon(Icons.warning_amber_rounded, color: Colors.orange),
               title: Text('${_stockConflicts.length} productos requieren revisión de inventario'),
               subtitle: const Text('Los cambios pendientes se conservan en este dispositivo.'),
               trailing: TextButton(onPressed: _reviewStockConflicts, child: const Text('Revisar')),
             ),
+          if (_loadError != null && widget.staffIntegration)
+            MaterialBanner(
+              content: Text(_loadError!),
+              actions: [
+                TextButton(onPressed: _refresh, child: const Text('REINTENTAR')),
+              ],
+            ),
           Expanded(
-            child: _isLoading
-              ? const Center(child: CircularProgressIndicator())
-              : _filtered.isEmpty
-              ? EmptyState(
-                message: 'No hay productos',
-                icon: Icons.inventory_2_outlined,
-                actionLabel: 'Agregar',
-                onAction: () => _showForm(null),
-              )
-              : _isGrid
-              ? GridView.builder(
-                padding: const EdgeInsets.all(10),
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 190,
-                  mainAxisSpacing: 12,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 0.95,
-                ),
-                itemCount: _filtered.length,
-                itemBuilder: (_, i) {
-                  final p = _filtered[i];
-                  return Stack(
-                    children: [
-                      Positioned.fill(
-                        child: GestureDetector(
-                          onTap: () => _showForm(p),
-                          child: ProductSaleCard(
-                            product: p.copyWith(stock: _availableStock(p)),
-                            quantity: 0,
-                            onAdd: () => _showForm(p),
-                            onRemove: () {},
-                          ),
-                        ),
+            child:
+                _isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _filtered.isEmpty
+                    ? EmptyState(
+                      message: 'No hay productos',
+                      icon: Icons.inventory_2_outlined,
+                      actionLabel: widget.staffIntegration ? null : 'Agregar',
+                      onAction: widget.staffIntegration ? null : () => _showForm(null),
+                    )
+                    : _isGrid
+                    ? GridView.builder(
+                      padding: const EdgeInsets.all(10),
+                      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                        maxCrossAxisExtent: 190,
+                        mainAxisSpacing: 12,
+                        crossAxisSpacing: 12,
+                        childAspectRatio: 0.95,
                       ),
-                      Positioned(
-                        top: 2,
-                        right: 2,
-                        child: IconButton(
-                          tooltip: 'Archivar ${p.name}',
-                          onPressed:
-                              p.id == null || _deletingProductIds.contains(p.id)
-                                  ? null
-                                  : () => _confirmArchive(p),
-                          icon: const Icon(
-                            Icons.archive_outlined,
-                            color: Colors.redAccent,
-                          ),
-                          style: IconButton.styleFrom(
-                            backgroundColor: Colors.black54,
-                            padding: const EdgeInsets.all(6),
-                            minimumSize: const Size(36, 36),
-                          ),
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              )
-              : ListView.builder(
-                padding: const EdgeInsets.all(10),
-                itemCount: _filtered.length,
-                itemBuilder: (context, i) {
-                  final p = _filtered[i];
-                  final isPromo = p.isPromo == 1;
-                  final availableStock = _availableStock(p);
-                  final reservedStock = _tableReserved[p.id] ?? 0;
-                  final isLow = availableStock <= 5 && availableStock > 0;
-                  final isEmpty = availableStock <= 0;
-                  return Card(
-                    child: ListTile(
-                      leading: SizedBox(
-                        width: 48,
-                        height: 48,
-                        child:
-                            isPromo
-                                ? const Icon(
-                                  Icons.stars,
-                                  color: Colors.orange,
-                                  size: 36,
-                                )
-                                : SmartImage(
-                                  imagePath: p.imagePath,
-                                  size: 48,
-                                  borderRadius: BorderRadius.circular(8),
+                      itemCount: _filtered.length,
+                      itemBuilder: (_, i) {
+                        final p = _filtered[i];
+                        return Stack(
+                          children: [
+                            Positioned.fill(
+                              child: GestureDetector(
+                                onTap: widget.staffIntegration ? null : () => _showForm(p),
+                                child: ProductSaleCard(
+                                  product: p.copyWith(stock: _availableStock(p)),
+                                  quantity: 0,
+                                  onAdd: () => _showForm(p),
+                                  onRemove: () {},
                                 ),
-                      ),
-                      title: Text(
-                        p.name,
-                        style: TextStyle(
-                          color: isPromo ? Colors.orange : Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      subtitle: Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
+                              ),
                             ),
-                            decoration: BoxDecoration(
-                              color:
-                                  isEmpty
-                                      ? Colors.red.withValues(alpha: 0.2)
-                                      : isLow
-                                      ? Colors.orange.withValues(alpha: 0.2)
-                                      : Colors.green.withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(4),
+                            if (!widget.staffIntegration)
+                              Positioned(
+                                top: 2,
+                                right: 2,
+                                child: IconButton(
+                                  tooltip: 'Archivar ${p.name}',
+                                  onPressed:
+                                      p.id == null || _deletingProductIds.contains(p.id)
+                                          ? null
+                                          : () => _confirmArchive(p),
+                                  icon: const Icon(Icons.archive_outlined, color: Colors.redAccent),
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: Colors.black54,
+                                    padding: const EdgeInsets.all(6),
+                                    minimumSize: const Size(36, 36),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    )
+                    : ListView.builder(
+                      padding: const EdgeInsets.all(10),
+                      itemCount: _filtered.length,
+                      itemBuilder: (context, i) {
+                        final p = _filtered[i];
+                        final isPromo = p.isPromo == 1;
+                        final availableStock = _availableStock(p);
+                        final reservedStock = _tableReserved[p.id] ?? 0;
+                        final isLow = availableStock <= 5 && availableStock > 0;
+                        final isEmpty = availableStock <= 0;
+                        return Card(
+                          child: ListTile(
+                            leading: SizedBox(
+                              width: 48,
+                              height: 48,
+                              child:
+                                  isPromo
+                                      ? const Icon(Icons.stars, color: Colors.orange, size: 36)
+                                      : SmartImage(
+                                        imagePath: p.imagePath,
+                                        size: 48,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
                             ),
-                            child: Text(
-                              '${_formatStock(availableStock, p.piecesPerUnit)} disponible',
+                            title: Text(
+                              p.name,
                               style: TextStyle(
-                                color:
-                                    isEmpty
-                                        ? Colors.red
-                                        : isLow
-                                        ? Colors.orange
-                                        : Colors.green,
-                                fontSize: 11,
+                                color: isPromo ? Colors.orange : Colors.white,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
-                          ),
-                          if (reservedStock > 0)
-                            Text(
-                              '${_formatStock(reservedStock, p.piecesPerUnit)} apartado',
-                              style: const TextStyle(
-                                color: Colors.orangeAccent,
-                                fontSize: 10,
-                              ),
+                            subtitle: Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        isEmpty
+                                            ? Colors.red.withValues(alpha: 0.2)
+                                            : isLow
+                                            ? Colors.orange.withValues(alpha: 0.2)
+                                            : Colors.green.withValues(alpha: 0.15),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    '${_formatStock(availableStock, p.piecesPerUnit)} disponible',
+                                    style: TextStyle(
+                                      color:
+                                          isEmpty
+                                              ? Colors.red
+                                              : isLow
+                                              ? Colors.orange
+                                              : Colors.green,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                if (reservedStock > 0)
+                                  Text(
+                                    '${_formatStock(reservedStock, p.piecesPerUnit)} apartado',
+                                    style: const TextStyle(
+                                      color: Colors.orangeAccent,
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                Text(
+                                  '\$${p.price.toStringAsFixed(2)}',
+                                  style: const TextStyle(color: Colors.greenAccent, fontSize: 12),
+                                ),
+                              ],
                             ),
-                          Text(
-                            '\$${p.price.toStringAsFixed(2)}',
-                            style: const TextStyle(
-                              color: Colors.greenAccent,
-                              fontSize: 12,
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (!widget.staffIntegration)
+                                  IconButton(
+                                    tooltip: 'Editar ${p.name}',
+                                    icon: Icon(
+                                      Icons.edit,
+                                      color: isPromo ? Colors.orange : primary,
+                                    ),
+                                    onPressed: () => _showForm(p),
+                                  ),
+                                if (!widget.staffIntegration)
+                                  IconButton(
+                                    tooltip: 'Archivar ${p.name}',
+                                    icon: const Icon(
+                                      Icons.archive_outlined,
+                                      color: Colors.redAccent,
+                                    ),
+                                    onPressed:
+                                        p.id == null || _deletingProductIds.contains(p.id)
+                                            ? null
+                                            : () => _confirmArchive(p),
+                                  ),
+                              ],
                             ),
                           ),
-                        ],
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'Editar ${p.name}',
-                            icon: Icon(
-                              Icons.edit,
-                              color: isPromo ? Colors.orange : primary,
-                            ),
-                            onPressed: () => _showForm(p),
-                          ),
-                          IconButton(
-                            tooltip: 'Archivar ${p.name}',
-                            icon: const Icon(
-                              Icons.archive_outlined,
-                              color: Colors.redAccent,
-                            ),
-                            onPressed:
-                                p.id == null ||
-                                        _deletingProductIds.contains(p.id)
-                                    ? null
-                                    : () => _confirmArchive(p),
-                          ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
-                  );
-                },
-              ),
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _showForm(null),
-        child: const Icon(Icons.add, color: Colors.white),
-      ),
+      floatingActionButton:
+          widget.staffIntegration
+              ? null
+              : FloatingActionButton(
+                onPressed: () => _showForm(null),
+                child: const Icon(Icons.add, color: Colors.white),
+              ),
     );
   }
 
@@ -697,15 +739,10 @@ class ProductFormSheetState extends State<ProductFormSheet> {
     _barcodeCtrl = TextEditingController(text: p?.barcode ?? '');
     _stockCtrl = TextEditingController(text: p?.stock.toString() ?? '0');
     _costCtrl = TextEditingController(text: p?.cost.toString() ?? '');
-    _piecesCtrl = TextEditingController(
-      text: p?.piecesPerUnit.toString() ?? '0',
-    );
+    _piecesCtrl = TextEditingController(text: p?.piecesPerUnit.toString() ?? '0');
     _priceUnitCtrl = TextEditingController(text: p?.price.toString() ?? '');
     _priceCajaCtrl = TextEditingController(
-      text:
-          p != null && p.piecesPerUnit > 1
-              ? (p.price * p.piecesPerUnit).toString()
-              : '',
+      text: p != null && p.piecesPerUnit > 1 ? (p.price * p.piecesPerUnit).toString() : '',
     );
     _imagePath = p?.imagePath;
     _category = (p?.category.isNotEmpty ?? false) ? p!.category : null;
@@ -717,9 +754,7 @@ class ProductFormSheetState extends State<ProductFormSheet> {
   Future<void> _loadProviders() async {
     final providers = await _purchaseRepo.getProviders();
     if (widget.product?.id != null) {
-      final ids = await _purchaseRepo.getProductProviderIds(
-        widget.product!.id!,
-      );
+      final ids = await _purchaseRepo.getProductProviderIds(widget.product!.id!);
       if (mounted) {
         setState(() {
           _providers = providers;
@@ -750,10 +785,7 @@ class ProductFormSheetState extends State<ProductFormSheet> {
       builder:
           (ctx) => AlertDialog(
             backgroundColor: const Color(0xFF1A1A1A),
-            title: Text(
-              'NUEVA CATEGORÍA',
-              style: TextStyle(color: primary, fontSize: 16),
-            ),
+            title: Text('NUEVA CATEGORÍA', style: TextStyle(color: primary, fontSize: 16)),
             content: TextField(
               controller: ctrl,
               autofocus: true,
@@ -776,19 +808,12 @@ class ProductFormSheetState extends State<ProductFormSheet> {
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text(
-                  'Cancelar',
-                  style: TextStyle(color: Colors.white38),
-                ),
+                child: const Text('Cancelar', style: TextStyle(color: Colors.white38)),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: primary),
-                onPressed:
-                    () => Navigator.pop(ctx, ctrl.text.trim().toUpperCase()),
-                child: const Text(
-                  'CREAR',
-                  style: TextStyle(color: Colors.white),
-                ),
+                onPressed: () => Navigator.pop(ctx, ctrl.text.trim().toUpperCase()),
+                child: const Text('CREAR', style: TextStyle(color: Colors.white)),
               ),
             ],
           ),
@@ -842,18 +867,12 @@ class ProductFormSheetState extends State<ProductFormSheet> {
           children: [
             ListTile(
               leading: Icon(Icons.camera_alt, color: primary),
-              title: const Text(
-                'Cámara',
-                style: TextStyle(color: Colors.white),
-              ),
+              title: const Text('Cámara', style: TextStyle(color: Colors.white)),
               onTap: () => _pickFrom(ImageSource.camera),
             ),
             ListTile(
               leading: Icon(Icons.photo_library, color: primary),
-              title: const Text(
-                'Galería',
-                style: TextStyle(color: Colors.white),
-              ),
+              title: const Text('Galería', style: TextStyle(color: Colors.white)),
               onTap: () => _pickFrom(ImageSource.gallery),
             ),
           ],
@@ -864,11 +883,7 @@ class ProductFormSheetState extends State<ProductFormSheet> {
 
   Future<void> _pickFrom(ImageSource source) async {
     Navigator.pop(context);
-    final img = await ImagePicker().pickImage(
-      source: source,
-      imageQuality: 35,
-      maxWidth: 800,
-    );
+    final img = await ImagePicker().pickImage(source: source, imageQuality: 35, maxWidth: 800);
     if (img != null) setState(() => _imagePath = img.path);
   }
 
@@ -899,8 +914,7 @@ class ProductFormSheetState extends State<ProductFormSheet> {
 
     final cost = double.tryParse(costText) ?? 0;
     final priceUnit = double.tryParse(priceUnitText) ?? 0;
-    final piecesText =
-        widget.product?.parentId == null ? _piecesCtrl.text.trim() : '0';
+    final piecesText = widget.product?.parentId == null ? _piecesCtrl.text.trim() : '0';
     final pieces = int.tryParse(piecesText) ?? 0;
     final costCaja = cost * pieces;
     final priceCaja = double.tryParse(_priceCajaCtrl.text.trim());
@@ -948,8 +962,7 @@ class ProductFormSheetState extends State<ProductFormSheet> {
     try {
       final p = ProductEntity(
         id: widget.product?.id,
-        barcode:
-            _barcodeCtrl.text.trim().isEmpty ? null : _barcodeCtrl.text.trim(),
+        barcode: _barcodeCtrl.text.trim().isEmpty ? null : _barcodeCtrl.text.trim(),
         name: _descCtrl.text.trim().toUpperCase(),
         description: _descCtrl.text.trim().toUpperCase(),
         price: priceUnit,
@@ -961,22 +974,16 @@ class ProductFormSheetState extends State<ProductFormSheet> {
         category: _category ?? '',
         presentation: _presentationCtrl.text.trim().toUpperCase(),
       );
-      await _repo.insert(
-        p,
-        priceCaja: widget.product?.parentId == null ? priceCaja : null,
-      );
+      await _repo.insert(p, priceCaja: widget.product?.parentId == null ? priceCaja : null);
       if (widget.product?.id != null) {
-        await _purchaseRepo.setProductProviders(
-          widget.product!.id!,
-          _selectedProviderIds,
-        );
+        await _purchaseRepo.setProductProviders(widget.product!.id!, _selectedProviderIds);
       }
       widget.onSaved();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString()), backgroundColor: Colors.red));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -1008,26 +1015,16 @@ class ProductFormSheetState extends State<ProductFormSheet> {
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: primary.withValues(alpha: 0.5)),
                     ),
-                    child: SmartImage(
-                      imagePath: _imagePath,
-                      placeholderIcon: Icons.add_a_photo,
-                    ),
+                    child: SmartImage(imagePath: _imagePath, placeholderIcon: Icons.add_a_photo),
                   ),
                 ),
                 const SizedBox(width: 12),
                 Text(
                   widget.product == null ? 'NUEVO PRODUCTO' : 'EDITAR PRODUCTO',
-                  style: TextStyle(
-                    color: primary,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                  ),
+                  style: TextStyle(color: primary, fontWeight: FontWeight.bold, fontSize: 16),
                 ),
                 const Spacer(),
-                IconButton(
-                  icon: Icon(Icons.add_a_photo, color: primary),
-                  onPressed: _pickImage,
-                ),
+                IconButton(icon: Icon(Icons.add_a_photo, color: primary), onPressed: _pickImage),
               ],
             ),
             const SizedBox(height: 12),
@@ -1073,11 +1070,7 @@ class ProductFormSheetState extends State<ProductFormSheet> {
                     decoration: InputDecoration(
                       labelText: 'Categoría',
                       labelStyle: const TextStyle(color: Colors.white38),
-                      prefixIcon: Icon(
-                        Icons.category,
-                        color: primary,
-                        size: 20,
-                      ),
+                      prefixIcon: Icon(Icons.category, color: primary, size: 20),
                       border: const OutlineInputBorder(),
                     ),
                     child: DropdownButton<String>(
@@ -1089,16 +1082,10 @@ class ProductFormSheetState extends State<ProductFormSheet> {
                       items: [
                         const DropdownMenuItem<String>(
                           value: null,
-                          child: Text(
-                            'Sin categoría',
-                            style: TextStyle(color: Colors.white38),
-                          ),
+                          child: Text('Sin categoría', style: TextStyle(color: Colors.white38)),
                         ),
                         ..._categories.map(
-                          (c) => DropdownMenuItem<String>(
-                            value: c,
-                            child: Text(c),
-                          ),
+                          (c) => DropdownMenuItem<String>(value: c, child: Text(c)),
                         ),
                       ],
                       onChanged: (v) => setState(() => _category = v),
@@ -1144,10 +1131,7 @@ class ProductFormSheetState extends State<ProductFormSheet> {
             if (widget.product?.parentId == null)
               Text(
                 'Costo Total Caja: \$${_costCaja.toStringAsFixed(2)}',
-                style: const TextStyle(
-                  color: Colors.orange,
-                  fontWeight: FontWeight.bold,
-                ),
+                style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold),
               ),
             const Divider(color: Colors.red, thickness: 0.5),
             Row(
@@ -1202,14 +1186,9 @@ class ProductFormSheetState extends State<ProductFormSheet> {
                     _providers
                         .map(
                           (pr) => FilterChip(
-                            label: Text(
-                              pr.name,
-                              style: const TextStyle(fontSize: 11),
-                            ),
+                            label: Text(pr.name, style: const TextStyle(fontSize: 11)),
                             selected: _selectedProviderIds.contains(pr.id),
-                            selectedColor: const Color(
-                              0xFFFB8C00,
-                            ).withValues(alpha: 0.3),
+                            selectedColor: const Color(0xFFFB8C00).withValues(alpha: 0.3),
                             backgroundColor: Colors.white10,
                             checkmarkColor: const Color(0xFFFB8C00),
                             onSelected: (sel) {
@@ -1254,9 +1233,7 @@ class _BarcodeScannerPageState extends State<_BarcodeScannerPage> {
   @override
   void initState() {
     super.initState();
-    _ctrl = MobileScannerController(
-      detectionSpeed: DetectionSpeed.noDuplicates,
-    );
+    _ctrl = MobileScannerController(detectionSpeed: DetectionSpeed.noDuplicates);
   }
 
   @override

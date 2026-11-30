@@ -3,8 +3,33 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/game_provider.dart';
 
-class GameScreen extends StatelessWidget {
+class GameScreen extends StatefulWidget {
   const GameScreen({super.key});
+
+  @override
+  State<GameScreen> createState() => _GameScreenState();
+}
+
+class _GameScreenState extends State<GameScreen> {
+  late final TextEditingController _setsController;
+  late final TextEditingController _gamesController;
+  bool _freeSets = true;
+  bool _validSetCount = true;
+  bool _validGamesPerSet = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _setsController = TextEditingController(text: '1');
+    _gamesController = TextEditingController(text: '7');
+  }
+
+  @override
+  void dispose() {
+    _setsController.dispose();
+    _gamesController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -14,7 +39,7 @@ class GameScreen extends StatelessWidget {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
+        if (didPop || gameProv.isSaving) return;
         final shouldPop = await _showExitConfirmation(context);
         if (shouldPop ?? false) {
           if (context.mounted) Navigator.of(context).pop();
@@ -24,17 +49,24 @@ class GameScreen extends StatelessWidget {
         appBar: AppBar(
           title: Text(
             gameProv.gameType.toUpperCase(),
-            style: const TextStyle(fontWeight: FontWeight.bold, letterSpacing: 2, fontSize: 14),
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              letterSpacing: 2,
+              fontSize: 14,
+            ),
           ),
           centerTitle: true,
           leading: IconButton(
             icon: const Icon(Icons.close),
-            onPressed: () async {
-              final shouldPop = await _showExitConfirmation(context);
-              if (shouldPop ?? false) {
-                if (context.mounted) Navigator.of(context).pop();
-              }
-            },
+            onPressed:
+                gameProv.isSaving
+                    ? null
+                    : () async {
+                      final shouldPop = await _showExitConfirmation(context);
+                      if (shouldPop ?? false) {
+                        if (context.mounted) Navigator.of(context).pop();
+                      }
+                    },
           ),
         ),
         body: Column(
@@ -51,7 +83,11 @@ class GameScreen extends StatelessWidget {
                       _buildEarlyEightButton(context, gameProv, primary),
                     ],
                     const SizedBox(height: 10),
-                    const Divider(color: Colors.white10, indent: 30, endIndent: 30),
+                    const Divider(
+                      color: Colors.white10,
+                      indent: 30,
+                      endIndent: 30,
+                    ),
                     const SizedBox(height: 10),
                     _buildBallGrid(gameProv, primary),
                     const SizedBox(height: 30),
@@ -88,17 +124,26 @@ class GameScreen extends StatelessWidget {
         final activeColor = isTargetBall ? Colors.amber : Colors.green;
 
         return GestureDetector(
-          onTap: () {
-            HapticFeedback.mediumImpact();
-            gameProv.toggleBall(num);
-          },
+          onTap:
+              gameProv.isSaving || gameProv.hasPendingGame
+                  ? null
+                  : () {
+                    HapticFeedback.mediumImpact();
+                    gameProv.toggleBall(num);
+                  },
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 250),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(21),
-              color: isPotted ? Colors.transparent : Colors.white.withValues(alpha: 0.03),
+              color:
+                  isPotted
+                      ? Colors.transparent
+                      : Colors.white.withValues(alpha: 0.03),
               border: Border.all(
-                color: isPotted ? activeColor : Colors.white.withValues(alpha: 0.15),
+                color:
+                    isPotted
+                        ? activeColor
+                        : Colors.white.withValues(alpha: 0.15),
                 width: isPotted ? 3 : 1.5,
               ),
               boxShadow:
@@ -120,7 +165,10 @@ class GameScreen extends StatelessWidget {
               child: ColorFiltered(
                 colorFilter:
                     isPotted
-                        ? const ColorFilter.mode(Colors.transparent, BlendMode.multiply)
+                        ? const ColorFilter.mode(
+                          Colors.transparent,
+                          BlendMode.multiply,
+                        )
                         : const ColorFilter.matrix(<double>[
                           0.45,
                           0.25,
@@ -169,21 +217,46 @@ class GameScreen extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceAround,
       children: [
-        _scoreItem(gameProv.player1Name, gameProv.playerSets, primary),
+        _scoreItem(
+          gameProv.player1Name,
+          gameProv.playerGames,
+          gameProv.playerSets,
+          primary,
+        ),
         _accuracyCircle(gameProv.accuracy, primary),
-        _scoreItem(gameProv.player2Name, gameProv.opponentSets, Colors.redAccent),
+        _scoreItem(
+          gameProv.player2Name,
+          gameProv.opponentGames,
+          gameProv.opponentSets,
+          Colors.redAccent,
+        ),
       ],
     );
   }
 
-  Widget _scoreItem(String label, int score, Color color) {
+  Widget _scoreItem(String label, int games, int sets, Color color) {
     return Column(
       children: [
         Text(
           label,
-          style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
         ),
-        Text('$score', style: TextStyle(color: color, fontSize: 45, fontWeight: FontWeight.bold)),
+        Text(
+          '$games',
+          style: TextStyle(
+            color: color,
+            fontSize: 45,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        Text(
+          'SETS $sets',
+          style: const TextStyle(color: Colors.white54, fontSize: 10),
+        ),
       ],
     );
   }
@@ -217,7 +290,11 @@ class GameScreen extends StatelessWidget {
         const SizedBox(height: 8),
         const Text(
           'PUNTERÍA',
-          style: TextStyle(color: Colors.white, fontSize: 8, letterSpacing: 1.5),
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 8,
+            letterSpacing: 1.5,
+          ),
         ),
       ],
     );
@@ -225,42 +302,173 @@ class GameScreen extends StatelessWidget {
 
   Widget _buildTargetSelector(GameProvider gameProv, Color primary) {
     return Container(
-      height: 50,
-      margin: const EdgeInsets.symmetric(vertical: 10),
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 15),
-        children:
-            gameProv.targetOptions.map((opt) {
-              final isSelected = gameProv.targetSets == opt;
-              return GestureDetector(
-                onTap: () => gameProv.setTargetSets(opt),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  margin: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  decoration: BoxDecoration(
-                    color: isSelected ? primary : Colors.white10,
-                    borderRadius: BorderRadius.circular(25),
-                  ),
-                  child: Center(
-                    child: Text(
-                      opt == 0 ? 'LIBRE' : 'A $opt',
-                      style: TextStyle(
-                        color: isSelected ? Colors.black : Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        children: [
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'SETS A JUGAR',
+              style: TextStyle(
+                color: Colors.white70,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              ChoiceChip(
+                label: const Text('LIBRE'),
+                selected: _freeSets,
+                onSelected:
+                    gameProv.isSaving || gameProv.hasPendingGame
+                        ? null
+                        : (_) {
+                          setState(() {
+                            _freeSets = true;
+                            _validSetCount = true;
+                          });
+                          gameProv.setTargetSets(null);
+                        },
+              ),
+              const SizedBox(width: 8),
+              ChoiceChip(
+                label: const Text('MANUAL'),
+                selected: !_freeSets,
+                onSelected:
+                    gameProv.isSaving || gameProv.hasPendingGame
+                        ? null
+                        : (_) {
+                          final value = int.tryParse(_setsController.text);
+                          setState(() {
+                            _freeSets = false;
+                            _validSetCount =
+                                value != null &&
+                                value > 0 &&
+                                value <= 99 &&
+                                value.isOdd;
+                          });
+                          if (_validSetCount) gameProv.setTargetSets(value);
+                        },
+              ),
+              if (!_freeSets) ...[
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 58,
+                  child: TextField(
+                    controller: _setsController,
+                    enabled: !gameProv.isSaving && !gameProv.hasPendingGame,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    textAlign: TextAlign.center,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      hintText: '1',
+                      contentPadding: EdgeInsets.symmetric(
+                        vertical: 8,
+                        horizontal: 4,
                       ),
                     ),
+                    onChanged: (text) {
+                      final value = int.tryParse(text);
+                      final valid =
+                          value != null &&
+                          value > 0 &&
+                          value <= 99 &&
+                          value.isOdd;
+                      setState(() => _validSetCount = valid);
+                      if (valid) gameProv.setTargetSets(value);
+                    },
                   ),
                 ),
-              );
-            }).toList(),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'PARTIDAS PARA GANAR CADA SET',
+                  style: TextStyle(
+                    color: Colors.white70,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 58,
+                child: TextField(
+                  controller: _gamesController,
+                  enabled: !gameProv.isSaving && !gameProv.hasPendingGame,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  textAlign: TextAlign.center,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    hintText: '7',
+                    contentPadding: EdgeInsets.symmetric(
+                      vertical: 8,
+                      horizontal: 4,
+                    ),
+                  ),
+                  onChanged: (text) {
+                    final value = int.tryParse(text);
+                    final valid = value != null && value > 0 && value <= 99;
+                    setState(() => _validGamesPerSet = valid);
+                    if (valid) gameProv.setGamesPerSet(value);
+                  },
+                ),
+              ),
+            ],
+          ),
+          if (!_validSetCount || !_validGamesPerSet)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'Sets: número impar de 1 a 99. Partidas: número de 1 a 99.',
+                style: TextStyle(color: Colors.orangeAccent, fontSize: 10),
+              ),
+            ),
+        ],
       ),
     );
   }
 
-  Widget _buildActionButtons(BuildContext context, GameProvider gameProv, Color primary) {
+  Widget _buildActionButtons(
+    BuildContext context,
+    GameProvider gameProv,
+    Color primary,
+  ) {
+    final settingsValid = _validSetCount && _validGamesPerSet;
+    if (gameProv.hasPendingGame || gameProv.isSaving) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(25, 20, 25, 35),
+        child: SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed:
+                gameProv.isSaving
+                    ? null
+                    : () => _retryPending(context, gameProv),
+            child: Text(
+              gameProv.isSaving
+                  ? 'CONFIRMANDO EN LÍNEA...'
+                  : 'REINTENTAR PARTIDA PENDIENTE',
+            ),
+          ),
+        ),
+      );
+    }
     return Container(
       padding: const EdgeInsets.fromLTRB(25, 20, 25, 35),
       decoration: const BoxDecoration(
@@ -271,43 +479,45 @@ class GameScreen extends StatelessWidget {
         children: [
           Expanded(
             child: OutlinedButton(
-              onPressed: () => _showRivalWinConfirm(context, gameProv, primary),
+              onPressed:
+                  settingsValid
+                      ? () => _showRivalWinConfirm(context, gameProv, primary)
+                      : null,
               style: OutlinedButton.styleFrom(
                 side: const BorderSide(color: Colors.red),
                 padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(15),
+                ),
               ),
-              child: const Text('RIVAL GANÓ', style: TextStyle(color: Colors.red, fontSize: 12)),
+              child: const Text(
+                'RIVAL GANÓ PARTIDA',
+                style: TextStyle(color: Colors.red, fontSize: 11),
+              ),
             ),
           ),
           const SizedBox(width: 15),
           Expanded(
             child: ElevatedButton(
               onPressed:
-                  gameProv.canFinishSet
-                      ? () async {
-                        final isGolden = gameProv.isGoldenBreak;
-                        final finished = await gameProv.incrementPlayerSet();
-                        if (context.mounted) {
-                          _showSummaryDialog(
-                            context,
-                            gameProv,
-                            isGolden: isGolden,
-                            isMatchFinished: finished,
-                            isRivalWin: false,
-                          );
-                        }
-                      }
+                  gameProv.canClaimGameWin && settingsValid
+                      ? () => _showPlayerWinOptions(context, gameProv)
                       : null,
               style: ElevatedButton.styleFrom(
                 backgroundColor: primary,
                 padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(15),
+                ),
                 elevation: 0,
               ),
               child: const Text(
-                '¡GANE EL SET!',
-                style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12),
+                '¡GANE LA PARTIDA!',
+                style: TextStyle(
+                  color: Colors.black,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 11,
+                ),
               ),
             ),
           ),
@@ -316,13 +526,128 @@ class GameScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildEarlyEightButton(BuildContext context, GameProvider gameProv, Color primary) {
+  Future<void> _retryPending(
+    BuildContext context,
+    GameProvider gameProv,
+  ) async {
+    final won = gameProv.pendingPlayerWon;
+    final method = gameProv.pendingWinMethod;
+    try {
+      final progress = await gameProv.retryPendingGame();
+      if (context.mounted) {
+        _showSummaryDialog(
+          context,
+          gameProv,
+          isMatchFinished: progress.matchFinished,
+          isSetFinished: progress.setFinished,
+          isRivalWin: !won,
+          winMethod: method,
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'No se confirmó la partida; reintenta con conexión: $error',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _showPlayerWinOptions(
+    BuildContext context,
+    GameProvider gameProv,
+  ) async {
+    final method = await showDialog<GameWinMethod>(
+      context: context,
+      builder:
+          (dialogContext) => AlertDialog(
+            backgroundColor: const Color(0xFF1B1B1B),
+            title: const Text(
+              '¿CÓMO GANASTE LA PARTIDA?',
+              style: TextStyle(color: Colors.white, fontSize: 16),
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children:
+                  GameWinMethod.values
+                      .where(
+                        (method) =>
+                            method != GameWinMethod.earlyEight ||
+                            gameProv.gameType == 'Bola 8',
+                      )
+                      .map(
+                        (method) => ListTile(
+                          dense: true,
+                          title: Text(
+                            method.label,
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                          onTap: () => Navigator.pop(dialogContext, method),
+                        ),
+                      )
+                      .toList(),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('CANCELAR'),
+              ),
+            ],
+          ),
+    );
+    if (method == null || !context.mounted) return;
+
+    try {
+      final progress = await gameProv.incrementPlayerGame(method: method);
+      if (context.mounted) {
+        _showSummaryDialog(
+          context,
+          gameProv,
+          isMatchFinished: progress.matchFinished,
+          isSetFinished: progress.setFinished,
+          isRivalWin: false,
+          winMethod: method,
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'No se pudo guardar la estadística de la reta: $error',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Widget _buildEarlyEightButton(
+    BuildContext context,
+    GameProvider gameProv,
+    Color primary,
+  ) {
     return TextButton.icon(
-      onPressed: () => _showConfirmEightLoss(context, gameProv, primary),
-      icon: const Icon(Icons.warning_amber_rounded, color: Colors.orangeAccent, size: 20),
+      onPressed:
+          gameProv.isSaving || gameProv.hasPendingGame
+              ? null
+              : () => _showConfirmEightLoss(context, gameProv, primary),
+      icon: const Icon(
+        Icons.warning_amber_rounded,
+        color: Colors.orangeAccent,
+        size: 20,
+      ),
       label: const Text(
         'METÍ LA 8 POR ERROR',
-        style: TextStyle(color: Colors.orangeAccent, fontSize: 12, fontWeight: FontWeight.bold),
+        style: TextStyle(
+          color: Colors.orangeAccent,
+          fontSize: 12,
+          fontWeight: FontWeight.bold,
+        ),
       ),
       style: TextButton.styleFrom(
         backgroundColor: Colors.orangeAccent.withValues(alpha: 0.15),
@@ -332,14 +657,18 @@ class GameScreen extends StatelessWidget {
     );
   }
 
-  void _showRivalWinConfirm(BuildContext context, GameProvider gameProv, Color primary) {
+  void _showRivalWinConfirm(
+    BuildContext context,
+    GameProvider gameProv,
+    Color primary,
+  ) {
     showDialog(
       context: context,
       builder:
           (ctx) => AlertDialog(
             backgroundColor: const Color(0xFF1B1B1B),
             title: const Text(
-              '¿Rival ganó el rack?',
+              '¿Rival ganó la partida?',
               style: TextStyle(color: Colors.white, fontSize: 16),
             ),
             actions: [
@@ -350,15 +679,27 @@ class GameScreen extends StatelessWidget {
               TextButton(
                 onPressed: () async {
                   Navigator.pop(ctx);
-                  final matchFinished = await gameProv.incrementOpponentSet();
-                  if (context.mounted) {
-                    _showSummaryDialog(
-                      context,
-                      gameProv,
-                      isGolden: false,
-                      isMatchFinished: matchFinished,
-                      isRivalWin: true,
-                    );
+                  try {
+                    final progress = await gameProv.incrementOpponentGame();
+                    if (context.mounted) {
+                      _showSummaryDialog(
+                        context,
+                        gameProv,
+                        isMatchFinished: progress.matchFinished,
+                        isSetFinished: progress.setFinished,
+                        isRivalWin: true,
+                      );
+                    }
+                  } catch (error) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'No se pudo guardar la estadística de la reta: $error',
+                          ),
+                        ),
+                      );
+                    }
                   }
                 },
                 child: Text('SÍ', style: TextStyle(color: primary)),
@@ -368,7 +709,11 @@ class GameScreen extends StatelessWidget {
     );
   }
 
-  void _showConfirmEightLoss(BuildContext context, GameProvider gameProv, Color primary) {
+  void _showConfirmEightLoss(
+    BuildContext context,
+    GameProvider gameProv,
+    Color primary,
+  ) {
     showDialog(
       context: context,
       builder:
@@ -385,25 +730,43 @@ class GameScreen extends StatelessWidget {
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('CANCELAR', style: TextStyle(color: Colors.grey)),
+                child: const Text(
+                  'CANCELAR',
+                  style: TextStyle(color: Colors.grey),
+                ),
               ),
               TextButton(
                 onPressed: () async {
                   Navigator.pop(ctx);
-                  await gameProv.loseByEarlyEight();
-                  final matchFinished = await gameProv.incrementOpponentSet();
-                  if (context.mounted) {
-                    _showSummaryDialog(
-                      context,
-                      gameProv,
-                      isGolden: false,
-                      isMatchFinished: matchFinished,
-                      isRivalWin: true,
-                      isEightLoss: true,
-                    );
+                  gameProv.loseByEarlyEight();
+                  try {
+                    final progress = await gameProv.incrementOpponentGame();
+                    if (context.mounted) {
+                      _showSummaryDialog(
+                        context,
+                        gameProv,
+                        isMatchFinished: progress.matchFinished,
+                        isSetFinished: progress.setFinished,
+                        isRivalWin: true,
+                        isEightLoss: true,
+                      );
+                    }
+                  } catch (error) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'No se pudo guardar la estadística de la reta: $error',
+                          ),
+                        ),
+                      );
+                    }
                   }
                 },
-                child: const Text('SÍ, PERDÍ', style: TextStyle(color: Colors.red)),
+                child: const Text(
+                  'SÍ, PERDÍ',
+                  style: TextStyle(color: Colors.red),
+                ),
               ),
             ],
           ),
@@ -413,9 +776,10 @@ class GameScreen extends StatelessWidget {
   void _showSummaryDialog(
     BuildContext context,
     GameProvider provider, {
-    required bool isGolden,
     required bool isMatchFinished,
+    bool isSetFinished = false,
     required bool isRivalWin,
+    GameWinMethod? winMethod,
     bool isEightLoss = false,
   }) {
     final primary = Theme.of(context).colorScheme.primary;
@@ -432,17 +796,17 @@ class GameScreen extends StatelessWidget {
             title: Text(
               isEightLoss
                   ? 'DERROTA BOLA 8'
-                  : (isRivalWin
-                      ? 'SET RIVAL'
-                      : (isGolden && provider.gameType == 'Bola 9'
-                          ? '¡GOLDEN BREAK!'
-                          : '¡SET TUYO!')),
+                  : isRivalWin
+                  ? 'PARTIDA RIVAL'
+                  : winMethod == GameWinMethod.goldenBreak
+                  ? '¡GOLDEN BREAK!'
+                  : 'PARTIDA GANADA',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color:
                     isEightLoss
                         ? Colors.orange
-                        : (isGolden && provider.gameType == 'Bola 9'
+                        : (winMethod == GameWinMethod.goldenBreak
                             ? Colors.amber
                             : (isRivalWin ? Colors.white : primary)),
                 fontWeight: FontWeight.bold,
@@ -455,13 +819,25 @@ class GameScreen extends StatelessWidget {
               children: [
                 const SizedBox(height: 10),
                 Text(
-                  '${provider.playerSets} - ${provider.opponentSets}',
+                  'SETS  ${provider.playerSets} - ${provider.opponentSets}',
                   style: const TextStyle(
-                    fontSize: 55,
+                    fontSize: 24,
                     fontWeight: FontWeight.bold,
                     color: Colors.white,
                   ),
                 ),
+                if (isSetFinished)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 10),
+                    child: Text(
+                      'SET COMPLETADO',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11,
+                        letterSpacing: 2,
+                      ),
+                    ),
+                  ),
                 if (isMatchFinished)
                   Padding(
                     padding: const EdgeInsets.only(top: 15),
@@ -490,13 +866,28 @@ class GameScreen extends StatelessWidget {
                       }
                     },
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: isGolden ? Colors.amber : primary,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 12),
+                      backgroundColor:
+                          winMethod == GameWinMethod.goldenBreak
+                              ? Colors.amber
+                              : primary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 40,
+                        vertical: 12,
+                      ),
                     ),
                     child: Text(
-                      isMatchFinished ? 'SALIR AL MENÚ' : 'SIGUIENTE RACK',
-                      style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+                      isMatchFinished
+                          ? 'SALIR AL MENÚ'
+                          : isSetFinished
+                          ? 'SIGUIENTE SET'
+                          : 'SIGUIENTE PARTIDA',
+                      style: const TextStyle(
+                        color: Colors.black,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ),
@@ -512,21 +903,32 @@ class GameScreen extends StatelessWidget {
       builder:
           (ctx) => AlertDialog(
             backgroundColor: const Color(0xFF1B1B1B),
-            title: const Text('¿Abandonar?', style: TextStyle(color: Colors.white, fontSize: 18)),
-            content: const Text(
-              'El progreso actual no se guardará.',
-              style: TextStyle(color: Colors.grey),
+            title: const Text(
+              '¿Abandonar?',
+              style: TextStyle(color: Colors.white, fontSize: 18),
+            ),
+            content: Text(
+              context.read<GameProvider>().hasPendingGame
+                  ? 'Hay una partida pendiente. Si se guardó en el dispositivo, se intentará confirmar al volver a Reta; si falló el almacenamiento local, se perderá. El marcador actual no se conservará.'
+                  : 'La partida en curso no se registrará; las partidas finalizadas conservarán sus estadísticas.',
+              style: const TextStyle(color: Colors.grey),
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('VOLVER', style: TextStyle(color: Colors.grey)),
+                child: const Text(
+                  'VOLVER',
+                  style: TextStyle(color: Colors.grey),
+                ),
               ),
               ElevatedButton(
                 onPressed: () => Navigator.pop(ctx, true),
                 child: const Text(
                   'SALIR',
-                  style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    color: Colors.black,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],

@@ -59,6 +59,24 @@ class PlayerRepository {
     return rows.map(PlayerEntity.fromMap).toList();
   }
 
+  Future<PlayerEntity?> getCurrentAuthenticatedPlayer() async {
+    final guard = SyncSessionGuard(_sup, _prefs);
+    final session = guard.capture();
+    final row =
+        await _sup
+            .from('players')
+            .select()
+            .eq('auth_user_id', session.actorId)
+            .eq('billar_id', session.billarId)
+            .maybeSingle();
+    guard.require(session);
+    if (row == null) return null;
+    return PlayerEntity.fromCloudMap(
+      Map<String, dynamic>.from(row),
+      localId: null,
+    );
+  }
+
   Future<PlayerRegistrationResult> createRegisteredPlayer({
     required String name,
     required String email,
@@ -311,75 +329,6 @@ class PlayerRepository {
     );
   }
 
-  Future<void> recordMatch(
-    int playerId, {
-    required bool won,
-    bool isDraw = false,
-    bool goldenBreak = false,
-    bool breakAndRun = false,
-    bool opponent8BallFoul = false,
-  }) async {
-    final db = await _db.database;
-    final maps = await db.query(
-      'players',
-      where: 'id = ?',
-      whereArgs: [playerId],
-      limit: 1,
-    );
-    if (maps.isEmpty) return;
-    final player = PlayerEntity.fromMap(maps.first);
-    var stats = player.stats;
-    if (won) {
-      stats = stats.copyWith(
-        wins: stats.wins + 1,
-        currentStreak: stats.currentStreak + 1,
-      );
-    } else if (isDraw) {
-      stats = stats.copyWith(draws: stats.draws + 1, currentStreak: 0);
-    } else {
-      stats = stats.copyWith(losses: stats.losses + 1, currentStreak: 0);
-    }
-    if (goldenBreak) {
-      stats = stats.copyWith(goldenBreaks: stats.goldenBreaks + 1);
-    }
-    if (breakAndRun) {
-      stats = stats.copyWith(breakAndRun: stats.breakAndRun + 1);
-    }
-    if (opponent8BallFoul) {
-      stats = stats.copyWith(opponent8BallFoul: stats.opponent8BallFoul + 1);
-    }
-    final bestStreak =
-        stats.currentStreak > stats.bestStreak
-            ? stats.currentStreak
-            : stats.bestStreak;
-    stats = stats.copyWith(bestStreak: bestStreak);
-    await db.update(
-      'players',
-      {
-        'wins': stats.wins,
-        'losses': stats.losses,
-        'draws': stats.draws,
-        'total_matches': stats.totalMatches,
-        'break_and_run': stats.breakAndRun,
-        'golden_breaks': stats.goldenBreaks,
-        'high_run': stats.highRun,
-        'current_streak': stats.currentStreak,
-        'best_streak': stats.bestStreak,
-      },
-      where: 'id = ?',
-      whereArgs: [playerId],
-    );
-    final updatedRows = await db.query(
-      'players',
-      where: 'id = ?',
-      whereArgs: [playerId],
-      limit: 1,
-    );
-    if (updatedRows.isNotEmpty) {
-      await _syncPlayer(playerId, PlayerEntity.fromMap(updatedRows.first));
-    }
-  }
-
   Future<void> _syncPlayer(int localId, PlayerEntity player) async {
     try {
       final cloudId = await SyncService().pushPlayerToCloud(player);
@@ -400,35 +349,58 @@ class PlayerRepository {
 
   Future<PlayerEntity> _cacheCloudPlayer(Map<String, dynamic> row) async {
     final db = await _db.database;
-    final cloudId = row['id']?.toString();
-    final existing =
-        cloudId == null
-            ? <Map<String, Object?>>[]
-            : await db.query(
-              'players',
-              where: 'cloud_id = ?',
-              whereArgs: [cloudId],
-              limit: 1,
-            );
-    final localId =
-        existing.isEmpty ? null : (existing.first['id'] as num).toInt();
-    var player = PlayerEntity.fromCloudMap(row, localId: localId);
-    if (player.clientId.isEmpty) {
-      final savedClientId =
-          existing.isEmpty ? null : existing.first['client_id']?.toString();
-      player = player.copyWith(
-        clientId:
-            savedClientId?.isNotEmpty == true ? savedClientId : _newClientId(),
-      );
-    }
-    final values = player.toMap()..['synced'] = 1;
-    if (localId == null) {
-      final insertedId = await db.insert('players', values);
-      player = player.copyWith(id: insertedId);
-    } else {
-      await db.update('players', values, where: 'id = ?', whereArgs: [localId]);
-    }
-    return player;
+    return db.transaction((txn) async {
+      final cloudId = row['id']?.toString();
+      final existing =
+          cloudId == null
+              ? <Map<String, Object?>>[]
+              : await txn.query(
+                'players',
+                where: 'cloud_id = ?',
+                whereArgs: [cloudId],
+                limit: 1,
+              );
+      final localId =
+          existing.isEmpty ? null : (existing.first['id'] as num).toInt();
+      var player = PlayerEntity.fromCloudMap(row, localId: localId);
+      if (localId != null) {
+        final pending = await txn.query(
+          'pending_manual_matches',
+          columns: ['request_id'],
+          where: 'billar_id = ? AND (player1_id = ? OR player2_id = ?)',
+          whereArgs: [player.billarId, localId, localId],
+          limit: 1,
+        );
+        if (pending.isNotEmpty) {
+          player = player.copyWith(
+            stats: PlayerEntity.fromMap(existing.first).stats,
+          );
+        }
+      }
+      if (player.clientId.isEmpty) {
+        final savedClientId =
+            existing.isEmpty ? null : existing.first['client_id']?.toString();
+        player = player.copyWith(
+          clientId:
+              savedClientId?.isNotEmpty == true
+                  ? savedClientId
+                  : _newClientId(),
+        );
+      }
+      final values = player.toMap()..['synced'] = 1;
+      if (localId == null) {
+        final insertedId = await txn.insert('players', values);
+        player = player.copyWith(id: insertedId);
+      } else {
+        await txn.update(
+          'players',
+          values,
+          where: 'id = ?',
+          whereArgs: [localId],
+        );
+      }
+      return player;
+    });
   }
 
   Future<String> _uploadAvatar(String pathOrUrl) async {

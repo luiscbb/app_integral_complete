@@ -14,7 +14,7 @@ void main() {
       ),
     );
 
-    expect(find.text('RETAS / TRAINING'), findsNothing);
+    expect(find.text('RETAS / TRAINING'), findsOneWidget);
     expect(find.text('MIS ESTADÍSTICAS'), findsOneWidget);
 
     await tester.tap(find.text('MIS ESTADÍSTICAS'));

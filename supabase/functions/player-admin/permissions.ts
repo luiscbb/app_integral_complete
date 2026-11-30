@@ -24,3 +24,19 @@ export function canManagePlayers(
     Array.isArray(allowedModules) &&
     allowedModules.includes('players');
 }
+
+export function canCreatePlayers(
+  role: string | null,
+  username: unknown,
+  allowedModules: unknown,
+  mustChangePassword: unknown,
+): boolean {
+  if (role === 'admin') return mustChangePassword === false;
+  if (role !== 'manager' || mustChangePassword !== false) return false;
+  if (username === null) return true;
+  return typeof username === 'string' &&
+    username.length > 0 &&
+    Array.isArray(allowedModules) &&
+    (allowedModules.includes('players_create') ||
+      allowedModules.includes('players'));
+}

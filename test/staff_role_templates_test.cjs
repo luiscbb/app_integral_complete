@@ -75,7 +75,7 @@ test('role templates are isolated, admin-only, versioned and do not change accou
     }
     await actor(1);
     assert.deepEqual(await list(), []);
-    await assert.rejects(save('A', null, null, 'Inseguro', ['players']), /inválidos/i);
+    await assert.rejects(save('A', null, null, 'Inseguro', ['players_create']), /inválidos/i);
     await assert.rejects(save('A', null, null, 'Inseguro', ['admin']), /inválidos/i);
     await assert.rejects(save('A', null, null, 'Inseguro', ['billiard_tables']), /inválidos/i);
     await assert.rejects(save('A', null, null, 'Inseguro', ['dine_in_charge']), /inválidos/i);

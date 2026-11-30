@@ -5,11 +5,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../storage/preferences_service.dart';
 import 'sync_session.dart';
 
-typedef BusinessBranding = ({
-  String businessName,
-  String logoUrl,
-  int? primaryColor,
-});
+typedef BusinessBranding =
+    ({String businessName, String logoUrl, int? primaryColor, double hourlyRate});
 
 class ConfigRemoteRepository {
   final _client = Supabase.instance.client;
@@ -19,35 +16,39 @@ class ConfigRemoteRepository {
   Future<BusinessBranding> fetchStaffBranding() async {
     final guard = SyncSessionGuard(_client, PreferencesService());
     final session = guard.capture();
-    final row = await _client
-        .rpc('staff_business_profile', params: {
-          'requested_billar_id': session.billarId,
-        })
-        .setHeader('Authorization', 'Bearer ${session.token}')
-        .single();
+    final row =
+        await _client
+            .rpc('staff_business_profile', params: {'requested_billar_id': session.billarId})
+            .setHeader('Authorization', 'Bearer ${session.token}')
+            .single();
     guard.require(session);
     final name = row['business_name'];
     final logo = row['logo_url'];
     final color = row['primary_color'];
+    final hourlyRate = row['hourly_rate'];
     if (row['billar_id'] != session.billarId ||
         name is! String ||
         name.trim().isEmpty ||
         (logo != null && logo is! String) ||
-        (color != null && color is! int)) {
+        (color != null && color is! int) ||
+        hourlyRate is! num ||
+        !hourlyRate.isFinite ||
+        hourlyRate < 0) {
       throw const FormatException('La identidad del negocio no es válida.');
     }
+    final rate = hourlyRate.toDouble();
+    PreferencesService().hourlyRate = rate;
     return (
       businessName: name.trim(),
       logoUrl: normalizeLogoUrl(logo as String?),
       primaryColor: color is int ? 0xFF000000 | (color & 0x00FFFFFF) : null,
+      hourlyRate: rate,
     );
   }
 
   static String normalizeLogoUrl(String? value) {
     final trimmed = value?.trim() ?? '';
-    if (trimmed.length >= 2 &&
-        trimmed.startsWith('`') &&
-        trimmed.endsWith('`')) {
+    if (trimmed.length >= 2 && trimmed.startsWith('`') && trimmed.endsWith('`')) {
       return trimmed.substring(1, trimmed.length - 1).trim();
     }
     return trimmed;
@@ -58,8 +59,7 @@ class ConfigRemoteRepository {
     if (session == null) return null;
     void requireSameSession() {
       final current = _client.auth.currentSession;
-      if (current?.user.id != session.user.id ||
-          current?.accessToken != session.accessToken) {
+      if (current?.user.id != session.user.id || current?.accessToken != session.accessToken) {
         throw StateError('La sesión cambió durante la descarga de configuración.');
       }
     }
@@ -135,8 +135,7 @@ class ConfigRemoteRepository {
         'business_name': businessName,
         'table_count': tableCount,
         'hourly_rate': hourlyRate,
-        if (allowNegativeStockSales != null)
-          'allow_negative_stock_sales': allowNegativeStockSales,
+        if (allowNegativeStockSales != null) 'allow_negative_stock_sales': allowNegativeStockSales,
         // Guardar solo los 3 bytes RGB (sin alpha) para no exceder el rango
         // INTEGER de PostgreSQL (max 2147483647). 0xFFE53935 = 4294967295.
         if (primaryColor != null) 'primary_color': primaryColor & 0x00FFFFFF,
@@ -153,9 +152,7 @@ class ConfigRemoteRepository {
         'business_slogan': value(businessSlogan),
         'business_website': value(businessWebsite),
         'ticket_farewell': value(ticketFarewell),
-        'social_networks': jsonEncode(
-          socialNetworks ?? const <String, String>{},
-        ),
+        'social_networks': jsonEncode(socialNetworks ?? const <String, String>{}),
         if (logoUrl != null) 'logo_url': normalizeLogoUrl(logoUrl),
       };
 
@@ -174,9 +171,12 @@ class ConfigRemoteRepository {
       } else {
         // Insertar
         final res =
-            await _client.from(_table)
+            await _client
+                .from(_table)
                 .setHeader('Authorization', 'Bearer ${session.accessToken}')
-                .insert(payload).select().single();
+                .insert(payload)
+                .select()
+                .single();
         requireSameSession();
         return res;
       }

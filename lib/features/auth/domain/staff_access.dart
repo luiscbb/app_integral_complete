@@ -13,6 +13,14 @@ enum StaffModule {
   dineInCharge('dine_in_charge', 'Cobrar o cerrar'),
   dineInViewAll('dine_in_view_all', 'Ver servicios de otros'),
   personalAccount('personal_account', 'Cuenta personal'),
+  personalAccountOpen('personal_account_open', 'Abrir cuenta'),
+  personalAccountConsume('personal_account_consume', 'Anotar consumos'),
+  personalAccountCharge('personal_account_charge', 'Cobrar o cerrar'),
+  personalAccountViewAll('personal_account_view_all', 'Ver cuentas de otros'),
+  personalAccountTransfer(
+    'personal_account_transfer',
+    'Pasar cuenta a otro personal',
+  ),
   inventory('inventory', 'Inventario'),
   purchases('purchases', 'Compras'),
   cashOperations('cash_operations', 'Caja y turnos'),
@@ -23,6 +31,7 @@ enum StaffModule {
   reportsKardex('reports_kardex', 'Kardex'),
   reportsProfit('reports_profit', 'Informes de utilidad'),
   players('players', 'Jugadores y torneos'),
+  playersCreate('players_create', 'Registrar jugadores'),
   settings('settings', 'Configuración');
 
   const StaffModule(this.id, this.label);
@@ -36,11 +45,17 @@ enum StaffModule {
     billiardTablesCharge ||
     billiardTablesViewAll => billiardTables,
     dineInOpen || dineInConsume || dineInCharge || dineInViewAll => dineIn,
+    personalAccountOpen ||
+    personalAccountConsume ||
+    personalAccountCharge ||
+    personalAccountViewAll ||
+    personalAccountTransfer => personalAccount,
     reportsSales ||
     reportsPurchases ||
     reportsCashFlow ||
     reportsKardex ||
     reportsProfit => reports,
+    playersCreate => players,
     _ => null,
   };
 
@@ -57,6 +72,13 @@ enum StaffModule {
       'Cobrar o cerrar': dineInCharge,
       'Ver servicios de otros': dineInViewAll,
     },
+    personalAccount => const {
+      'Abrir cuenta': personalAccountOpen,
+      'Anotar consumos': personalAccountConsume,
+      'Cobrar o cerrar': personalAccountCharge,
+      'Ver cuentas de otros': personalAccountViewAll,
+      'Pasar cuenta a otro personal': personalAccountTransfer,
+    },
     reports => const {
       'Ventas': reportsSales,
       'Compras': reportsPurchases,
@@ -64,11 +86,12 @@ enum StaffModule {
       'Kardex': reportsKardex,
       'Utilidad': reportsProfit,
     },
+    players => const {'Registrar jugadores': playersCreate},
     _ => const {},
   };
 
   bool get isOperationalPermission =>
-      parent == billiardTables || parent == dineIn;
+      parent == billiardTables || parent == dineIn || parent == personalAccount;
 
   bool get canAssignWhole =>
       sectionPermissions.isEmpty
@@ -81,6 +104,8 @@ enum StaffModule {
       'Iniciar tiempo',
       'Anotar consumos',
       'Cobrar o cerrar',
+      'Ver cuentas de otros',
+      'Pasar cuenta a otro personal',
       'Ver servicios de otros',
       'Traspasar servicio',
     ],
@@ -95,8 +120,8 @@ enum StaffModule {
       'Abrir cuenta',
       'Anotar consumos',
       'Cobrar o cerrar',
-      'Ver servicios de otros',
-      'Traspasar servicio',
+      'Ver cuentas de otros',
+      'Pasar cuenta a otro personal',
     ],
     inventory => const ['Consulta de productos y existencias'],
     purchases => const [
@@ -122,6 +147,7 @@ enum StaffModule {
     reportsCashFlow ||
     reportsKardex ||
     reportsProfit ||
+    playersCreate ||
     billiardTablesOpen ||
     billiardTablesConsume ||
     billiardTablesCharge ||
@@ -129,7 +155,12 @@ enum StaffModule {
     dineInOpen ||
     dineInConsume ||
     dineInCharge ||
-    dineInViewAll => const [],
+    dineInViewAll ||
+    personalAccountOpen ||
+    personalAccountConsume ||
+    personalAccountCharge ||
+    personalAccountViewAll ||
+    personalAccountTransfer => const [],
     players => const ['Jugadores', 'Partidas', 'Torneos'],
     settings => const [
       'Datos del negocio',
@@ -153,6 +184,12 @@ enum StaffModule {
     StaffModule.dineInConsume,
     StaffModule.dineInCharge,
     StaffModule.dineInViewAll,
+    StaffModule.personalAccount,
+    StaffModule.personalAccountOpen,
+    StaffModule.personalAccountConsume,
+    StaffModule.personalAccountCharge,
+    StaffModule.personalAccountViewAll,
+    StaffModule.personalAccountTransfer,
     StaffModule.inventory,
     StaffModule.purchases,
     StaffModule.reportsSales,
@@ -160,6 +197,8 @@ enum StaffModule {
     StaffModule.reportsCashFlow,
     StaffModule.reportsKardex,
     StaffModule.reportsProfit,
+    StaffModule.players,
+    StaffModule.playersCreate,
   };
 }
 
@@ -173,6 +212,9 @@ enum StaffRoleRecommendation {
       StaffModule.dineIn,
       StaffModule.dineInOpen,
       StaffModule.dineInConsume,
+      StaffModule.personalAccount,
+      StaffModule.personalAccountOpen,
+      StaffModule.personalAccountConsume,
     },
     'Mesas y comandas propias: abrir y anotar consumos, sin cobrar ni ver '
         'servicios de otros. El traspaso sigue pendiente.',
@@ -187,9 +229,12 @@ enum StaffRoleRecommendation {
       StaffModule.dineIn,
       StaffModule.dineInCharge,
       StaffModule.dineInViewAll,
+      StaffModule.personalAccount,
+      StaffModule.personalAccountCharge,
+      StaffModule.personalAccountViewAll,
     },
-    'Venta rápida y cobro de mesas y comandas visibles, incluidos servicios '
-        'de otros. No incluye abrir ni anotar consumos.',
+    'Venta rápida; cobro y consulta de servicios/cuentas ajenos en los cuatro '
+        'módulos de venta. No incluye abrir ni anotar consumos.',
   ),
   supervisor(
     'Encargado',
@@ -201,9 +246,14 @@ enum StaffRoleRecommendation {
       StaffModule.dineIn,
       StaffModule.dineInCharge,
       StaffModule.dineInViewAll,
+      StaffModule.personalAccount,
+      StaffModule.personalAccountCharge,
+      StaffModule.personalAccountViewAll,
+      StaffModule.players,
+      StaffModule.playersCreate,
     },
-    'Venta rápida, consulta y cobro de mesas y comandas, incluidos servicios '
-        'de otros. El traspaso sigue pendiente y no se asigna.',
+    'Mismos permisos de venta que Cajero, más registrar jugadores. No puede '
+        'editar, archivar, renovar ni restablecer jugadores.',
   ),
   administrator(
     'Administrador',
@@ -230,7 +280,11 @@ Set<StaffModule> parseStaffModules(Object? modules) {
       throw const FormatException('Los módulos del personal no son válidos.');
     }
   }
-  for (final parent in [StaffModule.billiardTables, StaffModule.dineIn]) {
+  for (final parent in [
+    StaffModule.billiardTables,
+    StaffModule.dineIn,
+    StaffModule.personalAccount,
+  ]) {
     final hasParent = selected.contains(parent);
     final hasPermission = selected.any(
       (module) => module.isOperationalPermission && module.parent == parent,
@@ -240,6 +294,12 @@ Set<StaffModule> parseStaffModules(Object? modules) {
         'Cada módulo operativo debe incluir al menos un permiso propio.',
       );
     }
+  }
+  if (selected.contains(StaffModule.playersCreate) &&
+      !selected.contains(StaffModule.players)) {
+    throw const FormatException(
+      'Registrar jugadores requiere el módulo Jugadores.',
+    );
   }
   return Set.unmodifiable(selected);
 }

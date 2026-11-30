@@ -42,11 +42,13 @@ class PersonalCustomerAccount {
   final String clientKey;
   final String clientName;
   final List<Map<String, dynamic>> items;
+  final String? actorId;
 
   const PersonalCustomerAccount({
     required this.clientKey,
     required this.clientName,
     required this.items,
+    this.actorId,
   });
 
   factory PersonalCustomerAccount.fromLocalMap(Map<String, Object?> map) {
@@ -70,6 +72,7 @@ class PersonalCustomerAccount {
       clientKey: map['client_key']?.toString() ?? '',
       clientName: map['client_name']?.toString() ?? '',
       items: rawItems.whereType<Map>().map(Map<String, dynamic>.from).toList(),
+      actorId: map['actor_id']?.toString(),
     );
   }
 }
@@ -79,15 +82,12 @@ class PersonalClientRepository {
   final _prefs = PreferencesService();
   SupabaseClient get _supabase => Supabase.instance.client;
 
-  Future<List<PersonalClient>> getClients({
-    bool includeInactive = false,
-  }) async {
+  Future<List<PersonalClient>> getClients({bool includeInactive = false}) async {
     await syncFromCloud();
     final db = await _db.database;
     final rows = await db.query(
       'personal_clients',
-      where:
-          includeInactive ? 'billar_id = ?' : 'billar_id = ? AND is_active = 1',
+      where: includeInactive ? 'billar_id = ?' : 'billar_id = ? AND is_active = 1',
       whereArgs: [_prefs.billarId],
       orderBy: 'name COLLATE NOCASE',
     );
@@ -110,11 +110,7 @@ class PersonalClientRepository {
       'updated_at': now,
       'synced': 0,
     };
-    await db.insert(
-      'personal_clients',
-      row,
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('personal_clients', row, conflictAlgorithm: ConflictAlgorithm.replace);
     await _pushClient(row);
     final saved = await db.query(
       'personal_clients',
@@ -140,11 +136,7 @@ class PersonalClientRepository {
     }
     await db.update(
       'personal_clients',
-      {
-        'is_active': 0,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-        'synced': 0,
-      },
+      {'is_active': 0, 'updated_at': DateTime.now().toUtc().toIso8601String(), 'synced': 0},
       where: 'client_id = ? AND billar_id = ?',
       whereArgs: [clientId, _prefs.billarId],
     );
@@ -215,8 +207,7 @@ class PersonalClientRepository {
           whereArgs: [clientId, _prefs.billarId],
           limit: 1,
         );
-        if (local.isNotEmpty &&
-            (local.single['synced'] as num?)?.toInt() == 0) {
+        if (local.isNotEmpty && (local.single['synced'] as num?)?.toInt() == 0) {
           continue;
         }
         await db.insert('personal_clients', {
@@ -227,12 +218,8 @@ class PersonalClientRepository {
           'email': cloud['email']?.toString() ?? '',
           'notes': cloud['notes']?.toString() ?? '',
           'is_active': cloud['is_active'] == true ? 1 : 0,
-          'created_at':
-              cloud['created_at']?.toString() ??
-              DateTime.now().toIso8601String(),
-          'updated_at':
-              cloud['updated_at']?.toString() ??
-              DateTime.now().toIso8601String(),
+          'created_at': cloud['created_at']?.toString() ?? DateTime.now().toIso8601String(),
+          'updated_at': cloud['updated_at']?.toString() ?? DateTime.now().toIso8601String(),
           'synced': 1,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
@@ -253,8 +240,7 @@ class PersonalClientRepository {
           whereArgs: [account.clientKey, _prefs.billarId],
           limit: 1,
         );
-        if (local.isNotEmpty &&
-            (local.single['synced'] as num?)?.toInt() == 0) {
+        if (local.isNotEmpty && (local.single['synced'] as num?)?.toInt() == 0) {
           continue;
         }
         await db.insert('personal_customer_accounts', {
@@ -262,9 +248,7 @@ class PersonalClientRepository {
           'billar_id': _prefs.billarId,
           'client_name': account.clientName,
           'items_json': jsonEncode(account.items),
-          'updated_at':
-              cloud['updated_at']?.toString() ??
-              DateTime.now().toIso8601String(),
+          'updated_at': cloud['updated_at']?.toString() ?? DateTime.now().toIso8601String(),
           'synced': 1,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
@@ -329,15 +313,10 @@ class PersonalClientRepository {
         'personal_clients',
         {'synced': 1},
         where: 'client_id = ? AND billar_id = ?',
-        whereArgs: [
-          client['client_id'],
-          client['billar_id'] ?? _prefs.billarId,
-        ],
+        whereArgs: [client['client_id'], client['billar_id'] ?? _prefs.billarId],
       );
     } catch (error, stackTrace) {
-      debugPrint(
-        '[PersonalClientRepository] Could not sync client: $error\n$stackTrace',
-      );
+      debugPrint('[PersonalClientRepository] Could not sync client: $error\n$stackTrace');
     }
   }
 
@@ -360,10 +339,7 @@ class PersonalClientRepository {
         'personal_customer_accounts',
         {'synced': 1},
         where: 'client_key = ? AND billar_id = ?',
-        whereArgs: [
-          account['client_key'],
-          account['billar_id'] ?? _prefs.billarId,
-        ],
+        whereArgs: [account['client_key'], account['billar_id'] ?? _prefs.billarId],
       );
     } catch (error, stackTrace) {
       debugPrint(
@@ -378,8 +354,7 @@ class PersonalClientRepository {
     final bytes = List<int>.generate(16, (_) => random.nextInt(256));
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    final hex =
-        bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+    final hex = bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
     return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
         '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
   }

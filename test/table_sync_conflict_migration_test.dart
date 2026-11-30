@@ -36,7 +36,7 @@ void main() {
     await previous.close();
     final db = await DatabaseHelper.instance.database;
     try {
-      expect(await db.getVersion(), 61);
+      expect(await db.getVersion(), 64);
       expect((await db.query('existing_data')).single['value'], 'preserved');
       expect(await db.query('table_sync_conflicts'), isEmpty);
     } finally {

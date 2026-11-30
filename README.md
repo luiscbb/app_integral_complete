@@ -488,3 +488,33 @@ ejecuta:
 ```powershell
 node --experimental-strip-types --test test\business_owner_guard_test.cjs test\operational_audit_test.cjs test\product_stock_conflict_guard_test.cjs test\product_stock_conflict_resolution_test.cjs test\provider_delete_idempotent_test.cjs test\staff_account_creation_test.cjs test\staff_module_rls_test.cjs test\staff_inventory_rls_test.cjs test\staff_purchases_rls_test.cjs test\staff_sales_rls_test.cjs test\staff_sale_recording_test.cjs test\sales_origin_schema_test.cjs test\player_admin_permissions_test.ts test\staff_identity_test.ts test\staff_creation_key_test.ts test\staff_creation_workflow_test.ts
 ```
+
+---
+
+## 🏛️ EGM Architecture Blueprint
+
+### System Overview
+App Integral POS is an offline-first multi-tenant retail and billiard management system. The architecture is organized according to the Elephant-Goldfish Model (EGM) contracts:
+- **Core Infrastructure (`lib/core`)**: Handles offline SQLite storage, background outbox queues, conflict-free synchronization with Supabase, dynamic theme management, and role-based route gating (`StaffRouteGate`).
+- **Domain Features (`lib/features`)**: Implements clean architecture separation for sales, billiard tables, point of sale counter, inventory, purchases, VIP client credit accounts, and tournaments.
+- **Backend (`supabase`)**: Cloud Postgres database with declarative Row Level Security (RLS) policies, change triggers, and Deno Edge Functions.
+
+### Subdirectories & System Boundaries
+- [lib](./lib/README.md) - Application source root: lifecycle bootstrap, dependency providers, and global routing.
+- [lib/core](./lib/core/README.md) - Cross-cutting technical infrastructure: SQLite, sync services, preferences, and security gates.
+- [lib/features](./lib/features/README.md) - Business domain packages: auth, sales, quick sale, inventory, purchases, cash, players, and reports.
+- [supabase](./supabase/README.md) - Backend database schemas, RLS policies, audit logs, and Edge Functions.
+
+### Global Invariants
+- **Offline-First Guarantee**: Every operational transaction (sales, table orders, inventory movements, cash cuts) must successfully persist to local SQLite and generate an idempotent outbox record before network sync is attempted.
+- **Role Isolation**: Staff accounts are strictly constrained by `StaffRouteGate` and Supabase RLS policies; administrative configurations and schema modifications require owner-level credentials.
+- **Multi-Tenant Scoping**: All queries and synchronization operations must be explicitly scoped to the active `business_id` to prevent cross-tenant data leakage.
+
+### Global Side Effects
+- Reads/writes to local SQLite databases in the application sandbox.
+- Two-way HTTPS REST & WebSocket Realtime synchronization with Supabase cloud instances.
+- Bluetooth and network communication with ESC/POS thermal printers.
+
+### System Verification
+- Run: `flutter test`
+

@@ -22,6 +22,20 @@ class PlayersListPage extends StatelessWidget {
   }
 }
 
+class StaffPlayerRegistrationPage extends StatelessWidget {
+  const StaffPlayerRegistrationPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => ChangeNotifierProvider(
+    create: (_) => PlayersProvider(createOnly: true),
+    child: Builder(
+      builder:
+          (context) =>
+              AddPlayerPage(playersProvider: context.read<PlayersProvider>()),
+    ),
+  );
+}
+
 class _Content extends StatelessWidget {
   const _Content();
 
@@ -37,6 +51,14 @@ class _Content extends StatelessWidget {
           style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.2),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Registrar partida manual',
+            icon: const Icon(Icons.post_add),
+            onPressed: () async {
+              await Navigator.pushNamed(context, AppRoutes.recordMatch);
+              if (context.mounted) await provider.refresh();
+            },
+          ),
           Consumer<PlayersProvider>(
             builder:
                 (context, current, _) =>

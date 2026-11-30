@@ -51,10 +51,13 @@ begin
                     'billiard_tables_charge', 'billiard_tables_view_all',
                     'dine_in_open', 'dine_in_consume',
                     'dine_in_charge', 'dine_in_view_all',
-                    'personal_account', 'inventory', 'purchases',
+                    'personal_account', 'personal_account_open',
+                    'personal_account_consume', 'personal_account_charge',
+                    'personal_account_view_all', 'personal_account_transfer',
+                    'inventory', 'purchases',
                     'reports', 'reports_sales', 'reports_purchases',
                     'reports_cash_flow', 'reports_kardex', 'reports_profit',
-                    'players', 'settings'
+                    'players', 'players_create', 'settings'
                 ]::text[]
                 and array_position(allowed_modules, null) is null
                 and ('billiard_tables' = any(allowed_modules)) is not distinct from (
@@ -69,6 +72,15 @@ begin
                         'dine_in_charge', 'dine_in_view_all'
                     ]::text[]
                 )
+                and ('personal_account' = any(allowed_modules)) is not distinct from (
+                    allowed_modules && array[
+                        'personal_account_open', 'personal_account_consume',
+                        'personal_account_charge', 'personal_account_view_all',
+                        'personal_account_transfer'
+                    ]::text[]
+                )
+                and (not 'players_create' = any(allowed_modules)
+                    or 'players' = any(allowed_modules))
             );
     end if;
 end;
@@ -105,9 +117,12 @@ begin
            'billiard_tables_consume', 'billiard_tables_charge',
            'billiard_tables_view_all', 'dine_in', 'dine_in_open',
            'dine_in_consume', 'dine_in_charge', 'dine_in_view_all',
-           'personal_account',
+           'personal_account', 'personal_account_open',
+           'personal_account_consume', 'personal_account_charge',
+           'personal_account_view_all', 'personal_account_transfer',
            'inventory', 'purchases', 'reports', 'reports_purchases', 'reports_sales',
-           'reports_cash_flow', 'reports_kardex', 'reports_profit', 'players', 'settings'
+           'reports_cash_flow', 'reports_kardex', 'reports_profit',
+           'players', 'players_create', 'settings'
        ]::text[]
        or ('billiard_tables' = any(p_modules)) is distinct from (
            p_modules && array[
@@ -121,6 +136,14 @@ begin
                'dine_in_charge', 'dine_in_view_all'
            ]::text[]
        )
+       or ('personal_account' = any(p_modules)) is distinct from (
+           p_modules && array[
+               'personal_account_open', 'personal_account_consume',
+               'personal_account_charge', 'personal_account_view_all',
+               'personal_account_transfer'
+           ]::text[]
+       )
+       or ('players_create' = any(p_modules) and not 'players' = any(p_modules))
        or p_key_fingerprint is null or p_key_fingerprint !~ '^[a-f0-9]{64}$' then
         raise exception 'Datos de personal inválidos.' using errcode = '22023';
     end if;
@@ -193,9 +216,12 @@ begin
            'billiard_tables_consume', 'billiard_tables_charge',
            'billiard_tables_view_all', 'dine_in', 'dine_in_open',
            'dine_in_consume', 'dine_in_charge', 'dine_in_view_all',
-           'personal_account',
+           'personal_account', 'personal_account_open',
+           'personal_account_consume', 'personal_account_charge',
+           'personal_account_view_all', 'personal_account_transfer',
            'inventory', 'purchases', 'reports', 'reports_purchases', 'reports_sales',
-           'reports_cash_flow', 'reports_kardex', 'reports_profit', 'players', 'settings'
+           'reports_cash_flow', 'reports_kardex', 'reports_profit',
+           'players', 'players_create', 'settings'
        ]::text[]
        or ('billiard_tables' = any(p_modules)) is distinct from (
            p_modules && array[
@@ -209,6 +235,14 @@ begin
                'dine_in_charge', 'dine_in_view_all'
            ]::text[]
        )
+       or ('personal_account' = any(p_modules)) is distinct from (
+           p_modules && array[
+               'personal_account_open', 'personal_account_consume',
+               'personal_account_charge', 'personal_account_view_all',
+               'personal_account_transfer'
+           ]::text[]
+       )
+       or ('players_create' = any(p_modules) and not 'players' = any(p_modules))
        or p_is_active is null or p_expected_revision is null or p_expected_revision < 0 then
         raise exception 'Datos de personal inválidos.' using errcode = '22023';
     end if;

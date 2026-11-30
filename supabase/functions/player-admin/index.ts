@@ -1,5 +1,9 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { canManagePlayers, resolveBusinessRole } from './permissions.ts';
+import {
+  canCreatePlayers,
+  canManagePlayers,
+  resolveBusinessRole,
+} from './permissions.ts';
 import { parseStaffDraft, parseStaffUpdate } from './staff_identity.ts';
 import {
   deriveStaffCreationCredential,
@@ -181,6 +185,16 @@ Deno.serve(async (request) => {
         );
       }
     };
+    const requirePlayerCreation = () => {
+      if (!canCreatePlayers(
+        callerRole,
+        membership?.username,
+        membership?.allowed_modules,
+        membership?.must_change_password,
+      )) {
+        throw new HttpError('No tienes permiso para registrar jugadores.', 403);
+      }
+    };
     const requireAdmin = () => {
       if (callerRole !== 'admin') {
         throw new HttpError('Solo el administrador puede gestionar encargados.', 403);
@@ -211,7 +225,7 @@ Deno.serve(async (request) => {
     }
 
     if (action === 'create_player') {
-      requireStaff();
+      requirePlayerCreation();
       if (!validEmail(body.email)) {
         return json({ error: 'Ingresa un correo válido para el jugador.' }, 400);
       }

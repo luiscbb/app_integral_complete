@@ -5,13 +5,21 @@ import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/database/database_helper.dart';
+import '../../../core/services/sync_session.dart';
 import '../../../core/storage/preferences_service.dart';
 import '../domain/tournament.dart';
 
 class TournamentRepository {
+  TournamentRepository({
+    SupabaseClient? client,
+    PreferencesService? preferences,
+  }) : _client = client,
+       _prefs = preferences ?? PreferencesService();
+
   final _db = DatabaseHelper.instance;
-  final _prefs = PreferencesService();
-  SupabaseClient get _supabase => Supabase.instance.client;
+  final SupabaseClient? _client;
+  final PreferencesService _prefs;
+  SupabaseClient get _supabase => _client ?? Supabase.instance.client;
 
   Future<List<TournamentEntity>> listActive() async {
     final rows = await _supabase
@@ -96,6 +104,39 @@ class TournamentRepository {
       }
     }
     return history;
+  }
+
+  Future<List<TournamentPlayerHistory>> historyForCurrentPlayer() async {
+    final guard = SyncSessionGuard(_supabase, _prefs);
+    final session = guard.capture();
+    final response = await _supabase
+        .rpc('list_own_tournament_history')
+        .setHeader('Authorization', 'Bearer ${session.token}');
+    guard.require(session);
+    if (response is! List) {
+      throw const FormatException('El historial de torneos no es válido.');
+    }
+    return response.map((item) {
+      if (item is! Map<String, dynamic> ||
+          item['id'] is! String ||
+          item['name'] is! String ||
+          item['tournament_format'] is! String ||
+          item['is_active'] is! bool ||
+          item['entries'] is! List ||
+          item['matches'] is! List) {
+        throw const FormatException('El historial de torneos no es válido.');
+      }
+      final tournament = TournamentEntity.fromCloudMap(item);
+      if (tournament.entries.length != 1 ||
+          tournament.entries.single.id != 'own') {
+        throw const FormatException('El historial de torneos no es válido.');
+      }
+      return TournamentPlayerHistory.fromTournament(
+        tournament,
+        tournament.entries.single,
+        ownOnly: true,
+      );
+    }).toList();
   }
 
   Future<TournamentEntity> create({

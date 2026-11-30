@@ -27,6 +27,16 @@ test('staff sale recording is atomic, attributed and idempotent', async () => {
           where m.user_id = auth.uid() and m.billar_id = b and m.is_active
             and m.role = any(r))
       $$;
+      create function public.has_staff_module_access(b text, requested_module text)
+      returns boolean language sql stable security definer
+      set search_path = public, pg_temp as $$
+        select exists (select 1 from public.business_memberships m
+          where m.user_id = auth.uid() and m.billar_id = b and m.is_active
+            and not m.must_change_password
+            and (m.role = 'admin' or (
+              m.role = 'manager' and requested_module = any(m.allowed_modules)
+            )))
+      $$;
       create table public.products (
         id bigint primary key, billar_id text not null, name text not null,
         cost double precision, price double precision not null, stock double precision not null,
@@ -35,6 +45,20 @@ test('staff sale recording is atomic, attributed and idempotent', async () => {
       );
       create table public.billar_settings (
         billar_id text not null, allow_negative_stock_sales boolean not null default false
+      );
+      create table public.personal_clients (
+        billar_id text not null, client_id text not null, name text not null,
+        phone text not null default '', email text not null default '',
+        notes text not null default '', is_active boolean not null default true,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        primary key (billar_id, client_id)
+      );
+      create table public.personal_customer_accounts (
+        billar_id text not null, client_key text not null, client_name text not null,
+        items jsonb not null default '[]'::jsonb,
+        updated_at timestamptz not null default now(), actor_id uuid,
+        primary key (billar_id, client_key)
       );
       create table public.promo_items (parent_id bigint not null, child_id bigint not null, quantity integer not null);
       create table public.inventory_movements (
@@ -64,14 +88,19 @@ test('staff sale recording is atomic, attributed and idempotent', async () => {
         ('00000000-0000-0000-0000-000000000004', 'A', 'manager', false, 'inactivo', '{quick_sale}', false),
         ('00000000-0000-0000-0000-000000000005', 'A', 'manager', true, 'nuevo', '{quick_sale}', true),
         ('00000000-0000-0000-0000-000000000006', 'A', 'manager', true, 'informes', '{reports}', false),
-        ('00000000-0000-0000-0000-000000000007', 'B', 'admin', true, null, '{}', false);
+        ('00000000-0000-0000-0000-000000000007', 'B', 'admin', true, null, '{}', false),
+        ('00000000-0000-0000-0000-000000000008', 'A', 'manager', true, 'encargado',
+          '{personal_account,personal_account_charge,personal_account_view_all}', false),
+        ('00000000-0000-0000-0000-000000000009', 'A', 'manager', true, 'caja2',
+          '{personal_account,personal_account_charge}', false);
       insert into public.products values
         (1, 'A', 'Producto', 3.5, 10, 10, 0, null, 1, true),
         (2, 'B', 'Otro', 7, 10, 10, 0, null, 1, true),
         (3, 'A', 'Caja', 14, 40, 0, 0, 1, 4, true),
         (4, 'A', 'Promo', 7, 15, 0, 1, null, 1, true),
         (5, 'A', 'Agotado', 2, 4, 0, 0, null, 1, true),
-        (6, 'A', 'Promo incompleta', 5.5, 14, 0, 1, null, 1, true);
+        (6, 'A', 'Promo incompleta', 5.5, 14, 0, 1, null, 1, true),
+        (7, 'A', 'Agua', 3, 10, 5, 0, null, 1, true);
       insert into public.billar_settings values ('A', false), ('B', false);
       insert into public.promo_items values (4, 1, 2), (6, 1, 1), (6, 5, 1);
       alter table public.sales_history enable row level security;
@@ -82,12 +111,42 @@ test('staff sale recording is atomic, attributed and idempotent', async () => {
       'product_stock_conflict_guard_partial.sql',
       'staff_inventory_guards_partial.sql',
       'staff_sales_guards_partial.sql',
+      'staff_personal_account_partial.sql',
       'staff_sale_recording_partial.sql',
     ]) {
       const sql = fs.readFileSync(path.join(__dirname, '..', 'supabase', file), 'utf8');
       await db.exec(sql);
       await db.exec(sql);
     }
+    const functionPrivileges = (await db.query(`
+      select
+        has_function_privilege(
+          'authenticated',
+          'public.record_staff_sale(uuid,text,text,text,text,text,double precision,double precision,text,jsonb)',
+          'EXECUTE'
+        ) as authenticated_sale,
+        has_function_privilege(
+          'anon',
+          'public.record_staff_sale(uuid,text,text,text,text,text,double precision,double precision,text,jsonb)',
+          'EXECUTE'
+        ) as anonymous_sale,
+        has_function_privilege(
+          'authenticated',
+          'public.get_staff_sale_reconciliation(uuid,text)',
+          'EXECUTE'
+        ) as authenticated_reconciliation,
+        has_function_privilege(
+          'anon',
+          'public.get_staff_sale_reconciliation(uuid,text)',
+          'EXECUTE'
+        ) as anonymous_reconciliation
+    `)).rows[0];
+    assert.deepEqual(functionPrivileges, {
+      authenticated_sale: true,
+      anonymous_sale: false,
+      authenticated_reconciliation: true,
+      anonymous_reconciliation: false,
+    });
     await db.exec('set role authenticated');
 
     const asUser = async (id) => db.query(
@@ -103,20 +162,13 @@ test('staff sale recording is atomic, attributed and idempotent', async () => {
     const firstId = '10000000-0000-0000-0000-000000000001';
     const secondId = '10000000-0000-0000-0000-000000000002';
 
-    await asUser(2);
-    await assert.rejects(request(firstId, [item]), /permission denied/i);
+    await asUser(6);
+    await assert.rejects(request(firstId, [item]), /permiso/i);
     await assert.rejects(
       db.query('select public.get_staff_sale_reconciliation($1::uuid, $2)', [firstId, 'A']),
-      /permission denied/i,
+      /no se encontró/i,
     );
-    await db.exec(`
-      reset role;
-      grant execute on function public.record_staff_sale(
-        uuid, text, text, text, text, text, double precision, double precision, text, jsonb
-      ) to authenticated;
-      grant execute on function public.get_staff_sale_reconciliation(uuid, text) to authenticated;
-      set role authenticated;
-    `);
+    await asUser(2);
     const first = (await request(firstId, [item])).rows[0].id;
     assert.equal((await request(firstId, [item])).rows[0].id, first);
     const receipt = (await db.query(
@@ -179,7 +231,7 @@ test('staff sale recording is atomic, attributed and idempotent', async () => {
       /precio del producto cambió/i,
     );
     assert.equal((await db.query('select id from public.sales_history')).rows.length, 2);
-    await assert.rejects(request('10000000-0000-0000-0000-000000000003', [item], 'personal_account'), /no está habilitado/i);
+    await assert.rejects(request('10000000-0000-0000-0000-000000000003', [item], 'personal_account'), /permiso/i);
     await assert.rejects(request('10000000-0000-0000-0000-000000000003', [item], 'quick_sale', 'B'), /permiso/i);
     await assert.rejects(request('10000000-0000-0000-0000-000000000003', [item], 'quick_sale', 'A', -1), /inválidos/i);
     await assert.rejects(db.query('select * from public.staff_sale_requests'), /permission denied/i);
@@ -240,6 +292,115 @@ test('staff sale recording is atomic, attributed and idempotent', async () => {
     assert.deepEqual(multiReceipt.stock.map((entry) => Number(entry.product_id)), [1, 5]);
     assert.deepEqual(multiReceipt.stock.map((entry) => entry.stock), [-3, -1]);
 
+    const accountId = '10000000-0000-4000-8000-000000000001';
+    const accountKey = `client:${accountId}`;
+    await db.exec('reset role');
+    await db.query(
+      `insert into public.personal_clients (billar_id, client_id, name)
+       values ('A', $1, 'Cliente Uno')`,
+      [accountId],
+    );
+    await db.query(
+      `insert into public.personal_customer_accounts
+       (billar_id, client_key, client_name, items, actor_id)
+       values ('A', $1, 'Cliente Uno', $2::jsonb, '00000000-0000-0000-0000-000000000002')`,
+      [accountKey, JSON.stringify([
+        { product_id: 7, product_cloud_id: '7', product_name: 'Agua', quantity: 1, price: 10 },
+      ])],
+    );
+    await db.exec('set role authenticated');
+    await asUser(2);
+    const personalRequest = async (id, items, total = 10, paid = 10) =>
+      db.query(
+        `select public.record_staff_sale(
+          $1::uuid, 'A', 'personal_account', 'Cuenta personal · Cliente Uno',
+          '2026-01-02T00:00:00Z', 'Efectivo', $2, $3, $4, $5::jsonb
+        ) as id`,
+        [id, total, paid, accountKey, JSON.stringify(items)],
+      );
+    const personalItems = [
+      { product_id: 7, product_name: 'Agua', quantity: 1, price_at_sale: 10 },
+    ];
+    await assert.rejects(
+      personalRequest('10000000-0000-0000-0000-000000000008', personalItems),
+      /permiso/i,
+    );
+    await asUser(9);
+    await assert.rejects(
+      personalRequest('10000000-0000-0000-0000-000000000008', personalItems),
+      /otro personal/i,
+    );
+    await asUser(8);
+    await assert.rejects(
+      personalRequest('10000000-0000-0000-0000-000000000010', personalItems, 10, 9),
+      /permiso/i,
+    );
+    const changedAccountItems = [
+      { product_id: 7, product_name: 'Agua', quantity: 2, price: 10 },
+    ];
+    await db.exec('reset role');
+    await db.query(
+      'update public.personal_customer_accounts set items = $1::jsonb where client_key = $2',
+      [JSON.stringify(changedAccountItems), accountKey],
+    );
+    await db.exec('set role authenticated');
+    await asUser(8);
+    await assert.rejects(
+      personalRequest('10000000-0000-0000-0000-000000000011', personalItems),
+      /consumos cambiaron/i,
+    );
+    await db.exec('reset role');
+    assert.deepEqual(
+      (await db.query(
+        'select items from public.personal_customer_accounts where client_key = $1',
+        [accountKey],
+      )).rows[0].items,
+      changedAccountItems,
+    );
+    assert.equal(
+      (await db.query('select stock from public.products where id = 7')).rows[0].stock,
+      5,
+    );
+    await db.query(
+      'update public.personal_customer_accounts set items = $1::jsonb where client_key = $2',
+      [JSON.stringify([
+        { product_id: 7, product_cloud_id: '7', product_name: 'Agua', quantity: 1, price: 10 },
+      ]), accountKey],
+    );
+    await db.exec('set role authenticated');
+    await asUser(8);
+    const personalSaleId = (
+      await personalRequest('10000000-0000-0000-0000-000000000009', personalItems)
+    ).rows[0].id;
+    assert.equal(
+      Number((await personalRequest('10000000-0000-0000-0000-000000000009', personalItems)).rows[0].id),
+      Number(personalSaleId),
+    );
+    await db.exec('reset role');
+    assert.deepEqual(
+      (await db.query(
+        'select items from public.personal_customer_accounts where client_key = $1',
+        [accountKey],
+      )).rows[0].items,
+      [],
+    );
+    assert.equal(
+      (await db.query('select stock from public.products where id = 7')).rows[0].stock,
+      4,
+    );
+    assert.equal(
+      (await db.query('select source_module, customer_key from public.sales_history where id = $1', [personalSaleId])).rows[0].source_module,
+      'personal_account',
+    );
+    await db.exec('set role authenticated');
+    await asUser(8);
+    const personalReceipt = (await db.query(
+      'select public.get_staff_sale_reconciliation($1::uuid, $2) as receipt',
+      ['10000000-0000-0000-0000-000000000009', 'A'],
+    )).rows[0].receipt;
+    assert.equal(personalReceipt.source_module, 'personal_account');
+    assert.equal(personalReceipt.customer_key, accountKey);
+
     await asUser(3);
     await assert.rejects(request(firstId, [item]), /ya fue utilizado/i);
     await assert.rejects(
@@ -254,7 +415,7 @@ test('staff sale recording is atomic, attributed and idempotent', async () => {
     assert.deepEqual((await db.query('select id from public.staff_sale_audit')).rows, []);
     await asUser(1);
     const audit = (await db.query('select actor_id, sale_id from public.staff_sale_audit order by id')).rows;
-    assert.equal(audit.length, 6);
+    assert.equal(audit.length, 7);
     assert.equal(audit[0].actor_id, '00000000-0000-0000-0000-000000000002');
     assert.equal(audit[0].sale_id, first);
   } finally {

@@ -55,23 +55,35 @@ class StaffTableServiceSync {
     }
     final items = await outbox.consumptions(session, draft.id);
     for (final item in items.where((item) => !item.confirmed)) {
-      final receipt = await _invoke(session, 'staff_table_add_consumption', {
-        'requested_request_id': item.requestId,
-        'requested_billar_id': session.billarId,
-        'requested_service_id': draft.id,
-        'requested_table_type': draft.tableType,
-        'requested_product_id': item.productId,
-        'requested_product_name': item.productName,
-        'requested_quantity': item.quantity,
-        'requested_price': item.price,
-        'requested_recorded_at': item.recordedAt.toUtc().toIso8601String(),
-      });
-      draft = await outbox.confirmConsumption(
-        session: session,
-        consumption: item,
-        receipt: receipt,
-      );
+      draft = await synchronizeConsumption(session, item, draft.tableType);
     }
     return draft;
+  }
+
+  Future<StaffTableServiceDraft> synchronizeConsumption(
+    SyncSession session,
+    StaffTableConsumption consumption,
+    String tableType,
+  ) async {
+    if (tableType != 'Billar' && tableType != 'Comanda') {
+      throw ArgumentError('El tipo de servicio no es válido.');
+    }
+    final receipt = await _invoke(session, 'staff_table_add_consumption', {
+      'requested_request_id': consumption.requestId,
+      'requested_billar_id': session.billarId,
+      'requested_service_id': consumption.serviceId,
+      'requested_table_type': tableType,
+      'requested_product_id': consumption.productId,
+      'requested_product_name': consumption.productName,
+      'requested_quantity': consumption.quantity,
+      'requested_price': consumption.price,
+      'requested_recorded_at':
+          consumption.recordedAt.toUtc().toIso8601String(),
+    });
+    return outbox.confirmConsumption(
+      session: session,
+      consumption: consumption,
+      receipt: receipt,
+    );
   }
 }

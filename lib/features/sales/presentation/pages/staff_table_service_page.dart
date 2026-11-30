@@ -4,12 +4,14 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/database/database_helper.dart';
 import '../../../../core/services/sync_session.dart';
 import '../../../../core/storage/account_storage.dart';
 import '../../../../core/storage/preferences_service.dart';
+import '../../../../core/theme/theme_provider.dart';
 import '../../../../core/utils/uuid_v4.dart';
 import '../../../auth/domain/staff_access.dart';
 import '../../../inventory/data/repositories/product_repository.dart';
@@ -22,6 +24,7 @@ import '../../data/repositories/staff_table_late_adjustment_snapshot_repository.
 import '../../data/repositories/staff_table_service_outbox.dart';
 import '../../data/repositories/staff_table_service_sync.dart';
 import '../../data/repositories/staff_table_visibility_repository.dart';
+import '../widgets/table_status_card.dart';
 
 typedef _ConsumptionSelection = ({ProductEntity product, double quantity});
 typedef _PaymentSelection = ({String paymentMethod, double paid});
@@ -42,8 +45,7 @@ class StaffTableServicePage extends StatefulWidget {
   State<StaffTableServicePage> createState() => _StaffTableServicePageState();
 }
 
-class _StaffTableServicePageState extends State<StaffTableServicePage>
-    with WidgetsBindingObserver {
+class _StaffTableServicePageState extends State<StaffTableServicePage> with WidgetsBindingObserver {
   StreamSubscription<AuthState>? _authChanges;
   SyncSession? _scope;
   StaffTableServiceOutbox? _outbox;
@@ -64,30 +66,24 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
   String? _productError;
   bool _usingCache = false;
   bool _loading = false;
+  bool _working = false;
   int _request = 0;
+  Future<void>? _loadInFlight;
 
   StaffModule get _openPermission =>
-      widget.tableType == 'Comanda'
-          ? StaffModule.dineInOpen
-          : StaffModule.billiardTablesOpen;
+      widget.tableType == 'Comanda' ? StaffModule.dineInOpen : StaffModule.billiardTablesOpen;
 
   StaffModule get _consumePermission =>
-      widget.tableType == 'Comanda'
-          ? StaffModule.dineInConsume
-          : StaffModule.billiardTablesConsume;
+      widget.tableType == 'Comanda' ? StaffModule.dineInConsume : StaffModule.billiardTablesConsume;
 
   bool get _canOpen => widget.allowedModules.contains(_openPermission);
   bool get _canConsume => widget.allowedModules.contains(_consumePermission);
   bool get _canCharge => widget.allowedModules.contains(
-    widget.tableType == 'Comanda'
-        ? StaffModule.dineInCharge
-        : StaffModule.billiardTablesCharge,
+    widget.tableType == 'Comanda' ? StaffModule.dineInCharge : StaffModule.billiardTablesCharge,
   );
 
   bool get _canViewAll => widget.allowedModules.contains(
-    widget.tableType == 'Comanda'
-        ? StaffModule.dineInViewAll
-        : StaffModule.billiardTablesViewAll,
+    widget.tableType == 'Comanda' ? StaffModule.dineInViewAll : StaffModule.billiardTablesViewAll,
   );
 
   @override
@@ -101,7 +97,18 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
     unawaited(_load());
   }
 
-  Future<void> _load() async {
+  Future<void> _load() {
+    final active = _loadInFlight;
+    if (active != null) return active;
+    late final Future<void> next;
+    next = _performLoad().whenComplete(() {
+      if (identical(_loadInFlight, next)) _loadInFlight = null;
+    });
+    _loadInFlight = next;
+    return next;
+  }
+
+  Future<void> _performLoad() async {
     if (!mounted || !widget.enableForIntegration) return;
     final request = ++_request;
     setState(() {
@@ -130,39 +137,23 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       final database = await DatabaseHelper.instance.database;
       guard.require(session);
       final outbox = StaffTableServiceOutbox(database, guard.require);
-      final visibility = StaffTableVisibilityRepository(
-        client,
-        guard.require,
-        database: database,
-      );
+      final visibility = StaffTableVisibilityRepository(client, guard.require, database: database);
       final serviceSync = StaffTableServiceSync(client, outbox);
-      final conflictRepository = StaffTableConflictRepository(
-        client,
-        guard.require,
-      );
-      final checkoutSnapshots = StaffTableCheckoutSnapshotRepository(
-        client,
-        guard.require,
-      );
+      final conflictRepository = StaffTableConflictRepository(client, guard.require);
+      final checkoutSnapshots = StaffTableCheckoutSnapshotRepository(client, guard.require);
       final checkoutOutbox = StaffTableCheckoutOutbox(database, guard.require);
       final checkoutSender = StaffTableCheckoutSender(client, checkoutOutbox);
       final pendingCheckouts = await checkoutOutbox.pending(session);
       if (mounted && request == _request) {
         setState(() => _pendingCheckouts = pendingCheckouts);
       }
-      final lateAdjustmentSnapshots =
-          StaffTableLateAdjustmentSnapshotRepository(client, guard.require);
-      final lateAdjustmentOutbox = StaffTableLateAdjustmentOutbox(
-        database,
+      final lateAdjustmentSnapshots = StaffTableLateAdjustmentSnapshotRepository(
+        client,
         guard.require,
       );
-      final lateAdjustmentSender = StaffTableLateAdjustmentSender(
-        client,
-        lateAdjustmentOutbox,
-      );
-      final pendingLateAdjustments = await lateAdjustmentOutbox.pending(
-        session,
-      );
+      final lateAdjustmentOutbox = StaffTableLateAdjustmentOutbox(database, guard.require);
+      final lateAdjustmentSender = StaffTableLateAdjustmentSender(client, lateAdjustmentOutbox);
+      final pendingLateAdjustments = await lateAdjustmentOutbox.pending(session);
       if (mounted && request == _request) {
         setState(() => _pendingLateAdjustments = pendingLateAdjustments);
       }
@@ -170,16 +161,9 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       var usingCache = false;
       DateTime? cachedAt;
       try {
-        visible = await visibility.read(
-          session: session,
-          tableType: widget.tableType,
-        );
+        visible = await visibility.read(session: session, tableType: widget.tableType);
       } on SocketException catch (error, stack) {
-        log(
-          'No se pudo actualizar la visibilidad del servicio',
-          error: error,
-          stackTrace: stack,
-        );
+        log('No se pudo actualizar la visibilidad del servicio', error: error, stackTrace: stack);
         final snapshot = await _readCached(visibility, session, error);
         visible = snapshot.tables;
         cachedAt = snapshot.fetchedAt;
@@ -195,11 +179,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
         cachedAt = snapshot.fetchedAt;
         usingCache = true;
       } on http.ClientException catch (error, stack) {
-        log(
-          'No se pudo conectar para consultar la visibilidad',
-          error: error,
-          stackTrace: stack,
-        );
+        log('No se pudo conectar para consultar la visibilidad', error: error, stackTrace: stack);
         final snapshot = await _readCached(visibility, session, error);
         visible = snapshot.tables;
         cachedAt = snapshot.fetchedAt;
@@ -220,9 +200,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
           tableType: widget.tableType,
           openedAt: DateTime.parse(table['start_time'] as String),
           items: List<Map<String, dynamic>>.from(
-            (table['service_items'] as List).map(
-              (item) => Map<String, dynamic>.from(item as Map),
-            ),
+            (table['service_items'] as List).map((item) => Map<String, dynamic>.from(item as Map)),
           ),
         );
       }
@@ -295,9 +273,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       canViewAll: _canViewAll,
     );
     if (snapshot == null) {
-      throw StateError(
-        'No hay una consulta previa de mesas para mostrar. $networkError',
-      );
+      throw StateError('No hay una consulta previa de mesas para mostrar. $networkError');
     }
     return snapshot;
   }
@@ -368,16 +344,11 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       }
       tables[draft.tableId] = merged;
     }
-    return tables.values.toList()
-      ..sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
+    return tables.values.toList()..sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
   }
 
   void _fail(int request, Object error, StackTrace stack) {
-    log(
-      'No se pudo cargar el servicio aislado de personal',
-      error: error,
-      stackTrace: stack,
-    );
+    log('No se pudo cargar el servicio aislado de personal', error: error, stackTrace: stack);
     if (mounted && request == _request) {
       setState(() => _error = error.toString());
     }
@@ -387,7 +358,10 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
     final outbox = _outbox;
     final sync = _serviceSync;
     final session = _scope;
-    if (outbox == null || sync == null || session == null || !_canOpen) return;
+    if (_working || outbox == null || sync == null || session == null || !_canOpen) {
+      return;
+    }
+    setState(() => _working = true);
     var savedLocally = false;
     try {
       final openedAt = DateTime.now().toUtc();
@@ -401,6 +375,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       savedLocally = true;
       final confirmed = await sync.synchronize(session, draft.id);
       if (!mounted) return;
+      _applyOpenedService(table, draft, confirmed);
       _showMessage(
         confirmed.state == 'conflict'
             ? 'La mesa ya fue ocupada; la apertura quedó para revisión.'
@@ -413,7 +388,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
     } on TypeError catch (error, stack) {
       _operationFailed(error, stack, savedLocally);
     } finally {
-      await _load();
+      if (mounted) setState(() => _working = false);
     }
   }
 
@@ -423,6 +398,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
     final session = _scope;
     final serviceId = table['_pending_service_id'] ?? table['service_id'];
     if (outbox == null ||
+        _working ||
         sync == null ||
         session == null ||
         !_canConsume ||
@@ -431,8 +407,12 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
         table['service_state'] == 'conflict') {
       return;
     }
+    setState(() => _working = true);
     final selection = await _selectConsumption();
-    if (selection == null || !mounted) return;
+    if (selection == null || !mounted) {
+      if (mounted) setState(() => _working = false);
+      return;
+    }
     var savedLocally = false;
     try {
       final item = await outbox.addConsumption(
@@ -446,8 +426,9 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
         recordedAt: DateTime.now().toUtc(),
       );
       savedLocally = true;
-      final state = await sync.synchronize(session, item.serviceId);
+      final state = await sync.synchronizeConsumption(session, item, widget.tableType);
       if (!mounted) return;
+      _applyConsumption(table, selection, item, state);
       _showMessage(
         state.state == 'conflict'
             ? 'El consumo quedó guardado para revisión; no se agregó a una venta.'
@@ -460,8 +441,70 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
     } on TypeError catch (error, stack) {
       _operationFailed(error, stack, savedLocally);
     } finally {
-      await _load();
+      if (mounted) setState(() => _working = false);
     }
+  }
+
+  void _applyOpenedService(
+    Map<String, dynamic> table,
+    StaffTableServiceDraft draft,
+    StaffTableServiceDraft confirmed,
+  ) {
+    setState(() {
+      _tables = _tables
+          .map(
+            (current) =>
+                current['id'] == table['id']
+                    ? {
+                      ...current,
+                      'is_occupied': 1,
+                      'start_time': confirmed.openedAt.toIso8601String(),
+                      'service_id': draft.id,
+                      'service_actor_id': _scope?.actorId,
+                      'service_state': confirmed.state,
+                      '_pending_service_id': draft.id,
+                      '_local_draft_state': confirmed.state,
+                    }
+                    : current,
+          )
+          .toList(growable: false);
+    });
+  }
+
+  void _applyConsumption(
+    Map<String, dynamic> table,
+    _ConsumptionSelection selection,
+    StaffTableConsumption item,
+    StaffTableServiceDraft state,
+  ) {
+    setState(() {
+      _tables = _tables
+          .map((current) {
+            if (current['id'] != table['id']) return current;
+            final items = List<Map<String, dynamic>>.from(
+              (current['service_items'] as List? ?? const []).whereType<Map>().map(
+                Map<String, dynamic>.from,
+              ),
+            );
+            items.add({
+              'request_id': item.requestId,
+              'productId': selection.product.id,
+              'productName': selection.product.name,
+              'quantity': selection.quantity,
+              'price': selection.product.price,
+              'recorded_at': item.recordedAt.toIso8601String(),
+              'late': state.state == 'closed',
+            });
+            return {
+              ...current,
+              'service_items': items,
+              'service_state': state.state,
+              '_local_draft_state': state.state,
+              '_has_pending_consumption': false,
+            };
+          })
+          .toList(growable: false);
+    });
   }
 
   Future<void> _chargeService(Map<String, dynamic> table) async {
@@ -482,9 +525,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
     }
     try {
       final pending =
-          (await outbox.pending(
-            session,
-          )).where((item) => item.serviceId == serviceId).toList();
+          (await outbox.pending(session)).where((item) => item.serviceId == serviceId).toList();
       if (pending.length > 1) {
         throw StateError('El servicio tiene cobros pendientes duplicados.');
       }
@@ -495,22 +536,18 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
           tableType: widget.tableType,
           serviceId: serviceId,
         );
-        if (snapshot.actorId != table['service_actor_id'] ||
-            snapshot.tableId != table['id']) {
-          throw const FormatException(
-            'El servicio cambió durante la consulta de cobro.',
-          );
+        if (snapshot.actorId != table['service_actor_id'] || snapshot.tableId != table['id']) {
+          throw const FormatException('El servicio cambió durante la consulta de cobro.');
         }
         if (!mounted) return;
-        final payment =
-            await _StaffTableConflictDetailsDialogState.selectPayment(
-              context: context,
-              title: 'Cobrar servicio',
-              tableId: snapshot.tableId,
-              total: snapshot.total,
-              items: snapshot.items,
-              timeCost: snapshot.timeCost,
-            );
+        final payment = await _StaffTableConflictDetailsDialogState.selectPayment(
+          context: context,
+          title: 'Cobrar servicio',
+          tableId: snapshot.tableId,
+          total: snapshot.total,
+          items: snapshot.items,
+          timeCost: snapshot.timeCost,
+        );
         if (payment == null || !mounted) return;
         request = await outbox.prepare(
           session: session,
@@ -527,25 +564,13 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       setState(() => _pendingCheckouts = []);
       _showMessage('Cobro confirmado; la venta se registró.');
     } on StateError catch (error, stack) {
-      log(
-        'No se pudo recuperar el cobro de la mesa',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudo recuperar el cobro de la mesa', error: error, stackTrace: stack);
       if (mounted) _showMessage(error.toString());
     } on PostgrestException catch (error, stack) {
-      log(
-        'El servidor rechazó el cobro de la mesa',
-        error: error,
-        stackTrace: stack,
-      );
+      log('El servidor rechazó el cobro de la mesa', error: error, stackTrace: stack);
       if (mounted) _showMessage('No se registró el cobro: ${error.message}');
     } on Exception catch (error, stack) {
-      log(
-        'No se pudo confirmar el cobro de la mesa',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudo confirmar el cobro de la mesa', error: error, stackTrace: stack);
       if (mounted) {
         _showMessage('El cobro queda pendiente de recuperar: $error');
       }
@@ -613,10 +638,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       if (pending.length != 1) {
         throw StateError('El ajuste pendiente no es único.');
       }
-      final result = await sender.send(
-        session: session,
-        request: pending.single,
-      );
+      final result = await sender.send(session: session, request: pending.single);
       if (result.localSaleId == null) {
         throw StateError('El ajuste sigue pendiente de aplicarse localmente.');
       }
@@ -625,18 +647,10 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       _showMessage('Ajuste tardío recuperado y aplicado.');
       await _load();
     } on StateError catch (error, stack) {
-      log(
-        'No se pudo recuperar el ajuste tardío guardado',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudo recuperar el ajuste tardío guardado', error: error, stackTrace: stack);
       if (mounted) _showMessage(error.toString());
     } on Exception catch (error, stack) {
-      log(
-        'No se pudo recuperar el ajuste tardío guardado',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudo recuperar el ajuste tardío guardado', error: error, stackTrace: stack);
       if (mounted) {
         _showMessage('El ajuste sigue pendiente de confirmación: $error');
       }
@@ -653,10 +667,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       if (pending.length != 1) {
         throw StateError('El cobro pendiente no es único.');
       }
-      final result = await sender.send(
-        session: session,
-        request: pending.single,
-      );
+      final result = await sender.send(session: session, request: pending.single);
       if (result.localSaleId == null) {
         throw StateError('El cobro sigue pendiente de aplicarse localmente.');
       }
@@ -664,18 +675,10 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       setState(() => _pendingCheckouts = []);
       _showMessage('Cobro recuperado y aplicado.');
     } on StateError catch (error, stack) {
-      log(
-        'No se pudo recuperar el cobro guardado',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudo recuperar el cobro guardado', error: error, stackTrace: stack);
       if (mounted) _showMessage(error.toString());
     } on Exception catch (error, stack) {
-      log(
-        'No se pudo recuperar el cobro guardado',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudo recuperar el cobro guardado', error: error, stackTrace: stack);
       if (mounted) {
         _showMessage('El cobro sigue pendiente de confirmación: $error');
       }
@@ -685,11 +688,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
   }
 
   void _operationFailed(Object error, StackTrace stack, bool savedLocally) {
-    log(
-      'No se pudo confirmar la operación del servicio',
-      error: error,
-      stackTrace: stack,
-    );
+    log('No se pudo confirmar la operación del servicio', error: error, stackTrace: stack);
     if (!mounted) return;
     _showMessage(
       savedLocally
@@ -700,10 +699,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
 
   Future<_ConsumptionSelection?> _selectConsumption() async {
     if (_products.isEmpty) {
-      _showMessage(
-        _productError ??
-            'No hay productos activos guardados en este dispositivo.',
-      );
+      _showMessage(_productError ?? 'No hay productos activos guardados en este dispositivo.');
       return null;
     }
     var selected = _products.first;
@@ -739,14 +735,11 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
                         },
                       ),
                       TextField(
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         onChanged: (value) => quantity = value,
                         decoration: InputDecoration(
                           labelText: 'Cantidad',
-                          errorText:
-                              quantityError.isEmpty ? null : quantityError,
+                          errorText: quantityError.isEmpty ? null : quantityError,
                         ),
                       ),
                     ],
@@ -760,16 +753,10 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
                       onPressed: () {
                         final parsed = double.tryParse(quantity.trim());
                         if (parsed == null || !parsed.isFinite || parsed <= 0) {
-                          setDialogState(
-                            () =>
-                                quantityError = 'Ingresa una cantidad válida.',
-                          );
+                          setDialogState(() => quantityError = 'Ingresa una cantidad válida.');
                           return;
                         }
-                        Navigator.pop(dialogContext, (
-                          product: selected,
-                          quantity: parsed,
-                        ));
+                        Navigator.pop(dialogContext, (product: selected, quantity: parsed));
                       },
                       child: const Text('GUARDAR'),
                     ),
@@ -803,7 +790,13 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
     final isComanda = widget.tableType == 'Comanda';
     return Scaffold(
       appBar: AppBar(
-        title: Text(isComanda ? 'COMANDAS · PERSONAL' : 'MESAS · PERSONAL'),
+        title: Text(
+          isComanda ? 'COMANDAS' : 'MESAS DE BILLAR',
+          style: TextStyle(
+            color: isComanda ? const Color(0xFFE91E63) : const Color(0xFF1E88E5),
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         actions: [
           if (_canViewAll)
             IconButton(
@@ -820,9 +813,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       ),
       body:
           !widget.enableForIntegration
-              ? const Center(
-                child: Text('El servicio de personal aún no está habilitado.'),
-              )
+              ? const Center(child: Text('El servicio de personal aún no está habilitado.'))
               : _loading
               ? const Center(child: CircularProgressIndicator())
               : Column(
@@ -835,12 +826,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
                         'el servidor decidirá aperturas simultáneas.',
                       ),
                       leading: const Icon(Icons.cloud_off),
-                      actions: [
-                        TextButton(
-                          onPressed: _load,
-                          child: const Text('REINTENTAR'),
-                        ),
-                      ],
+                      actions: [TextButton(onPressed: _load, child: const Text('REINTENTAR'))],
                     ),
                   if (_pendingLateAdjustments.isNotEmpty)
                     MaterialBanner(
@@ -872,35 +858,28 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
                     MaterialBanner(
                       content: Text(_error!),
                       leading: const Icon(Icons.error_outline),
-                      actions: [
-                        TextButton(
-                          onPressed: _load,
-                          child: const Text('REINTENTAR'),
-                        ),
-                      ],
+                      actions: [TextButton(onPressed: _load, child: const Text('REINTENTAR'))],
                     ),
                   if (_productError != null)
                     MaterialBanner(
-                      content: Text(
-                        'No se pudo cargar el catálogo local: $_productError',
-                      ),
+                      content: Text('No se pudo cargar el catálogo local: $_productError'),
                       leading: const Icon(Icons.inventory_2_outlined),
                       actions: const [],
                     ),
                   Expanded(
                     child:
                         _tables.isEmpty
-                            ? const Center(
-                              child: Text(
-                                'No hay mesas visibles en esta consulta.',
+                            ? const Center(child: Text('No hay mesas visibles en esta consulta.'))
+                            : GridView.builder(
+                              padding: const EdgeInsets.all(16),
+                              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                                maxCrossAxisExtent: 200,
+                                mainAxisSpacing: 16,
+                                crossAxisSpacing: 16,
+                                childAspectRatio: 0.88,
                               ),
-                            )
-                            : ListView.builder(
-                              padding: const EdgeInsets.all(12),
                               itemCount: _tables.length,
-                              itemBuilder:
-                                  (context, index) =>
-                                      _buildTableCard(_tables[index]),
+                              itemBuilder: (context, index) => _buildTableCard(_tables[index]),
                             ),
                   ),
                 ],
@@ -916,9 +895,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
     final ownService = session != null && actorId == session.actorId;
     final foreignService = serviceId is String && !ownService;
     final free =
-        serviceId == null &&
-        table['_pending_service_id'] == null &&
-        table['is_occupied'] == 0;
+        serviceId == null && table['_pending_service_id'] == null && table['is_occupied'] == 0;
     final state = localState ?? table['service_state'];
     final conflict = state == 'conflict';
     final summary = (table['service_items'] as List? ?? const [])
@@ -944,9 +921,7 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
     } else if (conflict) {
       subtitle.write('Conflicto pendiente de revisión');
     } else if (free) {
-      subtitle.write(
-        'Libre en ${_usingCache ? 'la última consulta' : 'servidor'}',
-      );
+      subtitle.write('Libre en ${_usingCache ? 'la última consulta' : 'servidor'}');
     } else if (state == 'pending') {
       subtitle.write('Apertura pendiente de confirmación');
     } else {
@@ -957,57 +932,69 @@ class _StaffTableServicePageState extends State<StaffTableServicePage>
       subtitle.write(summary);
     }
     final canOperateOwn =
-        ownService &&
-        !foreignService &&
-        const {'pending', 'active'}.contains(state);
+        ownService && !foreignService && const {'pending', 'active'}.contains(state);
     final canSynchronize =
         (ownService || table['_pending_service_id'] is String) &&
         (state != 'active' || table['_has_pending_consumption'] == true) &&
         const {'pending', 'active'}.contains(state);
-    final canCharge =
-        _canCharge && serviceId is String && state == 'active' && !conflict;
-    return Card(
-      child: ListTile(
-        title: Text(table['name'] as String),
-        subtitle: Text(subtitle.toString()),
-        isThreeLine: summary.isNotEmpty,
-        trailing: Wrap(
-          spacing: 4,
-          children: [
-            if (free && _canOpen)
-              IconButton(
-                tooltip: 'Iniciar servicio',
-                onPressed: () => _openTable(table),
-                icon: const Icon(Icons.play_arrow),
-              ),
-            if (canOperateOwn && _canConsume && !conflict)
-              IconButton(
-                tooltip: 'Anotar consumo',
-                onPressed: () => _addConsumption(table),
-                icon: const Icon(Icons.add_shopping_cart),
-              ),
-            if (canCharge)
-              IconButton(
-                tooltip:
-                    table['_has_pending_consumption'] == true
-                        ? 'Sincroniza los consumos antes de cobrar'
-                        : 'Cobrar servicio',
-                onPressed:
-                    table['_has_pending_consumption'] == true
-                        ? null
-                        : () => _chargeService(table),
-                icon: const Icon(Icons.point_of_sale),
-              ),
-            if (canSynchronize)
-              IconButton(
-                tooltip: 'Sincronizar pendientes',
-                onPressed: () => _synchronize(table),
-                icon: const Icon(Icons.sync),
-              ),
-          ],
-        ),
-      ),
+    final canCharge = _canCharge && serviceId is String && state == 'active' && !conflict;
+    final items = table['service_items'] as List? ?? const [];
+    final consumption = items.whereType<Map>().fold<double>(0, (total, item) {
+      final price = item['price'];
+      final quantity = item['quantity'];
+      if (price is num && quantity is num) {
+        return total + price.toDouble() * quantity.toDouble();
+      }
+      return total;
+    });
+    final startTime = DateTime.tryParse(table['start_time']?.toString() ?? '');
+    return TableStatusCard(
+      name: table['name'] as String,
+      isOccupied: !free,
+      consumption: consumption,
+      startTime: startTime,
+      primaryColor: context.watch<ThemeProvider>().primaryColor,
+      style: context.read<ThemeProvider>().cardStyle,
+      hasTimer: widget.tableType != 'Comanda' && !_working,
+      onTap:
+          () => _activateTable(
+            table: table,
+            message: subtitle.toString(),
+            free: free,
+            canOperateOwn: canOperateOwn,
+            canCharge: canCharge,
+            canSynchronize: canSynchronize,
+            conflict: conflict,
+          ),
     );
+  }
+
+  Future<void> _activateTable({
+    required Map<String, dynamic> table,
+    required String message,
+    required bool free,
+    required bool canOperateOwn,
+    required bool canCharge,
+    required bool canSynchronize,
+    required bool conflict,
+  }) async {
+    if (free && _canOpen) {
+      await _openTable(table);
+      return;
+    }
+    if (canOperateOwn && _canConsume && !conflict) {
+      await _addConsumption(table);
+      return;
+    }
+    if (canCharge && table['_has_pending_consumption'] != true) {
+      await _chargeService(table);
+      return;
+    }
+    if (canSynchronize) {
+      await _synchronize(table);
+      return;
+    }
+    _showMessage(message);
   }
 }
 
@@ -1031,12 +1018,10 @@ class _StaffTableConflictReviewDialog extends StatefulWidget {
   final bool canCharge;
 
   @override
-  State<_StaffTableConflictReviewDialog> createState() =>
-      _StaffTableConflictReviewDialogState();
+  State<_StaffTableConflictReviewDialog> createState() => _StaffTableConflictReviewDialogState();
 }
 
-class _StaffTableConflictReviewDialogState
-    extends State<_StaffTableConflictReviewDialog> {
+class _StaffTableConflictReviewDialogState extends State<_StaffTableConflictReviewDialog> {
   final _conflicts = <StaffTableConflict>[];
   bool _loading = false;
   bool _hasMore = false;
@@ -1050,8 +1035,7 @@ class _StaffTableConflictReviewDialogState
 
   Future<void> _load({bool nextPage = false}) async {
     if (_loading) return;
-    final beforeOrdinal =
-        nextPage && _conflicts.isNotEmpty ? _conflicts.last.ordinal : null;
+    final beforeOrdinal = nextPage && _conflicts.isNotEmpty ? _conflicts.last.ordinal : null;
     setState(() {
       _loading = true;
       _error = null;
@@ -1068,18 +1052,10 @@ class _StaffTableConflictReviewDialogState
         _hasMore = page.hasMore;
       });
     } on StateError catch (error, stack) {
-      log(
-        'La sesión ya no permite consultar conflictos',
-        error: error,
-        stackTrace: stack,
-      );
+      log('La sesión ya no permite consultar conflictos', error: error, stackTrace: stack);
       if (mounted) setState(() => _error = error.toString());
     } on Exception catch (error, stack) {
-      log(
-        'No se pudieron consultar los conflictos del servicio',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudieron consultar los conflictos del servicio', error: error, stackTrace: stack);
       if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1119,28 +1095,19 @@ class _StaffTableConflictReviewDialogState
       height: 420,
       child: Column(
         children: [
-          const Text(
-            'Consulta de solo lectura; no modifica ni descarta operaciones.',
-          ),
+          const Text('Consulta de solo lectura; no modifica ni descarta operaciones.'),
           if (_error != null)
             MaterialBanner(
               content: Text(_error!),
               leading: const Icon(Icons.error_outline),
-              actions: [
-                TextButton(
-                  onPressed: () => _load(),
-                  child: const Text('REINTENTAR'),
-                ),
-              ],
+              actions: [TextButton(onPressed: () => _load(), child: const Text('REINTENTAR'))],
             ),
           Expanded(
             child:
                 _loading && _conflicts.isEmpty
                     ? const Center(child: CircularProgressIndicator())
                     : _conflicts.isEmpty
-                    ? const Center(
-                      child: Text('No hay conflictos pendientes de revisión.'),
-                    )
+                    ? const Center(child: Text('No hay conflictos pendientes de revisión.'))
                     : ListView.builder(
                       itemCount: _conflicts.length,
                       itemBuilder: (context, index) {
@@ -1168,12 +1135,7 @@ class _StaffTableConflictReviewDialogState
         ],
       ),
     ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('CERRAR'),
-      ),
-    ],
+    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('CERRAR'))],
   );
 }
 
@@ -1199,12 +1161,10 @@ class _StaffTableConflictDetailsDialog extends StatefulWidget {
   final bool canCharge;
 
   @override
-  State<_StaffTableConflictDetailsDialog> createState() =>
-      _StaffTableConflictDetailsDialogState();
+  State<_StaffTableConflictDetailsDialog> createState() => _StaffTableConflictDetailsDialogState();
 }
 
-class _StaffTableConflictDetailsDialogState
-    extends State<_StaffTableConflictDetailsDialog> {
+class _StaffTableConflictDetailsDialogState extends State<_StaffTableConflictDetailsDialog> {
   final _consumptions = <StaffTableConflictConsumption>[];
   bool _loading = false;
   bool _adjusting = false;
@@ -1220,18 +1180,10 @@ class _StaffTableConflictDetailsDialogState
       );
       if (mounted) Navigator.pop(context, true);
     } on StateError catch (error, stack) {
-      log(
-        'La sesión ya no permite revisar esta apertura',
-        error: error,
-        stackTrace: stack,
-      );
+      log('La sesión ya no permite revisar esta apertura', error: error, stackTrace: stack);
       if (mounted) setState(() => _error = error.toString());
     } on Exception catch (error, stack) {
-      log(
-        'No se pudo registrar la revisión de la apertura',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudo registrar la revisión de la apertura', error: error, stackTrace: stack);
       if (mounted) setState(() => _error = error.toString());
     }
   }
@@ -1256,14 +1208,13 @@ class _StaffTableConflictDetailsDialogState
           serviceId: widget.conflict.serviceId,
         );
         if (!mounted) return;
-        final payment =
-            await _StaffTableConflictDetailsDialogState.selectPayment(
-              context: context,
-              title: 'Ajuste de consumo tardío',
-              tableId: snapshot.tableId,
-              total: snapshot.total,
-              items: snapshot.items,
-            );
+        final payment = await _StaffTableConflictDetailsDialogState.selectPayment(
+          context: context,
+          title: 'Ajuste de consumo tardío',
+          tableId: snapshot.tableId,
+          total: snapshot.total,
+          items: snapshot.items,
+        );
         if (payment == null || !mounted) return;
         pending = await widget.lateAdjustmentOutbox.prepare(
           session: widget.session,
@@ -1281,27 +1232,15 @@ class _StaffTableConflictDetailsDialogState
       }
       if (mounted) Navigator.pop(context, true);
     } on StateError catch (error, stack) {
-      log(
-        'No se pudo recuperar el ajuste tardío',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudo recuperar el ajuste tardío', error: error, stackTrace: stack);
       if (mounted) setState(() => _error = error.toString());
     } on PostgrestException catch (error, stack) {
-      log(
-        'El servidor rechazó el ajuste tardío',
-        error: error,
-        stackTrace: stack,
-      );
+      log('El servidor rechazó el ajuste tardío', error: error, stackTrace: stack);
       if (mounted) {
         setState(() => _error = 'No se registró el ajuste: ${error.message}');
       }
     } on Exception catch (error, stack) {
-      log(
-        'No se pudo registrar el ajuste tardío',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudo registrar el ajuste tardío', error: error, stackTrace: stack);
       if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _adjusting = false);
@@ -1343,16 +1282,12 @@ class _StaffTableConflictDetailsDialogState
                                   ListTile(
                                     dense: true,
                                     title: const Text('Tiempo de juego'),
-                                    trailing: Text(
-                                      '\$${timeCost.toStringAsFixed(2)}',
-                                    ),
+                                    trailing: Text('\$${timeCost.toStringAsFixed(2)}'),
                                   ),
                                 for (final item in items)
                                   ListTile(
                                     dense: true,
-                                    title: Text(
-                                      '${item.productName} × ${item.quantity}',
-                                    ),
+                                    title: Text('${item.productName} × ${item.quantity}'),
                                     trailing: Text(
                                       '\$${(item.quantity * item.price).toStringAsFixed(2)}',
                                     ),
@@ -1371,41 +1306,26 @@ class _StaffTableConflictDetailsDialogState
                             value: method,
                             isExpanded: true,
                             items: const [
-                              DropdownMenuItem(
-                                value: 'Efectivo',
-                                child: Text('Efectivo'),
-                              ),
-                              DropdownMenuItem(
-                                value: 'Tarjeta',
-                                child: Text('Tarjeta'),
-                              ),
+                              DropdownMenuItem(value: 'Efectivo', child: Text('Efectivo')),
+                              DropdownMenuItem(value: 'Tarjeta', child: Text('Tarjeta')),
                               DropdownMenuItem(
                                 value: 'Transferencia',
                                 child: Text('Transferencia'),
                               ),
                             ],
-                            onChanged:
-                                (value) => setDialogState(
-                                  () => method = value ?? method,
-                                ),
+                            onChanged: (value) => setDialogState(() => method = value ?? method),
                           ),
                           TextField(
                             controller: controller,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            decoration: const InputDecoration(
-                              labelText: 'Importe recibido',
-                            ),
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(labelText: 'Importe recibido'),
                           ),
                           if (error != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 8),
                               child: Text(
                                 error!,
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
+                                style: TextStyle(color: Theme.of(context).colorScheme.error),
                               ),
                             ),
                         ],
@@ -1418,21 +1338,14 @@ class _StaffTableConflictDetailsDialogState
                       ),
                       FilledButton(
                         onPressed: () {
-                          final paid = double.tryParse(
-                            controller.text.trim().replaceAll(',', '.'),
-                          );
+                          final paid = double.tryParse(controller.text.trim().replaceAll(',', '.'));
                           if (paid == null || !paid.isFinite || paid < total) {
                             setDialogState(
-                              () =>
-                                  error =
-                                      'El importe recibido debe cubrir el total.',
+                              () => error = 'El importe recibido debe cubrir el total.',
                             );
                             return;
                           }
-                          Navigator.pop(dialogContext, (
-                            paymentMethod: method,
-                            paid: paid,
-                          ));
+                          Navigator.pop(dialogContext, (paymentMethod: method, paid: paid));
                         },
                         child: const Text('CONFIRMAR'),
                       ),
@@ -1453,10 +1366,7 @@ class _StaffTableConflictDetailsDialogState
 
   Future<void> _load({bool nextPage = false}) async {
     if (_loading) return;
-    final beforeOrdinal =
-        nextPage && _consumptions.isNotEmpty
-            ? _consumptions.last.ordinal
-            : null;
+    final beforeOrdinal = nextPage && _consumptions.isNotEmpty ? _consumptions.last.ordinal : null;
     setState(() {
       _loading = true;
       _error = null;
@@ -1481,11 +1391,7 @@ class _StaffTableConflictDetailsDialogState
       );
       if (mounted) setState(() => _error = error.toString());
     } on Exception catch (error, stack) {
-      log(
-        'No se pudieron consultar los consumos del conflicto',
-        error: error,
-        stackTrace: stack,
-      );
+      log('No se pudieron consultar los consumos del conflicto', error: error, stackTrace: stack);
       if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1511,23 +1417,14 @@ class _StaffTableConflictDetailsDialogState
             MaterialBanner(
               content: Text(_error!),
               leading: const Icon(Icons.error_outline),
-              actions: [
-                TextButton(
-                  onPressed: () => _load(),
-                  child: const Text('REINTENTAR'),
-                ),
-              ],
+              actions: [TextButton(onPressed: () => _load(), child: const Text('REINTENTAR'))],
             ),
           Expanded(
             child:
                 _loading && _consumptions.isEmpty
                     ? const Center(child: CircularProgressIndicator())
                     : _consumptions.isEmpty
-                    ? const Center(
-                      child: Text(
-                        'No hay consumos asociados a este conflicto.',
-                      ),
-                    )
+                    ? const Center(child: Text('No hay consumos asociados a este conflicto.'))
                     : ListView.builder(
                       itemCount: _consumptions.length,
                       itemBuilder: (context, index) {
@@ -1561,10 +1458,7 @@ class _StaffTableConflictDetailsDialogState
           onPressed: _loading || _adjusting ? null : _chargeLateConsumptions,
           child: Text(_adjusting ? 'PROCESANDO…' : 'COBRAR AJUSTE'),
         ),
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('CERRAR'),
-      ),
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('CERRAR')),
     ],
   );
 }

@@ -10,6 +10,12 @@ const modules = new Set([
   'dine_in_consume',
   'dine_in_charge',
   'dine_in_view_all',
+  'personal_account',
+  'personal_account_open',
+  'personal_account_consume',
+  'personal_account_charge',
+  'personal_account_view_all',
+  'personal_account_transfer',
   'inventory',
   'purchases',
   'reports_purchases',
@@ -17,6 +23,8 @@ const modules = new Set([
   'reports_cash_flow',
   'reports_kardex',
   'reports_profit',
+  'players',
+  'players_create',
 ]);
 
 function parseStaffDetails(input: Record<string, unknown>) {
@@ -51,6 +59,13 @@ function parseStaffDetails(input: Record<string, unknown>) {
       'dine_in_charge',
       'dine_in_view_all',
     ]],
+    ['personal_account', [
+      'personal_account_open',
+      'personal_account_consume',
+      'personal_account_charge',
+      'personal_account_view_all',
+      'personal_account_transfer',
+    ]],
   ] as const;
   for (const [module, permissions] of operationalPermissions) {
     const hasModule = normalizedModules.includes(module);
@@ -61,6 +76,10 @@ function parseStaffDetails(input: Record<string, unknown>) {
       throw new TypeError(
         'El piloto requiere el módulo de servicio junto con sus permisos operativos.'
       );
+    }
+    if (normalizedModules.includes('players_create') &&
+        !normalizedModules.includes('players')) {
+      throw new TypeError('Registrar jugadores requiere el módulo Jugadores.');
     }
   }
   return { fullName, jobTitle, modules: normalizedModules };

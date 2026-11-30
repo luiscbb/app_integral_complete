@@ -5,7 +5,13 @@ set local lock_timeout = '3s';
 set local statement_timeout = '30s';
 
 create or replace function public.staff_business_profile(requested_billar_id text)
-returns table (billar_id text, business_name text, logo_url text, primary_color integer)
+returns table (
+    billar_id text,
+    business_name text,
+    logo_url text,
+    primary_color integer,
+    hourly_rate double precision
+)
 language plpgsql
 stable
 security definer
@@ -23,7 +29,12 @@ begin
             using errcode = '42501';
     end if;
     return query
-        select s.billar_id::text, s.business_name::text, s.logo_url::text, s.primary_color
+        select
+            s.billar_id::text,
+            s.business_name::text,
+            s.logo_url::text,
+            s.primary_color,
+            s.hourly_rate
         from public.billar_settings s
         where s.billar_id = requested_billar_id;
     if not found then

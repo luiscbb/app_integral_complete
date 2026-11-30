@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:developer';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/routes/app_routes.dart';
@@ -9,13 +11,16 @@ import '../../../../core/services/config_remote_repository.dart';
 import '../../../../core/services/sync_session.dart';
 import '../../../../core/storage/account_storage.dart';
 import '../../../../core/storage/preferences_service.dart';
-import '../../../inventory/presentation/pages/staff_inventory_page.dart';
+import '../../../inventory/presentation/pages/inventory_page.dart';
 import '../../../home/presentation/pages/staff_home_page.dart';
 import '../../../players/presentation/pages/player_access_pages.dart';
-import '../../../quick_sale/presentation/pages/staff_quick_sale_page.dart';
-import '../../../purchases/presentation/pages/staff_purchases_page.dart';
-import '../../../reports/presentation/pages/staff_reports_page.dart';
-import '../../../sales/presentation/pages/staff_table_service_page.dart';
+import '../../../players/presentation/pages/players_list_page.dart';
+import '../../../quick_sale/presentation/pages/quick_sale_page.dart';
+import '../../../purchases/presentation/pages/purchases_page.dart';
+import '../../../reports/presentation/pages/reports_page.dart';
+import '../../../special_client/presentation/pages/special_client_page.dart';
+import '../../../sales/data/repositories/staff_table_admin_adapter.dart';
+import '../../../sales/presentation/pages/billiard_tables_page.dart';
 import '../../data/auth_access_repository.dart';
 import '../../domain/staff_access.dart';
 import 'managed_account_sign_out.dart';
@@ -30,6 +35,12 @@ const _staffModuleRoutes = {
   StaffModule.dineInConsume: AppRoutes.dineIn,
   StaffModule.dineInCharge: AppRoutes.dineIn,
   StaffModule.dineInViewAll: AppRoutes.dineIn,
+  StaffModule.personalAccount: AppRoutes.specialClient,
+  StaffModule.personalAccountOpen: AppRoutes.specialClient,
+  StaffModule.personalAccountConsume: AppRoutes.specialClient,
+  StaffModule.personalAccountCharge: AppRoutes.specialClient,
+  StaffModule.personalAccountViewAll: AppRoutes.specialClient,
+  StaffModule.personalAccountTransfer: AppRoutes.specialClient,
   StaffModule.inventory: AppRoutes.inventory,
   StaffModule.purchases: AppRoutes.purchases,
   StaffModule.reportsSales: AppRoutes.reports,
@@ -37,7 +48,15 @@ const _staffModuleRoutes = {
   StaffModule.reportsCashFlow: AppRoutes.reports,
   StaffModule.reportsKardex: AppRoutes.reports,
   StaffModule.reportsProfit: AppRoutes.reports,
+  StaffModule.playersCreate: AppRoutes.players,
 };
+
+class _VerifiedStaffAccess {
+  const _VerifiedStaffAccess({required this.account, required this.branding});
+
+  final AccountAccess account;
+  final BusinessBranding? branding;
+}
 
 class StaffRouteGate extends StatefulWidget {
   const StaffRouteGate({
@@ -61,6 +80,11 @@ class _StaffRouteGateState extends State<StaffRouteGate>
   String? _error;
   int _request = 0;
   bool _loading = false;
+  Future<void>? _verifyInFlight;
+  static final Map<String, _VerifiedStaffAccess> _verifiedAccess = {};
+
+  String _scopeKey(SyncSession session) =>
+      '${session.actorId}|${session.billarId}|${session.scopeGeneration}';
 
   Set<StaffModule> get _routeModules => {
     for (final entry in _staffModuleRoutes.entries)
@@ -72,18 +96,31 @@ class _StaffRouteGateState extends State<StaffRouteGate>
     super.initState();
     if (!widget.enableForIntegration) return;
     WidgetsBinding.instance.addObserver(this);
-    _authChanges = Supabase.instance.client.auth.onAuthStateChange.listen((_) {
+    _authChanges = Supabase.instance.client.auth.onAuthStateChange.listen((
+      event,
+    ) {
+      if (event.event == AuthChangeEvent.signedOut) _verifiedAccess.clear();
       unawaited(_verify());
     });
     unawaited(_verify());
   }
 
-  Future<void> _verify() async {
+  Future<void> _verify() {
+    final active = _verifyInFlight;
+    if (active != null) return active;
+    late final Future<void> next;
+    next = _performVerify().whenComplete(() {
+      if (identical(_verifyInFlight, next)) _verifyInFlight = null;
+    });
+    _verifyInFlight = next;
+    return next;
+  }
+
+  Future<void> _performVerify() async {
     if (!mounted) return;
     final request = ++_request;
+    SyncSession? capturedSession;
     setState(() {
-      _account = null;
-      _branding = null;
       _error = null;
       _loading = true;
     });
@@ -96,6 +133,7 @@ class _StaffRouteGateState extends State<StaffRouteGate>
       final client = Supabase.instance.client;
       final guard = SyncSessionGuard(client, PreferencesService());
       final session = guard.capture();
+      capturedSession = session;
       final account =
           await AuthAccessRepository(
             client: client,
@@ -128,15 +166,68 @@ class _StaffRouteGateState extends State<StaffRouteGate>
         setState(() {
           _account = account;
           _branding = branding;
+          _verifiedAccess[_scopeKey(session)] = _VerifiedStaffAccess(
+            account: account,
+            branding: branding,
+          );
         });
       }
     } on StateError catch (error, stack) {
-      _deny(request, error, stack);
+      if (!_useVerifiedOfflineState(request, capturedSession, error, stack)) {
+        _deny(request, error, stack);
+      }
     } on Exception catch (error, stack) {
-      _deny(request, error, stack);
+      if (!_useVerifiedOfflineState(request, capturedSession, error, stack)) {
+        _deny(request, error, stack);
+      }
     } finally {
       if (mounted && request == _request) setState(() => _loading = false);
     }
+  }
+
+  bool _useVerifiedOfflineState(
+    int request,
+    SyncSession? session,
+    Object error,
+    StackTrace stack,
+  ) {
+    if (!_isOfflineError(error) || session == null) {
+      return false;
+    }
+    final cached = _verifiedAccess[_scopeKey(session)];
+    if (cached == null) return false;
+    final routeModules = _routeModules;
+    if (routeModules.isNotEmpty &&
+        !routeModules.any(cached.account.hasModule)) {
+      return false;
+    }
+    final portal =
+        widget.routeName == AppRoutes.staffPortal ||
+        widget.routeName == AppRoutes.changeTemporaryPassword;
+    if (portal && cached.branding == null) return false;
+    log(
+      'Conservando acceso de personal validado sin conexión',
+      error: error,
+      stackTrace: stack,
+    );
+    if (mounted && request == _request) {
+      _account = cached.account;
+      _branding = cached.branding;
+    }
+    return mounted && request == _request;
+  }
+
+  bool _isOfflineError(Object error) {
+    if (error is SocketException ||
+        error is TimeoutException ||
+        error is http.ClientException) {
+      return true;
+    }
+    final message = error.toString().toLowerCase();
+    return message.contains('no address associated') ||
+        message.contains('failed host lookup') ||
+        message.contains('socketexception') ||
+        message.contains('network is unreachable');
   }
 
   void _deny(int request, Object error, StackTrace stack) {
@@ -174,35 +265,47 @@ class _StaffRouteGateState extends State<StaffRouteGate>
       return const ChangeTemporaryPasswordPage(enableStaffForIntegration: true);
     }
     if (widget.routeName == AppRoutes.billiardTables) {
-      return StaffTableServicePage(
+      return BilliardTablesPage(
         tableType: 'Billar',
-        allowedModules: account.allowedModules,
-        enableForIntegration: true,
+        staffAdapter: StaffTableAdminAdapter(
+          tableType: 'Billar',
+          allowedModules: account.allowedModules,
+        ),
       );
     }
     if (widget.routeName == AppRoutes.dineIn) {
-      return StaffTableServicePage(
+      return BilliardTablesPage(
         tableType: 'Comanda',
-        allowedModules: account.allowedModules,
-        enableForIntegration: true,
+        staffAdapter: StaffTableAdminAdapter(
+          tableType: 'Comanda',
+          allowedModules: account.allowedModules,
+        ),
       );
     }
     if (widget.routeName == AppRoutes.quickSale) {
-      return const StaffQuickSalePage(enableForIntegration: true);
+      return const QuickSalePage(staffIntegration: true);
     }
     if (widget.routeName == AppRoutes.inventory) {
-      return const StaffInventoryPage(enableForIntegration: true);
+      return const InventoryPage(staffIntegration: true);
     }
     if (widget.routeName == AppRoutes.purchases) {
-      return const StaffPurchasesPage(enableForIntegration: true);
+      return const PurchasesPage(staffIntegration: true);
     }
     if (widget.routeName == AppRoutes.reports) {
-      return StaffReportsPage(
-        enableForIntegration: true,
-        allowedReports:
+      return ReportsPage(
+        staffReports:
             account.allowedModules
                 .where((module) => module.parent == StaffModule.reports)
                 .toSet(),
+      );
+    }
+    if (widget.routeName == AppRoutes.players) {
+      return const StaffPlayerRegistrationPage();
+    }
+    if (widget.routeName == AppRoutes.specialClient) {
+      return SpecialClientPage(
+        staffIntegration: true,
+        staffModules: account.allowedModules,
       );
     }
     if (widget.routeName == AppRoutes.staffPortal ||

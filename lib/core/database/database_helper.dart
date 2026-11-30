@@ -369,7 +369,7 @@ class DatabaseHelper {
     final path = await _databasePath(filePath);
     return await openDatabase(
       path,
-      version: 61,
+      version: 64,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
       singleInstance: singleInstance,
@@ -377,6 +377,12 @@ class DatabaseHelper {
   }
 
   Future<void> _upgradeDB(Database db, int oldV, int newV) async {
+    if (oldV < 64) {
+      await _createPendingManualMatches(db);
+    }
+    if (oldV < 63) {
+      await _createPendingPlayerRetas(db);
+    }
     if (oldV < 57) {
       await _createTableSyncConflicts(db);
     }
@@ -409,6 +415,9 @@ class DatabaseHelper {
     }
     if (oldV < 61) {
       await _createStaffTableLateAdjustmentOutbox(db);
+    }
+    if (oldV < 62) {
+      await _createStaffPersonalAccountCheckoutOutbox(db);
     }
     if (oldV < 54) {
       await _createPendingCashRequests(db);
@@ -1145,6 +1154,35 @@ class DatabaseHelper {
     ''');
   }
 
+  Future<void> _createPendingManualMatches(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS pending_manual_matches (
+        request_id TEXT PRIMARY KEY,
+        actor_id TEXT NOT NULL,
+        billar_id TEXT NOT NULL,
+        match_id INTEGER NOT NULL UNIQUE,
+        player1_id INTEGER NOT NULL,
+        player2_id INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        remote_payload TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+  }
+
+  Future<void> _createPendingPlayerRetas(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS pending_player_retas (
+        request_id TEXT PRIMARY KEY,
+        actor_id TEXT NOT NULL,
+        billar_id TEXT NOT NULL,
+        player_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        UNIQUE (actor_id, billar_id)
+      )
+    ''');
+  }
+
   Future<void> _createPendingOwnerTransactions(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS pending_owner_transactions (
@@ -1241,6 +1279,20 @@ class DatabaseHelper {
         local_sale_id INTEGER NOT NULL,
         PRIMARY KEY (actor_id, billar_id, request_id),
         UNIQUE (billar_id, remote_sale_id)
+      )
+    ''');
+  }
+
+  Future<void> _createStaffPersonalAccountCheckoutOutbox(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS staff_personal_account_checkout_outbox (
+        actor_id TEXT NOT NULL,
+        billar_id TEXT NOT NULL,
+        request_id TEXT NOT NULL UNIQUE,
+        client_key TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        remote_sale_id INTEGER,
+        PRIMARY KEY (actor_id, billar_id)
       )
     ''');
   }
@@ -1428,11 +1480,14 @@ class DatabaseHelper {
     await _createPendingStaffRequests(db);
     await _createPendingProviderOperations(db);
     await _createPendingOwnerTransactions(db);
+    await _createPendingPlayerRetas(db);
+    await _createPendingManualMatches(db);
     await _createPendingStaffSales(db);
     await _createStaffPurchaseOperations(db);
     await _createStaffProviderOperations(db);
     await _createStaffSaleCache(db);
     await _createReconciledStaffSales(db);
+    await _createStaffPersonalAccountCheckoutOutbox(db);
     await _createPendingOwnerPromos(db);
     await db.execute('''
       CREATE TABLE products (

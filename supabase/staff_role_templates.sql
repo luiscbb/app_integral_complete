@@ -63,8 +63,12 @@ begin
            'billiard_tables_charge', 'billiard_tables_view_all',
            'dine_in', 'dine_in_open', 'dine_in_consume',
            'dine_in_charge', 'dine_in_view_all',
+           'personal_account', 'personal_account_open',
+           'personal_account_consume', 'personal_account_charge',
+           'personal_account_view_all', 'personal_account_transfer',
            'inventory', 'purchases', 'reports_sales',
-           'reports_purchases', 'reports_cash_flow', 'reports_kardex', 'reports_profit'
+           'reports_purchases', 'reports_cash_flow', 'reports_kardex', 'reports_profit',
+           'players', 'players_create'
        ]::text[]
        or ('billiard_tables' = any(template_modules)) is distinct from (
            template_modules && array[
@@ -78,6 +82,15 @@ begin
                'dine_in_charge', 'dine_in_view_all'
            ]::text[]
        )
+       or ('personal_account' = any(template_modules)) is distinct from (
+           template_modules && array[
+               'personal_account_open', 'personal_account_consume',
+               'personal_account_charge', 'personal_account_view_all',
+               'personal_account_transfer'
+           ]::text[]
+       )
+       or ('players_create' = any(template_modules)
+           and not 'players' = any(template_modules))
        or (template_id is null) <> (expected_revision is null)
        or expected_revision < 0 then
         raise exception 'Datos de plantilla inválidos.' using errcode = '22023';

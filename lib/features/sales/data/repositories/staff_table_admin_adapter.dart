@@ -1,0 +1,377 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../../../../core/database/database_helper.dart';
+import '../../../../core/services/sync_session.dart';
+import '../../../../core/storage/account_storage.dart';
+import '../../../../core/storage/preferences_service.dart';
+import '../../../../core/utils/uuid_v4.dart';
+import '../../../auth/domain/staff_access.dart';
+import '../../../inventory/data/repositories/product_repository.dart';
+import '../../../inventory/domain/entities/product_entity.dart';
+import '../../../quick_sale/data/staff_sale_cache.dart';
+import '../../../quick_sale/data/staff_sale_catalog_repository.dart';
+import 'staff_table_service_outbox.dart';
+import 'staff_table_service_sync.dart';
+import 'staff_table_visibility_repository.dart';
+
+class StaffTableAdminAdapter {
+  StaffTableAdminAdapter({required this.tableType, required Set<StaffModule> allowedModules})
+    : allowedModules = Set.unmodifiable(allowedModules);
+
+  final String tableType;
+  final Set<StaffModule> allowedModules;
+
+  SyncSession? _session;
+  StaffTableServiceOutbox? _outbox;
+  StaffTableServiceSync? _sync;
+  StaffTableVisibilityRepository? _visibility;
+  StaffSaleCache? _saleCache;
+  List<ProductEntity> _products = const [];
+  DateTime? cachedAt;
+  bool usingCache = false;
+
+  StaffModule get openPermission =>
+      tableType == 'Comanda' ? StaffModule.dineInOpen : StaffModule.billiardTablesOpen;
+  StaffModule get consumePermission =>
+      tableType == 'Comanda' ? StaffModule.dineInConsume : StaffModule.billiardTablesConsume;
+  StaffModule get chargePermission =>
+      tableType == 'Comanda' ? StaffModule.dineInCharge : StaffModule.billiardTablesCharge;
+  StaffModule get viewAllPermission =>
+      tableType == 'Comanda' ? StaffModule.dineInViewAll : StaffModule.billiardTablesViewAll;
+
+  bool get canOpen => allowedModules.contains(openPermission);
+  bool get canConsume => allowedModules.contains(consumePermission);
+  bool get canCharge => allowedModules.contains(chargePermission);
+  bool get canViewAll => allowedModules.contains(viewAllPermission);
+  List<ProductEntity> get products => _products;
+
+  Future<void> _initialize() async {
+    if (_outbox != null) return;
+    if (!AccountStorage.instance.isActive) {
+      throw StateError('La base local de la cuenta no está activa.');
+    }
+    final client = Supabase.instance.client;
+    final guard = SyncSessionGuard(client, PreferencesService());
+    final session = guard.capture();
+    final database = await DatabaseHelper.instance.database;
+    guard.require(session);
+    _session = session;
+    _outbox = StaffTableServiceOutbox(database, guard.require);
+    _saleCache = StaffSaleCache(database, guard.require);
+    _sync = StaffTableServiceSync(client, _outbox!);
+    _visibility = StaffTableVisibilityRepository(client, guard.require, database: database);
+  }
+
+  Future<List<Map<String, dynamic>>> load() async {
+    await _initialize();
+    final session = _session!;
+    final visibility = _visibility!;
+    List<Map<String, dynamic>> visible;
+    usingCache = false;
+    cachedAt = null;
+    try {
+      visible = await visibility.read(session: session, tableType: tableType);
+    } on SocketException {
+      final snapshot = await _cached(session);
+      visible = snapshot.tables;
+      usingCache = true;
+      cachedAt = snapshot.fetchedAt;
+    } on TimeoutException {
+      final snapshot = await _cached(session);
+      visible = snapshot.tables;
+      usingCache = true;
+      cachedAt = snapshot.fetchedAt;
+    } on http.ClientException {
+      final snapshot = await _cached(session);
+      visible = snapshot.tables;
+      usingCache = true;
+      cachedAt = snapshot.fetchedAt;
+    }
+    for (final table in visible) {
+      if (table['service_actor_id'] == session.actorId &&
+          table['service_id'] is String &&
+          table['start_time'] is String) {
+        await _outbox!.adoptVisibleActive(
+          session: session,
+          serviceId: table['service_id'] as String,
+          serviceActorId: session.actorId,
+          tableId: table['id'] as int,
+          tableType: tableType,
+          openedAt: DateTime.parse(table['start_time'] as String),
+          items: List<Map<String, dynamic>>.from(
+            (table['service_items'] as List).map((item) => Map<String, dynamic>.from(item as Map)),
+          ),
+        );
+      }
+    }
+    if (canConsume) {
+      if (allowedModules.contains(StaffModule.quickSale)) {
+        try {
+          final catalog = await StaffSaleCatalogRepository(
+            Supabase.instance.client,
+            _saleCache!.requireSession,
+          ).load(session);
+          await _saleCache!.replaceCatalog(session, catalog);
+        } on SocketException {
+          // Use the previously validated staff catalog below.
+        } on TimeoutException {
+          // Use the previously validated staff catalog below.
+        } on http.ClientException {
+          // Use the previously validated staff catalog below.
+        }
+        final catalog = await _saleCache!.catalog(session);
+        _products = catalog
+            .map(
+              (item) => ProductEntity(
+                id: item.id,
+                barcode: item.barcode,
+                name: item.name,
+                description: item.description,
+                price: item.price,
+                stock: item.inventoryStock,
+                imagePath: item.imagePath,
+                isPromo: item.isPromo ? 1 : 0,
+                parentId: item.parentId,
+                piecesPerUnit: item.piecesPerUnit,
+                category: item.category,
+                presentation: item.presentation,
+                isActive: item.isActive,
+              ),
+            )
+            .where(
+              (item) =>
+                  item.id != null &&
+                  item.id! > 0 &&
+                  item.isActive &&
+                  item.price.isFinite &&
+                  item.price >= 0,
+            )
+            .toList(growable: false);
+      } else {
+        _products = (await ProductRepository().getAll(syncRemote: false))
+            .where(
+              (item) =>
+                  item.id != null &&
+                  item.id! > 0 &&
+                  item.isActive &&
+                  item.price.isFinite &&
+                  item.price >= 0,
+            )
+            .toList(growable: false);
+      }
+    }
+    final drafts = await _outbox!.drafts(session);
+    if (!usingCache) {
+      for (final draft in drafts.where(
+        (draft) =>
+            draft.tableType == tableType && (draft.state == 'pending' || draft.state == 'active'),
+      )) {
+        try {
+          await _sync!.synchronize(session, draft.id);
+        } on PostgrestException {
+          // A transactional conflict is handled by the local draft state.
+        } on StateError {
+          // The draft remains durable for explicit review.
+        }
+      }
+      for (final draft in drafts.where((draft) => draft.state == 'active')) {
+        Map<String, dynamic>? remote;
+        for (final table in visible) {
+          if (table['id'] == draft.tableId) {
+            remote = table;
+            break;
+          }
+        }
+        if (remote != null && remote['service_id'] != draft.id) {
+          await _outbox!.reconcileClosed(session, draft.id);
+        }
+      }
+    }
+    return _merge(visible, await _outbox!.drafts(session));
+  }
+
+  Future<StaffTableVisibilitySnapshot> _cached(SyncSession session) async {
+    final snapshot = await _visibility!.readCached(
+      session: session,
+      tableType: tableType,
+      canViewAll: canViewAll,
+    );
+    if (snapshot == null) {
+      throw StateError('Sin conexión y sin una consulta anterior de mesas.');
+    }
+    return snapshot;
+  }
+
+  Future<List<Map<String, dynamic>>> _merge(
+    List<Map<String, dynamic>> visible,
+    List<StaffTableServiceDraft> drafts,
+  ) async {
+    final session = _session!;
+    final tables = <int, Map<String, dynamic>>{
+      for (final table in visible) table['id'] as int: _normalized(table),
+    };
+    for (final draft in drafts.where((draft) => draft.tableType == tableType)) {
+      final localItems = await _outbox!.consumptions(session, draft.id);
+      final table =
+          tables[draft.tableId] ??
+          {
+            'id': draft.tableId,
+            'billar_id': session.billarId,
+            'name': 'Mesa ${draft.tableId}',
+            'table_type': tableType,
+            'is_occupied': 1,
+            'start_time': draft.openedAt.toIso8601String(),
+            'orders': '[]',
+            'is_deleted': 0,
+            'service_id': null,
+            'service_actor_id': null,
+            'service_state': null,
+            'service_items': <Map<String, dynamic>>[],
+          };
+      final items = <String, Map<String, dynamic>>{
+        for (final item in (table['service_items'] as List? ?? const []).whereType<Map>())
+          if (item['request_id'] is String)
+            item['request_id'] as String: Map<String, dynamic>.from(item),
+      };
+      for (final item in localItems) {
+        items[item.requestId] = {
+          'request_id': item.requestId,
+          'productId': item.productId,
+          'productName': item.productName,
+          'quantity': item.quantity,
+          'price': item.price,
+          'recorded_at': item.recordedAt.toIso8601String(),
+          'late': item.late,
+        };
+      }
+      final merged = {
+        ...table,
+        'service_items': items.values.toList(growable: false),
+        '_has_pending_consumption': localItems.any((item) => !item.confirmed),
+      };
+      if (table['service_id'] == null || table['service_id'] == draft.id) {
+        merged
+          ..['service_id'] = draft.id
+          ..['service_actor_id'] = session.actorId
+          ..['service_state'] = draft.state
+          ..['_local_draft_state'] = draft.state
+          ..['is_occupied'] = 1
+          ..['start_time'] = draft.openedAt.toIso8601String();
+      } else {
+        merged['_pending_service_id'] = draft.id;
+        merged['_local_draft_state'] = draft.state;
+      }
+      tables[draft.tableId] = _normalized(merged);
+    }
+    return tables.values.toList()..sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
+  }
+
+  Map<String, dynamic> _normalized(Map<String, dynamic> table) {
+    final items = List<Map<String, dynamic>>.from(
+      (table['service_items'] as List? ?? const []).whereType<Map>().map(Map<String, dynamic>.from),
+    );
+    return {
+      ...table,
+      'service_items': items,
+      'orders': jsonEncode(items),
+      'is_occupied': table['service_id'] == null ? table['is_occupied'] : 1,
+    };
+  }
+
+  Future<Map<String, dynamic>> open(Map<String, dynamic> table) async {
+    await _initialize();
+    final session = _session!;
+    if (!canOpen) throw StateError('No tienes permiso para abrir este servicio.');
+    final draft = await _outbox!.open(
+      session: session,
+      serviceId: newUuidV4(),
+      tableId: table['id'] as int,
+      tableType: tableType,
+      openedAt: DateTime.now().toUtc(),
+    );
+    StaffTableServiceDraft confirmed = draft;
+    try {
+      confirmed = await _sync!.synchronize(session, draft.id);
+    } on SocketException {
+      // The durable draft remains pending for retry.
+    } on TimeoutException {
+      // The durable draft remains pending for retry.
+    } on http.ClientException {
+      // The durable draft remains pending for retry.
+    }
+    return _normalized({
+      ...table,
+      'is_occupied': 1,
+      'start_time': draft.openedAt.toIso8601String(),
+      'service_id': draft.id,
+      'service_actor_id': session.actorId,
+      'service_state': confirmed.state,
+      '_local_draft_state': confirmed.state,
+      '_pending_service_id': draft.id,
+    });
+  }
+
+  Future<Map<String, dynamic>> addConsumption(
+    Map<String, dynamic> table,
+    ProductEntity product,
+  ) async {
+    await _initialize();
+    final session = _session!;
+    if (!canConsume) {
+      throw StateError('No tienes permiso para anotar consumos.');
+    }
+    var current = table;
+    final existingService = current['_pending_service_id'] ?? current['service_id'];
+    if (existingService is! String) {
+      current = await open(current);
+    }
+    final serviceId = current['_pending_service_id'] ?? current['service_id'] as String;
+    final item = await _outbox!.addConsumption(
+      session: session,
+      requestId: newUuidV4(),
+      serviceId: serviceId,
+      productId: product.id!,
+      productName: product.name,
+      quantity: 1,
+      price: product.price,
+      recordedAt: DateTime.now().toUtc(),
+    );
+    StaffTableServiceDraft state = (await _outbox!.drafts(
+      session,
+    )).singleWhere((draft) => draft.id == serviceId);
+    try {
+      state = await _sync!.synchronizeConsumption(session, item, tableType);
+    } on SocketException {
+      // The durable item remains pending for retry.
+    } on TimeoutException {
+      // The durable item remains pending for retry.
+    } on http.ClientException {
+      // The durable item remains pending for retry.
+    }
+    final items = List<Map<String, dynamic>>.from(
+      (current['service_items'] as List? ?? const []).whereType<Map>().map(
+        Map<String, dynamic>.from,
+      ),
+    )..add({
+      'request_id': item.requestId,
+      'productId': item.productId,
+      'productName': item.productName,
+      'quantity': item.quantity,
+      'price': item.price,
+      'recorded_at': item.recordedAt.toIso8601String(),
+      'late': state.state == 'closed',
+    });
+    return _normalized({
+      ...current,
+      'service_items': items,
+      'service_state': state.state,
+      '_local_draft_state': state.state,
+      '_has_pending_consumption': state.state == 'pending' || !item.confirmed,
+    });
+  }
+}

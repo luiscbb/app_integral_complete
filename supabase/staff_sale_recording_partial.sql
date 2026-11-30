@@ -77,6 +77,8 @@ declare
     allow_negative boolean;
     product_row public.products%rowtype;
     component record;
+    account_row public.personal_customer_accounts%rowtype;
+    normalized_account_items jsonb;
     component_count integer;
     stock_quantity double precision;
 begin
@@ -97,9 +99,25 @@ begin
     if jsonb_array_length(p_items) = 0 then
         raise exception 'La venta debe tener al menos un detalle.' using errcode = '22023';
     end if;
-    if p_source_module <> 'quick_sale' or p_sale_type <> 'Venta Rápida'
-       or p_customer_key is not null then
-        raise exception 'Este módulo de venta aún no está habilitado.' using errcode = '42501';
+    if p_source_module = 'quick_sale' then
+        if p_sale_type <> 'Venta Rápida' or p_customer_key is not null then
+            raise exception 'Los datos de venta rápida no son válidos.'
+                using errcode = '22023';
+        end if;
+    elsif p_source_module = 'personal_account' then
+        if p_customer_key is null
+           or p_customer_key !~ '^client:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+           or p_payment_method not in ('Efectivo', 'Tarjeta', 'Transferencia')
+           or p_paid + 0.000000001 < p_total
+           or not public.has_staff_module_access(
+               p_billar_id, 'personal_account_charge'
+           ) then
+            raise exception 'No tienes permiso para cobrar esta cuenta personal.'
+                using errcode = '42501';
+        end if;
+    else
+        raise exception 'Este módulo de venta aún no está habilitado.'
+            using errcode = '42501';
     end if;
 
     perform 1
@@ -138,6 +156,51 @@ begin
             raise exception 'La venta registrada ya no está disponible.' using errcode = '55000';
         end if;
         return request_row.sale_id;
+    end if;
+
+    if p_source_module = 'personal_account' then
+        select * into account_row
+        from public.personal_customer_accounts account
+        where account.billar_id = p_billar_id
+          and account.client_key = p_customer_key
+          and jsonb_array_length(account.items) > 0
+        for update;
+        if not found then
+            raise exception 'La cuenta personal ya no está abierta.'
+                using errcode = 'PST02';
+        end if;
+        if account_row.actor_id is distinct from actor
+           and not public.has_staff_module_access(
+               p_billar_id, 'personal_account_view_all'
+           ) then
+            raise exception 'No puedes cobrar la cuenta de otro personal.'
+                using errcode = '42501';
+        end if;
+        if p_sale_type <> ('Cuenta personal · ' || account_row.client_name) then
+            raise exception 'El cliente de la cuenta cambió.'
+                using errcode = 'PST02';
+        end if;
+        if not exists (
+            select 1 from public.personal_clients client
+            where client.billar_id = p_billar_id
+              and account_row.client_key = 'client:' || client.client_id
+              and client.is_active
+        ) then
+            raise exception 'El cliente ya no está disponible.'
+                using errcode = '42501';
+        end if;
+        select coalesce(jsonb_agg(jsonb_build_object(
+            'product_id', (item.value ->> 'product_id')::bigint,
+            'product_name', item.value ->> 'product_name',
+            'quantity', (item.value ->> 'quantity')::numeric,
+            'price_at_sale', (item.value ->> 'price')::numeric
+        ) order by item.ordinality), '[]'::jsonb)
+        into normalized_account_items
+        from jsonb_array_elements(account_row.items) with ordinality item(value, ordinality);
+        if normalized_account_items is distinct from p_items then
+            raise exception 'Los consumos cambiaron; vuelve a consultar la cuenta.'
+                using errcode = 'PST02';
+        end if;
     end if;
 
     if (select count(*) from public.billar_settings where billar_id = p_billar_id) <> 1 then
@@ -260,13 +323,31 @@ begin
             unit_price, reference_id, reference_type, notes
         ) values (
             p_billar_id, item_product_id, 'sale', -item_quantity::double precision,
-            item_cost, item_price::double precision, new_sale_id, 'sales_history', 'Venta rápida'
+            item_cost, item_price::double precision, new_sale_id, 'sales_history',
+            case when p_source_module = 'personal_account'
+                then 'Cuenta personal' else 'Venta rápida' end
         );
     end loop;
 
     if abs(calculated_total - p_total::numeric)
        > greatest(0.000001::numeric, abs(calculated_total) * 0.0000000001::numeric) then
         raise exception 'El total no coincide con los detalles.' using errcode = '22023';
+    end if;
+    if p_source_module = 'personal_account'
+       and p_paid + 0.000000001 < calculated_total then
+        raise exception 'El importe recibido debe cubrir el total.'
+            using errcode = '22023';
+    end if;
+
+    if p_source_module = 'personal_account' then
+        update public.personal_customer_accounts
+        set items = '[]'::jsonb, updated_at = clock_timestamp()
+        where billar_id = p_billar_id and client_key = p_customer_key
+          and items = account_row.items;
+        if not found then
+            raise exception 'La cuenta cambió durante el cobro.'
+                using errcode = 'PST02';
+        end if;
     end if;
 
     insert into public.staff_sale_audit (billar_id, actor_id, sale_id)
@@ -294,17 +375,28 @@ as $$
 declare
     result jsonb;
     may_view_cost boolean;
+    permission text;
 begin
     if auth.uid() is null or p_request_id is null or p_billar_id is null
        or btrim(p_billar_id) = '' then
         raise exception 'Datos de recuperación inválidos.' using errcode = '42501';
+    end if;
+    select request.request_payload ->> 'source_module' into permission
+    from public.staff_sale_requests request
+    where request.billar_id = p_billar_id and request.request_id = p_request_id
+      and request.actor_id = auth.uid() and request.completed;
+    if permission is null or permission not in ('quick_sale', 'personal_account') then
+        raise exception 'No se encontró una venta recuperable.' using errcode = '55000';
     end if;
     perform 1 from public.business_memberships membership
     where membership.user_id = auth.uid()
       and membership.billar_id = p_billar_id
       and membership.is_active and not membership.must_change_password
       and membership.role = 'manager' and membership.username is not null
-      and 'quick_sale' = any(membership.allowed_modules)
+      and case permission
+          when 'quick_sale' then 'quick_sale' = any(membership.allowed_modules)
+          else 'personal_account_charge' = any(membership.allowed_modules)
+      end
     for share;
     if not found then
         raise exception 'No tienes permiso para recuperar esta venta.' using errcode = '42501';
@@ -314,15 +406,21 @@ begin
     where membership.user_id = auth.uid() and membership.billar_id = p_billar_id
       and membership.is_active and not membership.must_change_password
       and membership.role = 'manager' and membership.username is not null
-      and 'quick_sale' = any(membership.allowed_modules);
+      and case permission
+          when 'quick_sale' then 'quick_sale' = any(membership.allowed_modules)
+          else 'personal_account_charge' = any(membership.allowed_modules)
+      end;
     select jsonb_build_object(
         'request_id', request.request_id,
         'billar_id', request.billar_id,
         'sale_id', sale.id,
         'date', sale.date,
+        'type', sale.type,
+        'source_module', sale.source_module,
         'payment_method', sale.payment_method,
         'total', sale.total,
         'paid', sale.paid,
+        'customer_key', sale.customer_key,
         'cancelled', sale.cancelled,
         'items', (
             select coalesce(jsonb_agg((jsonb_build_object(
@@ -365,4 +463,11 @@ $$;
 revoke all on function public.get_staff_sale_reconciliation(uuid, text)
     from public, anon, authenticated;
 
+grant execute on function public.record_staff_sale(
+    uuid, text, text, text, text, text, double precision, double precision, text, jsonb
+) to authenticated;
+grant execute on function public.get_staff_sale_reconciliation(uuid, text)
+    to authenticated;
+
+notify pgrst, 'reload schema';
 commit;

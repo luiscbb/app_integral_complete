@@ -21,6 +21,7 @@ class _RecordMatchPageState extends State<RecordMatchPage> {
   bool _goldenBreak = false;
   bool _breakAndRun = false;
   bool _opponent8BallFoul = false;
+  bool _saving = false;
   final _notesCtrl = TextEditingController();
   final _repo = MatchRepository();
 
@@ -181,7 +182,10 @@ class _RecordMatchPageState extends State<RecordMatchPage> {
                         ),
                       ),
                       onPressed:
-                          (_p1 != null && _p2 != null && (_winner != null || _isDraw))
+                          (!_saving &&
+                                  _p1 != null &&
+                                  _p2 != null &&
+                                  (_winner != null || _isDraw))
                               ? _save
                               : null,
                     ),
@@ -196,21 +200,36 @@ class _RecordMatchPageState extends State<RecordMatchPage> {
   }
 
   void _save() async {
-    final match = MatchResult(
-      gameType: _gameType,
-      player1Id: _p1!.id!,
-      player2Id: _p2!.id!,
-      winnerId: _winner?.id,
-      isDraw: _isDraw,
-      goldenBreak: _goldenBreak,
-      breakAndRun: _breakAndRun,
-      opponent8BallFoul: _opponent8BallFoul,
-      notes: _notesCtrl.text.trim(),
-    );
-    await _repo.recordHeadToHead(match);
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Partida guardada')));
-      Navigator.pop(context);
+    setState(() => _saving = true);
+    try {
+      final match = MatchResult(
+        gameType: _gameType,
+        player1Id: _p1!.id!,
+        player2Id: _p2!.id!,
+        winnerId: _winner?.id,
+        isDraw: _isDraw,
+        goldenBreak: _goldenBreak,
+        breakAndRun: _breakAndRun,
+        opponent8BallFoul: _opponent8BallFoul,
+        notes: _notesCtrl.text.trim(),
+      );
+      await _repo.recordHeadToHead(match);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Partida guardada. Se sincronizará cuando haya conexión.'),
+          ),
+        );
+        Navigator.pop(context);
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo guardar la partida: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 }

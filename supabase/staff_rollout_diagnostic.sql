@@ -28,7 +28,7 @@ payment_column_info as (
 ),
 required_functions(name) as (
     values ('has_staff_module_access'), ('has_staff_pos_module_access'),
-           ('can_access_inventory'), ('staff_sale_products'),
+    ('can_access_inventory'), ('staff_sale_products'),
            ('record_staff_sale'), ('get_staff_sale_reconciliation'),
            ('reserve_staff_account'), ('find_staff_creation_auth_user'),
            ('finalize_staff_account'), ('stop_staff_password_recovery'),
@@ -44,9 +44,13 @@ allowed_modules(id) as (
            ('billiard_tables_charge'), ('billiard_tables_view_all'),
            ('dine_in_open'), ('dine_in_consume'),
            ('dine_in_charge'), ('dine_in_view_all'),
-           ('personal_account'), ('inventory'), ('purchases'),
+           ('personal_account'), ('personal_account_open'),
+           ('personal_account_consume'), ('personal_account_charge'),
+           ('personal_account_view_all'), ('personal_account_transfer'),
+           ('inventory'), ('purchases'),
            ('reports'), ('reports_purchases'), ('reports_sales'), ('reports_cash_flow'),
-           ('reports_kardex'), ('reports_profit'), ('players'), ('settings')
+           ('reports_kardex'), ('reports_profit'), ('players'),
+           ('players_create'), ('settings')
 ),
 membership_rows as (
     select to_jsonb(membership) as data

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../inventory/data/repositories/product_repository.dart';
 import '../../../inventory/domain/entities/product_entity.dart';
 import '../../../purchases/data/repositories/purchases_repository.dart';
@@ -21,18 +22,22 @@ import '../services/report_receipt_service.dart';
 import '../../../../core/storage/preferences_service.dart';
 import '../../../../core/widgets/admin_pin_dialog.dart';
 import '../../../cash/data/repositories/shared_cash_repository.dart';
+import '../../../../core/services/sync_session.dart';
+import '../../../../core/storage/account_storage.dart';
+import '../../../auth/domain/staff_access.dart';
+import '../../data/repositories/staff_report_repository.dart';
 
 class ReportsPage extends StatefulWidget {
-  const ReportsPage({super.key, this.repository});
+  const ReportsPage({super.key, this.repository, this.staffReports = const {}});
 
   final ReportsRepository? repository;
+  final Set<StaffModule> staffReports;
 
   @override
   State<ReportsPage> createState() => _ReportsPageState();
 }
 
-class _ReportsPageState extends State<ReportsPage>
-    with SingleTickerProviderStateMixin {
+class _ReportsPageState extends State<ReportsPage> with SingleTickerProviderStateMixin {
   final _salesRepo = SalesRepository();
   final _purchasesRepo = PurchasesRepository();
   late final ReportsRepository _reportsRepo;
@@ -53,14 +58,32 @@ class _ReportsPageState extends State<ReportsPage>
   int? _selectedProductId;
   List<Map<String, dynamic>> _movements = [];
 
-  List<Map<String, String>> _profitExpenses =
-      []; // pares concepto/monto ordenados
+  List<Map<String, String>> _profitExpenses = []; // pares concepto/monto ordenados
   Map<String, dynamic> _profit = {};
+  late List<StaffModule> _visibleReports;
 
   @override
   void initState() {
     super.initState();
-    _tabCtrl = TabController(length: 5, vsync: this);
+    _visibleReports =
+        widget.staffReports.isEmpty
+            ? [
+              StaffModule.reportsSales,
+              StaffModule.reportsPurchases,
+              StaffModule.reportsCashFlow,
+              StaffModule.reportsKardex,
+              StaffModule.reportsProfit,
+            ]
+            : StaffModule.values
+                .where(widget.staffReports.contains)
+                .where((module) => module.parent == StaffModule.reports)
+                .toList(growable: false);
+    _tabCtrl = TabController(length: _visibleReports.length, vsync: this);
+    _tabCtrl.addListener(() {
+      if (!_tabCtrl.indexIsChanging && widget.staffReports.isNotEmpty) {
+        unawaited(_load());
+      }
+    });
     _reportsRepo = widget.repository ?? ReportsRepository();
     _load();
   }
@@ -79,6 +102,23 @@ class _ReportsPageState extends State<ReportsPage>
     final start = _start;
     final end = _end;
     try {
+      if (widget.staffReports.isNotEmpty) {
+        if (!AccountStorage.instance.isActive) {
+          throw StateError('La cuenta ya no está activa.');
+        }
+        final guard = SyncSessionGuard(Supabase.instance.client, PreferencesService());
+        final session = guard.capture();
+        final report = await StaffReportRepository(Supabase.instance.client, guard.require).load(
+          session,
+          _visibleReports[_tabCtrl.index],
+          start,
+          DateTime(end.year, end.month, end.day + 1),
+        );
+        guard.require(session);
+        if (!mounted || start != _start || end != _end) return;
+        _applyStaffReport(report);
+        return;
+      }
       final sharedCashCurrent =
           widget.repository != null ||
           await SharedCashRepository().syncMovements(
@@ -92,17 +132,14 @@ class _ReportsPageState extends State<ReportsPage>
       final profit = await _reportsRepo.getProfitSummary(start, end);
       List<Map<String, String>> profitExpenses = [];
       final byConcept = profit['expensesByConcept'] as Map<String, double>;
-      final entries =
-          byConcept.entries.toList()
-            ..sort((a, b) => b.value.compareTo(a.value));
+      final entries = byConcept.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
       for (final e in entries) {
         profitExpenses.add({'concept': e.key, 'amount': e.value.toString()});
       }
+
       List<Map<String, dynamic>> movements = [];
       if (_selectedProductId != null) {
-        movements = await _reportsRepo.getInventoryMovements(
-          _selectedProductId!,
-        );
+        movements = await _reportsRepo.getInventoryMovements(_selectedProductId!);
       }
       if (!mounted || start != _start || end != _end) return;
       setState(() {
@@ -122,6 +159,62 @@ class _ReportsPageState extends State<ReportsPage>
     }
   }
 
+  void _applyStaffReport(StaffReport report) {
+    final module = _visibleReports[_tabCtrl.index];
+    final mapped = report.items
+        .map(
+          (item) => <String, dynamic>{
+            'id': item.id,
+            'date': item.date.toIso8601String(),
+            'total': item.amount,
+            'paid': item.amount,
+            'type': item.label,
+            'provider_name': item.label,
+            'reference': item.details,
+            'movement_type': item.amount < 0 ? 'sale' : 'purchase',
+            'quantity': item.amount,
+            'created_at': item.date.toIso8601String(),
+          },
+        )
+        .toList(growable: false);
+    final metrics = report.metrics;
+    setState(() {
+      _sales = module == StaffModule.reportsSales ? mapped : <Map<String, dynamic>>[];
+      _purchases = module == StaffModule.reportsPurchases ? mapped : <Map<String, dynamic>>[];
+      _movements = module == StaffModule.reportsKardex ? mapped : <Map<String, dynamic>>[];
+      if (module == StaffModule.reportsKardex) {
+        _products = [
+          const ProductEntity(id: 1, name: 'Movimientos autorizados', price: 0, stock: 0),
+        ];
+        _selectedProductId = 1;
+      }
+      _cashFlow =
+          module == StaffModule.reportsCashFlow
+              ? {
+                'totalSales': metrics['Ventas en efectivo'] ?? 0,
+                'totalPurchases': metrics['Compras pagadas de caja'] ?? 0,
+                'totalOutflows': metrics['Salidas en efectivo'] ?? 0,
+                'inflows': metrics['Aportes manuales'] ?? 0,
+                'netCash': metrics['Movimiento neto de efectivo'] ?? 0,
+                'netFlow': metrics['Flujo total'] ?? 0,
+              }
+              : {};
+      _profit =
+          module == StaffModule.reportsProfit
+              ? {
+                'sales': metrics['Ventas'] ?? 0,
+                'costOfGoodsSold': metrics['Costo de lo vendido'] ?? 0,
+                'expenses': metrics['Gastos identificados'] ?? 0,
+                'profit': metrics['Utilidad'],
+                'salesCount': report.count,
+              }
+              : {};
+      _profitExpenses = const [];
+      _sharedCashCurrent = true;
+      _isLoading = false;
+    });
+  }
+
   void _reportLoadError(Object error, StackTrace stack) {
     debugPrint('[Reports] No se pudieron cargar los informes: $error\n$stack');
     if (mounted) {
@@ -139,18 +232,9 @@ class _ReportsPageState extends State<ReportsPage>
       final cashFlow = await _reportsRepo.getCashFlowSummary(start, end);
       final profit = await _reportsRepo.getProfitSummary(start, end);
       final byConcept = profit['expensesByConcept'] as Map<String, double>;
-      final entries =
-          byConcept.entries.toList()
-            ..sort((a, b) => b.value.compareTo(a.value));
+      final entries = byConcept.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
       final expenses =
-          entries
-              .map(
-                (entry) => {
-                  'concept': entry.key,
-                  'amount': entry.value.toString(),
-                },
-              )
-              .toList();
+          entries.map((entry) => {'concept': entry.key, 'amount': entry.value.toString()}).toList();
       if (!mounted || start != _start || end != _end) return;
       setState(() {
         _cashFlow = cashFlow;
@@ -171,9 +255,9 @@ class _ReportsPageState extends State<ReportsPage>
       builder:
           (context, child) => Theme(
             data: Theme.of(context).copyWith(
-              colorScheme: Theme.of(context).colorScheme.copyWith(
-                primary: Theme.of(context).colorScheme.primary,
-              ),
+              colorScheme: Theme.of(
+                context,
+              ).colorScheme.copyWith(primary: Theme.of(context).colorScheme.primary),
             ),
             child: child!,
           ),
@@ -265,18 +349,12 @@ class _ReportsPageState extends State<ReportsPage>
                           Expanded(
                             child: Text(
                               d['product_name'] ?? '',
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 13,
-                              ),
+                              style: const TextStyle(color: Colors.white70, fontSize: 13),
                             ),
                           ),
                           Text(
                             '${d['quantity']} x \$${(d['price_at_sale'] as num).toStringAsFixed(2)}',
-                            style: const TextStyle(
-                              color: Colors.white38,
-                              fontSize: 12,
-                            ),
+                            style: const TextStyle(color: Colors.white38, fontSize: 12),
                           ),
                           const SizedBox(width: 12),
                           Text(
@@ -297,18 +375,13 @@ class _ReportsPageState extends State<ReportsPage>
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: color,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
                       icon: const Icon(Icons.receipt_long, color: Colors.white),
                       label: const Text(
                         'REIMPRIMIR / REENVIAR TICKET',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                       ),
                       onPressed: () {
                         Navigator.pop(context);
@@ -329,21 +402,13 @@ class _ReportsPageState extends State<ReportsPage>
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.redAccent,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
-                      icon: const Icon(
-                        Icons.cancel_outlined,
-                        color: Colors.white,
-                      ),
+                      icon: const Icon(Icons.cancel_outlined, color: Colors.white),
                       label: const Text(
                         'ANULAR VENTA',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                       ),
                       onPressed: () {
                         Navigator.pop(context);
@@ -367,10 +432,7 @@ class _ReportsPageState extends State<ReportsPage>
 
     if (!isAdmin) {
       if (prefs.adminPin.isNotEmpty) {
-        final authorized = await AdminPinDialog.authorize(
-          context,
-          accion: 'ANULAR VENTA',
-        );
+        final authorized = await AdminPinDialog.authorize(context, accion: 'ANULAR VENTA');
         if (!authorized || !mounted) return;
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -392,11 +454,7 @@ class _ReportsPageState extends State<ReportsPage>
             backgroundColor: const Color(0xFF1A1A1A),
             title: const Text(
               'ANULAR VENTA',
-              style: TextStyle(
-                color: Colors.redAccent,
-                fontWeight: FontWeight.bold,
-                fontSize: 15,
-              ),
+              style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 15),
             ),
             content: Text(
               'Se anulará la venta de \$${(sale['total'] as num).toStringAsFixed(2)}.\n\n'
@@ -406,20 +464,12 @@ class _ReportsPageState extends State<ReportsPage>
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx, false),
-                child: const Text(
-                  'Cancelar',
-                  style: TextStyle(color: Colors.white38),
-                ),
+                child: const Text('Cancelar', style: TextStyle(color: Colors.white38)),
               ),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.redAccent,
-                ),
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
                 onPressed: () => Navigator.pop(ctx, true),
-                child: const Text(
-                  'ANULAR',
-                  style: TextStyle(color: Colors.white),
-                ),
+                child: const Text('ANULAR', style: TextStyle(color: Colors.white)),
               ),
             ],
           ),
@@ -431,9 +481,9 @@ class _ReportsPageState extends State<ReportsPage>
       ok = await _salesRepo.cancelSale(sale['id'] as int);
     } on StateError catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.message), backgroundColor: Colors.red),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message), backgroundColor: Colors.red));
       }
       return;
     }
@@ -441,9 +491,7 @@ class _ReportsPageState extends State<ReportsPage>
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          ok
-              ? 'Venta anulada. Stock devuelto al inventario.'
-              : 'No se pudo anular la venta.',
+          ok ? 'Venta anulada. Stock devuelto al inventario.' : 'No se pudo anular la venta.',
         ),
         backgroundColor: ok ? Colors.green : Colors.red,
       ),
@@ -459,9 +507,7 @@ class _ReportsPageState extends State<ReportsPage>
   Future<void> _showCancelSalePdf(Map<String, dynamic> sale) async {
     final prefs = PreferencesService();
     final businessName =
-        prefs.businessName.trim().isEmpty
-            ? 'MI NEGOCIO'
-            : prefs.businessName.trim();
+        prefs.businessName.trim().isEmpty ? 'MI NEGOCIO' : prefs.businessName.trim();
     final primaryColor = PdfColor.fromInt(prefs.primaryColorValue);
 
     pw.MemoryImage? logoImage;
@@ -504,51 +550,30 @@ class _ReportsPageState extends State<ReportsPage>
                 pw.Center(
                   child: pw.Text(
                     'VENTA ANULADA',
-                    style: pw.TextStyle(
-                      fontWeight: pw.FontWeight.bold,
-                      fontSize: 10,
-                    ),
+                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10),
                   ),
                 ),
                 pw.SizedBox(height: 2),
                 pw.Center(
                   child: pw.Text(
                     dateStr,
-                    style: const pw.TextStyle(
-                      fontSize: 8,
-                      color: PdfColors.grey700,
-                    ),
+                    style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
                   ),
                 ),
                 pw.SizedBox(height: 2),
                 pw.Divider(color: primaryColor, thickness: 0.8),
-                pw.Text(
-                  'Venta: $type',
-                  style: const pw.TextStyle(fontSize: 9.5),
-                ),
-                pw.Text(
-                  'Fecha original: $saleDateStr',
-                  style: const pw.TextStyle(fontSize: 9.5),
-                ),
-                pw.Text(
-                  'Anuló: ${prefs.userName}',
-                  style: const pw.TextStyle(fontSize: 9.5),
-                ),
+                pw.Text('Venta: $type', style: const pw.TextStyle(fontSize: 9.5)),
+                pw.Text('Fecha original: $saleDateStr', style: const pw.TextStyle(fontSize: 9.5)),
+                pw.Text('Anuló: ${prefs.userName}', style: const pw.TextStyle(fontSize: 9.5)),
                 pw.Divider(color: primaryColor, thickness: 0.8),
                 pw.Text(
                   'Monto anulado: \$${total.toStringAsFixed(2)}',
-                  style: pw.TextStyle(
-                    fontWeight: pw.FontWeight.bold,
-                    fontSize: 10,
-                  ),
+                  style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10),
                 ),
                 pw.SizedBox(height: 2),
                 pw.Text(
                   'El stock de los productos fue devuelto al inventario.',
-                  style: const pw.TextStyle(
-                    fontSize: 8,
-                    color: PdfColors.grey700,
-                  ),
+                  style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
                 ),
                 pw.SizedBox(height: 10),
                 pw.Center(
@@ -572,19 +597,14 @@ class _ReportsPageState extends State<ReportsPage>
       builder:
           (ctx) => Dialog(
             backgroundColor: const Color(0xFF1A1A1A),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(24),
-            ),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
             child: SizedBox(
               width: 420,
               height: 560,
               child: Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 10,
-                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                     child: Row(
                       children: [
                         const Text(
@@ -597,22 +617,13 @@ class _ReportsPageState extends State<ReportsPage>
                         ),
                         IconButton(
                           icon: const Icon(Icons.share, color: Colors.blue),
-                          onPressed:
-                              () => Printing.sharePdf(
-                                bytes: bytes,
-                                filename: fileName,
-                              ),
+                          onPressed: () => Printing.sharePdf(bytes: bytes, filename: fileName),
                         ),
                         IconButton(
-                          icon: Icon(
-                            Icons.print,
-                            color: Theme.of(ctx).colorScheme.primary,
-                          ),
+                          icon: Icon(Icons.print, color: Theme.of(ctx).colorScheme.primary),
                           onPressed:
-                              () => Printing.layoutPdf(
-                                onLayout: (_) async => bytes,
-                                name: fileName,
-                              ),
+                              () =>
+                                  Printing.layoutPdf(onLayout: (_) async => bytes, name: fileName),
                         ),
                         IconButton(
                           icon: const Icon(Icons.close, color: Colors.white54),
@@ -642,9 +653,7 @@ class _ReportsPageState extends State<ReportsPage>
   }
 
   Future<void> _showPurchaseDetail(Map<String, dynamic> purchase) async {
-    final details = await _purchasesRepo.getPurchaseDetails(
-      purchase['id'] as int,
-    );
+    final details = await _purchasesRepo.getPurchaseDetails(purchase['id'] as int);
     if (!mounted) return;
     showModalBottomSheet(
       context: context,
@@ -668,11 +677,7 @@ class _ReportsPageState extends State<ReportsPage>
                 children: [
                   Row(
                     children: [
-                      const Icon(
-                        Icons.shopping_cart,
-                        color: Colors.orangeAccent,
-                        size: 22,
-                      ),
+                      const Icon(Icons.shopping_cart, color: Colors.orangeAccent, size: 22),
                       const SizedBox(width: 8),
                       Text(
                         'COMPRA',
@@ -702,10 +707,7 @@ class _ReportsPageState extends State<ReportsPage>
                   if ((purchase['provider_name'] ?? '').toString().isNotEmpty)
                     Text(
                       'Proveedor: ${purchase['provider_name']}',
-                      style: const TextStyle(
-                        color: Colors.white38,
-                        fontSize: 12,
-                      ),
+                      style: const TextStyle(color: Colors.white38, fontSize: 12),
                     ),
                   const Divider(color: Colors.white10, height: 20),
                   ...details.map(
@@ -716,18 +718,12 @@ class _ReportsPageState extends State<ReportsPage>
                           Expanded(
                             child: Text(
                               d['product_name'] ?? '',
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 13,
-                              ),
+                              style: const TextStyle(color: Colors.white70, fontSize: 13),
                             ),
                           ),
                           Text(
                             '${d['quantity']} x \$${(d['cost_per_unit'] as num).toStringAsFixed(2)}',
-                            style: const TextStyle(
-                              color: Colors.white38,
-                              fontSize: 12,
-                            ),
+                            style: const TextStyle(color: Colors.white38, fontSize: 12),
                           ),
                           const SizedBox(width: 12),
                           Text(
@@ -748,21 +744,13 @@ class _ReportsPageState extends State<ReportsPage>
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.redAccent,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
-                      icon: const Icon(
-                        Icons.cancel_outlined,
-                        color: Colors.white,
-                      ),
+                      icon: const Icon(Icons.cancel_outlined, color: Colors.white),
                       label: const Text(
                         'ANULAR COMPRA',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                       ),
                       onPressed: () {
                         Navigator.pop(context);
@@ -785,10 +773,7 @@ class _ReportsPageState extends State<ReportsPage>
 
     if (!isAdmin) {
       if (prefs.adminPin.isNotEmpty) {
-        final authorized = await AdminPinDialog.authorize(
-          context,
-          accion: 'ANULAR COMPRA',
-        );
+        final authorized = await AdminPinDialog.authorize(context, accion: 'ANULAR COMPRA');
         if (!authorized || !mounted) return;
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -811,11 +796,7 @@ class _ReportsPageState extends State<ReportsPage>
             backgroundColor: const Color(0xFF1A1A1A),
             title: const Text(
               'ANULAR COMPRA',
-              style: TextStyle(
-                color: Colors.redAccent,
-                fontWeight: FontWeight.bold,
-                fontSize: 15,
-              ),
+              style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 15),
             ),
             content: Text(
               'Se anulará la compra de \$${(purchase['total'] as num).toStringAsFixed(2)}.\n\n'
@@ -825,20 +806,12 @@ class _ReportsPageState extends State<ReportsPage>
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx, false),
-                child: const Text(
-                  'Cancelar',
-                  style: TextStyle(color: Colors.white38),
-                ),
+                child: const Text('Cancelar', style: TextStyle(color: Colors.white38)),
               ),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.redAccent,
-                ),
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
                 onPressed: () => Navigator.pop(ctx, true),
-                child: const Text(
-                  'ANULAR',
-                  style: TextStyle(color: Colors.white),
-                ),
+                child: const Text('ANULAR', style: TextStyle(color: Colors.white)),
               ),
             ],
           ),
@@ -850,9 +823,7 @@ class _ReportsPageState extends State<ReportsPage>
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          ok
-              ? 'Compra anulada. Stock descontado del inventario.'
-              : 'No se pudo anular la compra.',
+          ok ? 'Compra anulada. Stock descontado del inventario.' : 'No se pudo anular la compra.',
         ),
         backgroundColor: ok ? Colors.green : Colors.red,
       ),
@@ -868,9 +839,7 @@ class _ReportsPageState extends State<ReportsPage>
   Future<void> _showCancelPurchasePdf(Map<String, dynamic> purchase) async {
     final prefs = PreferencesService();
     final businessName =
-        prefs.businessName.trim().isEmpty
-            ? 'MI NEGOCIO'
-            : prefs.businessName.trim();
+        prefs.businessName.trim().isEmpty ? 'MI NEGOCIO' : prefs.businessName.trim();
     final primaryColor = PdfColor.fromInt(prefs.primaryColorValue);
 
     pw.MemoryImage? logoImage;
@@ -882,8 +851,7 @@ class _ReportsPageState extends State<ReportsPage>
     final dateStr =
         '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}  ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
     final purchaseDate = DateTime.tryParse(purchase['date'] ?? '') ?? now;
-    final purchaseDateStr =
-        '${purchaseDate.day}/${purchaseDate.month}/${purchaseDate.year}';
+    final purchaseDateStr = '${purchaseDate.day}/${purchaseDate.month}/${purchaseDate.year}';
     final total = (purchase['total'] as num?)?.toDouble() ?? 0;
 
     pdf.addPage(
@@ -912,20 +880,14 @@ class _ReportsPageState extends State<ReportsPage>
                 pw.Center(
                   child: pw.Text(
                     'COMPRA ANULADA',
-                    style: pw.TextStyle(
-                      fontWeight: pw.FontWeight.bold,
-                      fontSize: 10,
-                    ),
+                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10),
                   ),
                 ),
                 pw.SizedBox(height: 2),
                 pw.Center(
                   child: pw.Text(
                     dateStr,
-                    style: const pw.TextStyle(
-                      fontSize: 8,
-                      color: PdfColors.grey700,
-                    ),
+                    style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
                   ),
                 ),
                 pw.SizedBox(height: 2),
@@ -938,25 +900,16 @@ class _ReportsPageState extends State<ReportsPage>
                   'Fecha original: $purchaseDateStr',
                   style: const pw.TextStyle(fontSize: 9.5),
                 ),
-                pw.Text(
-                  'Anuló: ${prefs.userName}',
-                  style: const pw.TextStyle(fontSize: 9.5),
-                ),
+                pw.Text('Anuló: ${prefs.userName}', style: const pw.TextStyle(fontSize: 9.5)),
                 pw.Divider(color: primaryColor, thickness: 0.8),
                 pw.Text(
                   'Monto anulado: \$${total.toStringAsFixed(2)}',
-                  style: pw.TextStyle(
-                    fontWeight: pw.FontWeight.bold,
-                    fontSize: 10,
-                  ),
+                  style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10),
                 ),
                 pw.SizedBox(height: 2),
                 pw.Text(
                   'El stock de los productos fue descontado del inventario.',
-                  style: const pw.TextStyle(
-                    fontSize: 8,
-                    color: PdfColors.grey700,
-                  ),
+                  style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
                 ),
                 pw.SizedBox(height: 10),
                 pw.Center(
@@ -980,19 +933,14 @@ class _ReportsPageState extends State<ReportsPage>
       builder:
           (ctx) => Dialog(
             backgroundColor: const Color(0xFF1A1A1A),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(24),
-            ),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
             child: SizedBox(
               width: 420,
               height: 560,
               child: Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 10,
-                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                     child: Row(
                       children: [
                         const Text(
@@ -1006,22 +954,13 @@ class _ReportsPageState extends State<ReportsPage>
                         const Spacer(),
                         IconButton(
                           icon: const Icon(Icons.share, color: Colors.blue),
-                          onPressed:
-                              () => Printing.sharePdf(
-                                bytes: bytes,
-                                filename: fileName,
-                              ),
+                          onPressed: () => Printing.sharePdf(bytes: bytes, filename: fileName),
                         ),
                         IconButton(
-                          icon: Icon(
-                            Icons.print,
-                            color: Theme.of(ctx).colorScheme.primary,
-                          ),
+                          icon: Icon(Icons.print, color: Theme.of(ctx).colorScheme.primary),
                           onPressed:
-                              () => Printing.layoutPdf(
-                                onLayout: (_) async => bytes,
-                                name: fileName,
-                              ),
+                              () =>
+                                  Printing.layoutPdf(onLayout: (_) async => bytes, name: fileName),
                         ),
                         IconButton(
                           icon: const Icon(Icons.close, color: Colors.white54),
@@ -1089,10 +1028,7 @@ class _ReportsPageState extends State<ReportsPage>
                 const SizedBox(height: 12),
                 _StatsCard(
                   label: 'Costo de lo vendido',
-                  value:
-                      costsAvailable
-                          ? '-${formatReportMoney(cost)}'
-                          : 'No disponible',
+                  value: costsAvailable ? '-${formatReportMoney(cost)}' : 'No disponible',
                   icon: Icons.inventory,
                   color: Colors.orangeAccent,
                 ),
@@ -1151,15 +1087,10 @@ class _ReportsPageState extends State<ReportsPage>
                     final amount = double.tryParse(e['amount'] ?? '0') ?? 0;
                     return Card(
                       color: const Color(0xFF1A1A1A),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       child: ListTile(
                         leading: Icon(Icons.receipt, color: Colors.redAccent),
-                        title: Text(
-                          concept,
-                          style: const TextStyle(color: Colors.white),
-                        ),
+                        title: Text(concept, style: const TextStyle(color: Colors.white)),
                         trailing: Text(
                           formatReportMoney(amount),
                           style: const TextStyle(
@@ -1179,10 +1110,7 @@ class _ReportsPageState extends State<ReportsPage>
                   ),
                   icon: const Icon(Icons.picture_as_pdf),
                   label: const Text('TICKET DE UTILIDAD'),
-                  onPressed:
-                      costsAvailable && _sharedCashCurrent
-                          ? _showProfitPdf
-                          : null,
+                  onPressed: costsAvailable && _sharedCashCurrent ? _showProfitPdf : null,
                 ),
               ],
             ),
@@ -1195,9 +1123,7 @@ class _ReportsPageState extends State<ReportsPage>
   /// Ticket (vista previa en app) del informe de utilidad del periodo.
   Future<void> _showProfitPdf() async {
     if (_profit['costsAvailable'] != true || !_sharedCashCurrent) {
-      throw StateError(
-        'No se puede generar utilidad sin costos completos y gastos sincronizados.',
-      );
+      throw StateError('No se puede generar utilidad sin costos completos y gastos sincronizados.');
     }
     final sales = _profit['sales'] ?? 0;
     final cost = _profit['costOfGoodsSold'] ?? 0;
@@ -1237,31 +1163,22 @@ class _ReportsPageState extends State<ReportsPage>
     final primary = Theme.of(context).colorScheme.primary;
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          'INFORMES',
-          style: TextStyle(color: primary, fontWeight: FontWeight.bold),
-        ),
+        title: Text('INFORMES', style: TextStyle(color: primary, fontWeight: FontWeight.bold)),
         bottom: TabBar(
           controller: _tabCtrl,
           indicatorColor: primary,
           labelColor: primary,
           unselectedLabelColor: Colors.white54,
-          tabs: const [
-            Tab(icon: Icon(Icons.sell), text: 'Ventas'),
-            Tab(icon: Icon(Icons.shopping_cart), text: 'Compras'),
-            Tab(icon: Icon(Icons.account_balance_wallet), text: 'Caja'),
-            Tab(icon: Icon(Icons.inventory_2), text: 'Kardex'),
-            Tab(icon: Icon(Icons.trending_up), text: 'Utilidad'),
-          ],
+          tabs: [for (final report in _visibleReports) _reportTab(report)],
         ),
         actions: [
           IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
-          IconButton(
-            icon: const Icon(Icons.history),
-            tooltip: 'Historial de ventas',
-            onPressed:
-                () => Navigator.pushNamed(context, AppRoutes.salesHistory),
-          ),
+          if (widget.staffReports.isEmpty)
+            IconButton(
+              icon: const Icon(Icons.history),
+              tooltip: 'Historial de ventas',
+              onPressed: () => Navigator.pushNamed(context, AppRoutes.salesHistory),
+            ),
         ],
       ),
       body:
@@ -1273,33 +1190,45 @@ class _ReportsPageState extends State<ReportsPage>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text('No se pudieron cargar los informes: $_loadError'),
-                    TextButton(
-                      onPressed: _load,
-                      child: const Text('REINTENTAR'),
-                    ),
+                    TextButton(onPressed: _load, child: const Text('REINTENTAR')),
                   ],
                 ),
               )
               : TabBarView(
                 controller: _tabCtrl,
                 children: [
-                  _buildSalesTab(primary),
-                  _buildPurchasesTab(),
-                  _buildCashFlowTab(primary),
-                  _buildKardexTab(primary),
-                  _buildProfitTab(primary),
+                  for (final report in _visibleReports) _buildStaffOrOwnerTab(report, primary),
                 ],
               ),
     );
   }
 
+  Tab _reportTab(StaffModule module) => switch (module) {
+    StaffModule.reportsSales => const Tab(icon: Icon(Icons.sell), text: 'Ventas'),
+    StaffModule.reportsPurchases => const Tab(icon: Icon(Icons.shopping_cart), text: 'Compras'),
+    StaffModule.reportsCashFlow => const Tab(
+      icon: Icon(Icons.account_balance_wallet),
+      text: 'Caja',
+    ),
+    StaffModule.reportsKardex => const Tab(icon: Icon(Icons.inventory_2), text: 'Kardex'),
+    StaffModule.reportsProfit => const Tab(icon: Icon(Icons.trending_up), text: 'Utilidad'),
+    _ => const Tab(text: 'Informe'),
+  };
+
+  Widget _buildStaffOrOwnerTab(StaffModule module, Color primary) => switch (module) {
+    StaffModule.reportsSales => _buildSalesTab(primary),
+    StaffModule.reportsPurchases => _buildPurchasesTab(),
+    StaffModule.reportsCashFlow => _buildCashFlowTab(primary),
+    StaffModule.reportsKardex => _buildKardexTab(primary),
+    StaffModule.reportsProfit => _buildProfitTab(primary),
+    _ => const SizedBox.shrink(),
+  };
+
   Widget _buildDateFilter() {
     return Padding(
       padding: const EdgeInsets.all(12),
       child: ElevatedButton.icon(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: const Color(0xFF1A1A1A),
-        ),
+        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1A1A1A)),
         icon: const Icon(Icons.date_range, color: Colors.white70),
         label: Text(
           '${_start.day.toString().padLeft(2, '0')}/${_start.month.toString().padLeft(2, '0')} - ${_end.day.toString().padLeft(2, '0')}/${_end.month.toString().padLeft(2, '0')}',
@@ -1311,10 +1240,7 @@ class _ReportsPageState extends State<ReportsPage>
   }
 
   Widget _buildSalesTab(Color primary) {
-    final summary = _sales.fold<double>(
-      0,
-      (a, s) => a + (s['total'] as num).toDouble(),
-    );
+    final summary = _sales.fold<double>(0, (a, s) => a + (s['total'] as num).toDouble());
     return Column(
       children: [
         _buildDateFilter(),
@@ -1346,17 +1272,13 @@ class _ReportsPageState extends State<ReportsPage>
                     itemCount: _sales.length,
                     itemBuilder: (_, i) {
                       final s = _sales[i];
-                      final date =
-                          DateTime.tryParse(s['date'] ?? '') ?? DateTime.now();
+                      final date = DateTime.tryParse(s['date'] ?? '') ?? DateTime.now();
                       final isMesa = (s['type'] as String).contains('Mesa');
                       final color = isMesa ? const Color(0xFF1E88E5) : primary;
                       return Card(
                         margin: const EdgeInsets.only(bottom: 8),
                         child: ListTile(
-                          leading: Icon(
-                            isMesa ? Icons.table_bar : Icons.sell,
-                            color: color,
-                          ),
+                          leading: Icon(isMesa ? Icons.table_bar : Icons.sell, color: color),
                           title: Text(
                             s['type'] ?? 'Venta',
                             style: const TextStyle(
@@ -1366,10 +1288,7 @@ class _ReportsPageState extends State<ReportsPage>
                           ),
                           subtitle: Text(
                             '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')} | ${s['payment_method']}',
-                            style: const TextStyle(
-                              color: Colors.white38,
-                              fontSize: 12,
-                            ),
+                            style: const TextStyle(color: Colors.white38, fontSize: 12),
                           ),
                           trailing: Text(
                             '\$${(s['total'] as num).toStringAsFixed(2)}',
@@ -1378,7 +1297,8 @@ class _ReportsPageState extends State<ReportsPage>
                               fontWeight: FontWeight.bold,
                             ),
                           ),
-                          onTap: () => _showSaleDetail(s, color),
+                          onTap:
+                              widget.staffReports.isEmpty ? () => _showSaleDetail(s, color) : null,
                         ),
                       );
                     },
@@ -1389,10 +1309,7 @@ class _ReportsPageState extends State<ReportsPage>
   }
 
   Widget _buildPurchasesTab() {
-    final summary = _purchases.fold<double>(
-      0,
-      (a, p) => a + (p['total'] as num).toDouble(),
-    );
+    final summary = _purchases.fold<double>(0, (a, p) => a + (p['total'] as num).toDouble());
     return Column(
       children: [
         _StatsCard(
@@ -1413,25 +1330,18 @@ class _ReportsPageState extends State<ReportsPage>
           child:
               _purchases.isEmpty
                   ? const Center(
-                    child: Text(
-                      'Sin compras registradas',
-                      style: TextStyle(color: Colors.white24),
-                    ),
+                    child: Text('Sin compras registradas', style: TextStyle(color: Colors.white24)),
                   )
                   : ListView.builder(
                     padding: const EdgeInsets.all(16),
                     itemCount: _purchases.length,
                     itemBuilder: (_, i) {
                       final p = _purchases[i];
-                      final date =
-                          DateTime.tryParse(p['date'] ?? '') ?? DateTime.now();
+                      final date = DateTime.tryParse(p['date'] ?? '') ?? DateTime.now();
                       return Card(
                         margin: const EdgeInsets.only(bottom: 8),
                         child: ListTile(
-                          leading: const Icon(
-                            Icons.shopping_cart,
-                            color: Colors.orangeAccent,
-                          ),
+                          leading: const Icon(Icons.shopping_cart, color: Colors.orangeAccent),
                           title: Text(
                             p['provider_name'] ?? 'Compra',
                             style: const TextStyle(
@@ -1441,10 +1351,7 @@ class _ReportsPageState extends State<ReportsPage>
                           ),
                           subtitle: Text(
                             '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}',
-                            style: const TextStyle(
-                              color: Colors.white38,
-                              fontSize: 12,
-                            ),
+                            style: const TextStyle(color: Colors.white38, fontSize: 12),
                           ),
                           trailing: Text(
                             '\$${(p['total'] as num).toStringAsFixed(2)}',
@@ -1453,7 +1360,7 @@ class _ReportsPageState extends State<ReportsPage>
                               fontWeight: FontWeight.bold,
                             ),
                           ),
-                          onTap: () => _showPurchaseDetail(p),
+                          onTap: widget.staffReports.isEmpty ? () => _showPurchaseDetail(p) : null,
                         ),
                       );
                     },
@@ -1495,30 +1402,27 @@ class _ReportsPageState extends State<ReportsPage>
             items: [
               const DropdownMenuItem(
                 value: null,
-                child: Text(
-                  'Selecciona...',
-                  style: TextStyle(color: Colors.white54),
-                ),
+                child: Text('Selecciona...', style: TextStyle(color: Colors.white54)),
               ),
               ..._products.map(
                 (p) => DropdownMenuItem(
                   value: p.id,
-                  child: Text(
-                    p.name,
-                    style: const TextStyle(color: Colors.white),
-                  ),
+                  child: Text(p.name, style: const TextStyle(color: Colors.white)),
                 ),
               ),
             ],
-            onChanged: (v) async {
-              setState(() => _selectedProductId = v);
-              if (v != null) {
-                final m = await _reportsRepo.getInventoryMovements(v);
-                setState(() => _movements = m);
-              } else {
-                setState(() => _movements = []);
-              }
-            },
+            onChanged:
+                widget.staffReports.isNotEmpty
+                    ? null
+                    : (v) async {
+                      setState(() => _selectedProductId = v);
+                      if (v != null) {
+                        final m = await _reportsRepo.getInventoryMovements(v);
+                        setState(() => _movements = m);
+                      } else {
+                        setState(() => _movements = []);
+                      }
+                    },
           ),
         ),
         Expanded(
@@ -1542,13 +1446,8 @@ class _ReportsPageState extends State<ReportsPage>
                         margin: const EdgeInsets.only(bottom: 8),
                         child: ListTile(
                           leading: Icon(
-                            type == 'sale'
-                                ? Icons.arrow_downward
-                                : Icons.arrow_upward,
-                            color:
-                                type == 'sale'
-                                    ? Colors.redAccent
-                                    : Colors.greenAccent,
+                            type == 'sale' ? Icons.arrow_downward : Icons.arrow_upward,
+                            color: type == 'sale' ? Colors.redAccent : Colors.greenAccent,
                           ),
                           title: Text(
                             type.toUpperCase(),
@@ -1559,18 +1458,12 @@ class _ReportsPageState extends State<ReportsPage>
                           ),
                           subtitle: Text(
                             '${m['created_at']}',
-                            style: const TextStyle(
-                              color: Colors.white38,
-                              fontSize: 12,
-                            ),
+                            style: const TextStyle(color: Colors.white38, fontSize: 12),
                           ),
                           trailing: Text(
                             '${isNegative ? '' : '+'}${qty.toStringAsFixed(2)}',
                             style: TextStyle(
-                              color:
-                                  isNegative
-                                      ? Colors.redAccent
-                                      : Colors.greenAccent,
+                              color: isNegative ? Colors.redAccent : Colors.greenAccent,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
@@ -1659,10 +1552,7 @@ class _StatsCard extends StatelessWidget {
                 : LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
-                  colors: [
-                    color.withValues(alpha: 0.18),
-                    const Color(0xFF1A1A1A),
-                  ],
+                  colors: [color.withValues(alpha: 0.18), const Color(0xFF1A1A1A)],
                 ),
         border: Border.all(
           color:
@@ -1682,21 +1572,14 @@ class _StatsCard extends StatelessWidget {
               Text(
                 label,
                 style: TextStyle(
-                  color:
-                      solid
-                          ? Colors.white.withValues(alpha: 0.75)
-                          : Colors.white38,
+                  color: solid ? Colors.white.withValues(alpha: 0.75) : Colors.white38,
                   fontSize: 13,
                   letterSpacing: 1,
                 ),
               ),
               Text(
                 value,
-                style: TextStyle(
-                  color: contentColor,
-                  fontSize: 28,
-                  fontWeight: FontWeight.bold,
-                ),
+                style: TextStyle(color: contentColor, fontSize: 28, fontWeight: FontWeight.bold),
               ),
             ],
           ),

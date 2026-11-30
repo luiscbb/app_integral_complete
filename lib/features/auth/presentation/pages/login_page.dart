@@ -94,6 +94,9 @@ class _LoginPageState extends State<LoginPage> {
           if (account.billarId.isNotEmpty) {
             await _prefs.setBillarId(account.billarId);
           }
+          if (account.kind == AccountKind.manager && !account.mustChangePassword) {
+            SyncService().schedulePendingSync();
+          }
           final route = account.mustChangePassword
               ? AppRoutes.changeTemporaryPassword
               : account.kind == AccountKind.player

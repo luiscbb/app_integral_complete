@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/services/product_realtime_service.dart';
+import '../../../../core/database/database_helper.dart';
+import '../../../../core/services/sync_session.dart';
 import '../../../../core/storage/preferences_service.dart';
 import '../../../../core/widgets/empty_state.dart';
 import '../../../../core/utils/smart_image.dart';
@@ -15,9 +17,17 @@ import '../../../sales/domain/entities/sale_item_entity.dart';
 import '../../../sales/data/repositories/sales_repository.dart';
 import '../../../sales/data/repositories/stock_reservation_service.dart';
 import '../../../sales/presentation/services/ticket_service.dart';
+import '../../../../core/storage/account_storage.dart';
+import '../../data/staff_sale_cache.dart';
+import '../controllers/staff_quick_sale_controller.dart';
 
 class QuickSalePage extends StatefulWidget {
-  const QuickSalePage({super.key});
+  const QuickSalePage({
+    super.key,
+    this.staffIntegration = false,
+  });
+
+  final bool staffIntegration;
 
   @override
   State<QuickSalePage> createState() => _QuickSalePageState();
@@ -44,25 +54,31 @@ class _QuickSalePageState extends State<QuickSalePage> {
   bool _refreshingFromRealtime = false;
   bool _productRefreshRequestedWhileRunning = false;
   RealtimeChannel? _tablesChannel;
+  StaffQuickSaleController? _staffController;
 
   @override
   void initState() {
     super.initState();
-    _load();
-    _searchCtrl.addListener(_filter);
-    _productChangesSubscription = ProductRealtimeService.instance.changes
-        .listen((_) {
-          _productRefreshDebounce?.cancel();
-          _productRefreshDebounce = Timer(
-            const Duration(milliseconds: 250),
-            _refreshProductsFromRealtime,
-          );
-        });
-    _subscribeToTableChanges();
-    // Recargar stock cada vez que se vuelve a esta pantalla
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (widget.staffIntegration) {
+      unawaited(_openStaff());
+    } else {
       _load();
-    });
+    }
+    _searchCtrl.addListener(_filter);
+    if (!widget.staffIntegration) {
+      _productChangesSubscription = ProductRealtimeService.instance.changes
+          .listen((_) {
+            _productRefreshDebounce?.cancel();
+            _productRefreshDebounce = Timer(
+              const Duration(milliseconds: 250),
+              _refreshProductsFromRealtime,
+            );
+          });
+      _subscribeToTableChanges();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _load();
+      });
+    }
   }
 
   @override
@@ -71,7 +87,77 @@ class _QuickSalePageState extends State<QuickSalePage> {
     _productRefreshDebounce?.cancel();
     _productChangesSubscription?.cancel();
     _tablesChannel?.unsubscribe();
+    if (widget.staffIntegration) _staffController?.dispose();
     super.dispose();
+  }
+
+  Future<void> _openStaff() async {
+    try {
+      if (!AccountStorage.instance.isActive) {
+        throw StateError('La cuenta ya no está activa.');
+      }
+      final client = Supabase.instance.client;
+      final guard = SyncSessionGuard(client, PreferencesService());
+      final db = await DatabaseHelper.instance.database;
+      final controller = StaffQuickSaleController(
+        client: client,
+        cache: StaffSaleCache(db, guard.require),
+        captureSession: guard.capture,
+      );
+      _staffController = controller;
+      controller.addListener(_syncStaff);
+      await controller.load();
+      _syncStaff();
+    } on Exception catch (error, stack) {
+      log('No se pudo abrir Venta rápida de personal', error: error, stackTrace: stack);
+      if (mounted) {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.toString())),
+        );
+      }
+    }
+  }
+
+  void _syncStaff() {
+    final controller = _staffController;
+    if (controller == null || !controller.ready || !mounted) return;
+    final products = controller.products
+        .map(
+          (item) => ProductEntity(
+            id: item.id,
+            barcode: item.barcode,
+            name: item.name,
+            description: item.description,
+            price: item.price,
+            stock: item.inventoryStock,
+            imagePath: item.imagePath,
+            isPromo: item.isPromo ? 1 : 0,
+            parentId: item.parentId,
+            piecesPerUnit: item.piecesPerUnit,
+            category: item.category,
+            presentation: item.presentation,
+            isActive: item.isActive,
+          ),
+        )
+        .toList(growable: false);
+    final components = {
+      for (final item in controller.products)
+        if (item.isPromo) item.id: item.components,
+    };
+    setState(() {
+      _all = products;
+      _filtered = products;
+      _promoComponents
+        ..clear()
+        ..addAll(components);
+      _tableReserved.clear();
+      _cart
+        ..clear()
+        ..addAll(controller.cart);
+      _isLoading = controller.busy;
+    });
+    _filter();
   }
 
   void _subscribeToTableChanges() {
@@ -107,6 +193,11 @@ class _QuickSalePageState extends State<QuickSalePage> {
   }
 
   Future<void> _load() async {
+    if (widget.staffIntegration) {
+      await _staffController?.load();
+      _syncStaff();
+      return;
+    }
     setState(() => _isLoading = true);
     final data = await _productRepo.getAll();
     final compMap = <int, Map<int, int>>{};
@@ -266,11 +357,29 @@ class _QuickSalePageState extends State<QuickSalePage> {
       );
       return;
     }
+    if (widget.staffIntegration) {
+      final controller = _staffController;
+      if (controller != null) {
+        unawaited(
+          controller.setQuantity(p.id!, (controller.cart[p.id] ?? 0) + 1),
+        );
+      }
+      return;
+    }
     setState(() => _cart[p.id!] = (_cart[p.id] ?? 0) + 1);
     _persistReservation();
   }
 
   void _remove(int id) {
+    if (widget.staffIntegration) {
+      final controller = _staffController;
+      if (controller != null) {
+        unawaited(
+          controller.setQuantity(id, (controller.cart[id] ?? 0) - 1),
+        );
+      }
+      return;
+    }
     setState(() {
       if ((_cart[id] ?? 0) <= 1) {
         _cart.remove(id);
@@ -282,6 +391,7 @@ class _QuickSalePageState extends State<QuickSalePage> {
   }
 
   Future<void> _persistReservation() async {
+    if (widget.staffIntegration) return;
     await _reservationService.setQuickSaleReservation(_cartItems);
   }
 
@@ -487,6 +597,18 @@ class _QuickSalePageState extends State<QuickSalePage> {
     final result = await _showPaymentDialog();
     if (result == null) return;
     final (paid, method) = result;
+    if (widget.staffIntegration) {
+      final controller = _staffController!;
+      final expectedCart = Map<int, int>.of(controller.cart);
+      await controller.checkout(
+        paid: paid,
+        paymentMethod: method,
+        expectedTotal: controller.total,
+        expectedCart: expectedCart,
+      );
+      _syncStaff();
+      return;
+    }
     final itemsSnapshot = List<SaleItemEntity>.from(_cartItems);
     final totalSnapshot = _total;
 

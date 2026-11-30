@@ -13,6 +13,7 @@ import '../../../inventory/data/repositories/product_repository.dart';
 import '../../../inventory/domain/entities/product_entity.dart';
 import '../../../inventory/presentation/pages/inventory_page.dart';
 import '../../data/repositories/purchases_repository.dart';
+import '../../data/repositories/staff_purchases_admin_adapter.dart';
 import '../../domain/entities/provider_entity.dart';
 import '../../domain/entities/purchase_entity.dart';
 import '../../domain/entities/purchase_payment_terms.dart';
@@ -22,7 +23,9 @@ import '../../../../core/widgets/empty_state.dart';
 import '../../../../core/widgets/admin_pin_dialog.dart';
 
 class PurchasesPage extends StatefulWidget {
-  const PurchasesPage({super.key});
+  const PurchasesPage({super.key, this.staffIntegration = false});
+
+  final bool staffIntegration;
 
   @override
   State<PurchasesPage> createState() => _PurchasesPageState();
@@ -40,13 +43,15 @@ class _PurchasesPageState extends State<PurchasesPage> with SingleTickerProvider
   bool _isLoading = true;
   RealtimeChannel? _providersChannel;
   RealtimeChannel? _purchasesChannel;
+  final StaffPurchasesAdminAdapter _staffAdapter =
+      StaffPurchasesAdminAdapter();
 
   @override
   void initState() {
     super.initState();
     _tabs = TabController(length: 3, vsync: this);
     _load();
-    _subscribeToChanges();
+    if (!widget.staffIntegration) _subscribeToChanges();
   }
 
   @override
@@ -102,6 +107,18 @@ class _PurchasesPageState extends State<PurchasesPage> with SingleTickerProvider
 
   Future<void> _load() async {
     setState(() => _isLoading = true);
+    if (widget.staffIntegration) {
+      final data = await _staffAdapter.load();
+      if (mounted) {
+        setState(() {
+          _providers = data.providers;
+          _products = data.products;
+          _history = data.history;
+          _isLoading = false;
+        });
+      }
+      return;
+    }
     final p = await _repo.getProviders();
     final pr = await _productRepo.getAll();
     final h = await _repo.getHistory();
@@ -139,9 +156,37 @@ class _PurchasesPageState extends State<PurchasesPage> with SingleTickerProvider
               : TabBarView(
                 controller: _tabs,
                 children: [
-                  _NewPurchaseTab(providers: _providers, products: _products, onSaved: _load),
-                  _ProvidersTab(providers: _providers, products: _products, repo: _repo, onChanged: _load),
-                  _HistoryTab(history: _history, onPurchaseCancelled: _load),
+                  _NewPurchaseTab(
+                    providers: _providers,
+                    products: _products,
+                    onSaved: _load,
+                    onRecord:
+                        widget.staffIntegration ? _staffAdapter.record : null,
+                  ),
+                  _ProvidersTab(
+                    providers: _providers,
+                    products: _products,
+                    repo: _repo,
+                    onChanged: _load,
+                    getProviderProductIds:
+                        widget.staffIntegration
+                            ? _staffAdapter.providerProductIds
+                            : null,
+                    onSaveProvider:
+                        widget.staffIntegration
+                            ? _staffAdapter.saveProvider
+                            : null,
+                    onArchiveProvider:
+                        widget.staffIntegration
+                            ? _staffAdapter.archiveProvider
+                            : null,
+                  ),
+                  _HistoryTab(
+                    history: _history,
+                    onPurchaseCancelled:
+                        widget.staffIntegration ? null : _load,
+                    canInspect: !widget.staffIntegration,
+                  ),
                 ],
               ),
     );
@@ -152,7 +197,13 @@ class _NewPurchaseTab extends StatefulWidget {
   final List<ProviderEntity> providers;
   final List<ProductEntity> products;
   final VoidCallback onSaved;
-  const _NewPurchaseTab({required this.providers, required this.products, required this.onSaved});
+  final Future<void> Function(PurchaseEntity)? onRecord;
+  const _NewPurchaseTab({
+    required this.providers,
+    required this.products,
+    required this.onSaved,
+    this.onRecord,
+  });
 
   @override
   State<_NewPurchaseTab> createState() => _NewPurchaseTabState();
@@ -215,7 +266,8 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
     }
     setState(() => _saving = true);
     try {
-      final session = SyncService().captureProviderSession();
+      final session =
+          widget.onRecord == null ? SyncService().captureProviderSession() : null;
       final provider = _provider == null ? null : widget.providers
           .where((provider) => provider.id == _provider!.id).firstOrNull;
       if (_provider != null && provider == null) {
@@ -236,7 +288,7 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
         builder: (_) => PurchasePaymentDialog(provider: provider, total: total),
       );
       if (payment == null || !mounted) return;
-      SyncService().requireProviderSession(session);
+      if (session != null) SyncService().requireProviderSession(session);
       final purchase = PurchaseEntity(
         providerId: provider?.id,
         reference: reference,
@@ -244,9 +296,13 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
         paymentTerms: payment,
         items: items,
       );
-      final purchaseId = await _repo.savePurchase(
-        purchase: purchase, expectedSession: session,
-      );
+      final purchaseId =
+          widget.onRecord != null
+              ? await widget.onRecord!(purchase).then((_) => 0)
+              : await _repo.savePurchase(
+                purchase: purchase,
+                expectedSession: session!,
+              );
       if (!mounted) return;
 
       final itemsForPdf = items
@@ -273,6 +329,15 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
         _cart.clear();
       });
       widget.onSaved();
+      if (widget.onRecord != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Compra confirmada con el servidor.'),
+            backgroundColor: Colors.green,
+          ),
+        );
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Compra guardada localmente y stock actualizado. La sincronización queda pendiente.'),
@@ -280,7 +345,7 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
         ),
       );
       try {
-        final header = await _repo.getPurchaseHeader(purchaseId, session: session);
+        final header = await _repo.getPurchaseHeader(purchaseId, session: session!);
         if (!mounted) return;
         await _showPurchasePdf(
           context: context,
@@ -984,7 +1049,18 @@ class _ProvidersTab extends StatefulWidget {
   final List<ProductEntity> products;
   final PurchasesRepository repo;
   final VoidCallback onChanged;
-  const _ProvidersTab({required this.providers, required this.products, required this.repo, required this.onChanged});
+  final Future<List<int>> Function(int)? getProviderProductIds;
+  final Future<void> Function(ProviderEntity, List<int>)? onSaveProvider;
+  final Future<void> Function(int)? onArchiveProvider;
+  const _ProvidersTab({
+    required this.providers,
+    required this.products,
+    required this.repo,
+    required this.onChanged,
+    this.getProviderProductIds,
+    this.onSaveProvider,
+    this.onArchiveProvider,
+  });
 
   @override
   State<_ProvidersTab> createState() => _ProvidersTabState();
@@ -1041,7 +1117,11 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                               icon: const Icon(Icons.archive_outlined, color: Colors.red),
                               onPressed: () async {
                                 try {
-                                  await widget.repo.deleteProvider(p.id!);
+                                  if (widget.onArchiveProvider != null) {
+                                    await widget.onArchiveProvider!(p.id!);
+                                  } else {
+                                    await widget.repo.deleteProvider(p.id!);
+                                  }
                                   widget.onChanged();
                                 } catch (error) {
                                   if (context.mounted) {
@@ -1074,7 +1154,14 @@ class _ProvidersTabState extends State<_ProvidersTab> {
     String? creditDaysError;
     final List<String> days = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
     final selectedDays = List<String>.from(existing?.visitDays ?? []);
-    final selectedProductIds = List<int>.from(await widget.repo.getProviderProductIds(existing?.id ?? -1));
+    final selectedProductIds =
+        widget.getProviderProductIds != null
+            ? List<int>.from(
+              await widget.getProviderProductIds!(existing?.id ?? -1),
+            )
+            : List<int>.from(
+              await widget.repo.getProviderProductIds(existing?.id ?? -1),
+            );
 
     if (!context.mounted) return;
     final creditDaysCtrl = TextEditingController(text: existing?.creditDays?.toString() ?? '');
@@ -1257,7 +1344,17 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                           preferredPaymentMethod: preferredPaymentMethod,
                         );
                         try {
-                          await widget.repo.saveProvider(provider, selectedProductIds);
+                          if (widget.onSaveProvider != null) {
+                            await widget.onSaveProvider!(
+                              provider,
+                              selectedProductIds,
+                            );
+                          } else {
+                            await widget.repo.saveProvider(
+                              provider,
+                              selectedProductIds,
+                            );
+                          }
                           if (ctx.mounted) Navigator.pop(ctx);
                           widget.onChanged();
                         } catch (error) {
@@ -1571,7 +1668,12 @@ Future<Uint8List?> _loadLogoBytes() => loadBusinessLogo(PreferencesService());
 class _HistoryTab extends StatelessWidget {
   final List<Map<String, dynamic>> history;
   final Future<void> Function()? onPurchaseCancelled;
-  const _HistoryTab({required this.history, this.onPurchaseCancelled});
+  final bool canInspect;
+  const _HistoryTab({
+    required this.history,
+    this.onPurchaseCancelled,
+    this.canInspect = true,
+  });
 
   Future<void> _showDetail(BuildContext context, Map<String, dynamic> h) async {
     final repo = PurchasesRepository();
@@ -1918,7 +2020,7 @@ class _HistoryTab extends StatelessWidget {
             '\$${(h['total'] as num).toStringAsFixed(2)}',
             style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold),
           ),
-          onTap: () => _showDetail(context, h),
+          onTap: canInspect ? () => _showDetail(context, h) : null,
         );
       },
     );

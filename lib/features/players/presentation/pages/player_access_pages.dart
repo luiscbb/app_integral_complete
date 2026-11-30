@@ -5,6 +5,7 @@ import '../../../../core/routes/app_routes.dart';
 import '../../../../core/utils/scoped_remote_image.dart';
 import '../../../auth/data/auth_access_repository.dart';
 import '../../../auth/presentation/pages/managed_account_sign_out.dart';
+import '../../data/repositories/player_repository.dart';
 import '../../domain/entities/player_stats.dart';
 import 'player_detail_page.dart';
 
@@ -174,17 +175,46 @@ class _ChangeTemporaryPasswordPageState
   }
 }
 
-class PlayerPortalPage extends StatelessWidget {
+class PlayerPortalPage extends StatefulWidget {
   final PlayerEntity player;
 
   const PlayerPortalPage({super.key, required this.player});
+
+  @override
+  State<PlayerPortalPage> createState() => _PlayerPortalPageState();
+}
+
+class _PlayerPortalPageState extends State<PlayerPortalPage> {
+  late PlayerEntity _player = widget.player;
 
   Future<void> _signOut(BuildContext context) async {
     await signOutManagedAccount(context);
   }
 
+  Future<void> _openGames() async {
+    await Navigator.pushNamed(context, AppRoutes.games);
+    if (!mounted) return;
+    try {
+      final refreshed =
+          await PlayerRepository().getCurrentAuthenticatedPlayer();
+      if (refreshed == null) {
+        throw StateError('El perfil de jugador ya no está disponible.');
+      }
+      if (mounted) setState(() => _player = refreshed);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('No se pudieron actualizar las estadísticas: $error'),
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final player = _player;
     final expiry = DateTime.tryParse(player.expiresAt);
     final status =
         player.archivedAt != null
@@ -269,6 +299,12 @@ class PlayerPortalPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: _openGames,
+                icon: const Icon(Icons.sports_bar_rounded),
+                label: const Text('RETAS / TRAINING'),
+              ),
+              const SizedBox(height: 12),
               OutlinedButton.icon(
                 onPressed:
                     () => Navigator.push(

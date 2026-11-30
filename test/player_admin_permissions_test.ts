@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { canManagePlayers, resolveBusinessRole } from '../supabase/functions/player-admin/permissions.ts';
+import {
+  canCreatePlayers,
+  canManagePlayers,
+  resolveBusinessRole,
+} from '../supabase/functions/player-admin/permissions.ts';
 
 test('access requires an active membership and a matching owner for admins', () => {
   const admin = { role: 'admin', is_active: true, must_change_password: false };
@@ -35,4 +39,13 @@ test('staff managers require the players module', () => {
 test('other roles cannot manage players', () => {
   assert.equal(canManagePlayers(null, 'cajero', ['players'], false), false);
   assert.equal(canManagePlayers('player', 'cajero', ['players'], false), false);
+});
+
+test('create-only player permission cannot manage existing registrations', () => {
+  assert.equal(canCreatePlayers('manager', 'encargado', ['players_create'], false), true);
+  assert.equal(canCreatePlayers('manager', 'encargado', ['players'], false), true);
+  assert.equal(canCreatePlayers('manager', 'encargado', [], false), false);
+  assert.equal(canCreatePlayers('manager', 'encargado', ['players_create'], true), false);
+  assert.equal(canManagePlayers('manager', 'encargado', ['players_create'], false), false);
+  assert.equal(canManagePlayers('manager', 'encargado', ['players'], false), true);
 });

@@ -6,8 +6,13 @@ import '../../../tournaments/data/tournament_repository.dart';
 import '../../../tournaments/domain/tournament.dart';
 
 class PlayersProvider extends ChangeNotifier {
+  PlayersProvider({this.createOnly = false}) {
+    if (!createOnly) _load();
+  }
+
   final _repo = PlayerRepository();
   final _tournamentRepository = TournamentRepository();
+  final bool createOnly;
   List<PlayerEntity> _players = [];
   final Map<String, (int, int)> _tournamentRecords = {};
   bool _loading = true;
@@ -16,10 +21,6 @@ class PlayersProvider extends ChangeNotifier {
   List<PlayerEntity> get players => List.unmodifiable(_players);
   bool get isLoading => _loading;
   bool get isAdmin => _isAdmin;
-
-  PlayersProvider() {
-    _load();
-  }
 
   Future<void> refresh() => _load();
 
@@ -134,7 +135,7 @@ class PlayersProvider extends ChangeNotifier {
         handicap: handicap,
         avatarPath: avatarPath,
       );
-      await _load();
+      if (!createOnly) await _load();
       return result;
     } catch (e, st) {
       debugPrint('[PlayersProvider] ERROR adding player: $e\n$st');
@@ -189,27 +190,4 @@ class PlayersProvider extends ChangeNotifier {
     await _load();
   }
 
-  Future<void> recordWin(
-    int id, {
-    bool goldenBreak = false,
-    bool breakAndRun = false,
-  }) async {
-    await _repo.recordMatch(
-      id,
-      won: true,
-      goldenBreak: goldenBreak,
-      breakAndRun: breakAndRun,
-    );
-    await _load();
-  }
-
-  Future<void> recordLoss(int id) async {
-    await _repo.recordMatch(id, won: false);
-    await _load();
-  }
-
-  Future<void> recordDraw(int id) async {
-    await _repo.recordMatch(id, won: false, isDraw: true);
-    await _load();
-  }
 }

@@ -18,7 +18,7 @@ test('staff identity is normalized, valid and consistent with Flutter login', ()
 });
 
 test('pilot rejects unsupported modules for both creation and update', () => {
-  for (const module of ['personal_account', 'cash_operations', 'reports', 'players', 'settings']) {
+  for (const module of ['cash_operations', 'reports', 'settings']) {
     const details = { full_name: 'Ana', job_title: 'Caja', modules: ['quick_sale', module] };
     assert.throws(() => parseStaffDraft({ ...details, username: 'pilot' }), /piloto/i);
     assert.throws(() => parseStaffUpdate({
@@ -34,12 +34,28 @@ test('pilot rejects unsupported modules for both creation and update', () => {
     username: 'mesero', full_name: 'Ana', job_title: 'Mesero',
     modules: [
       'billiard_tables', 'billiard_tables_open', 'billiard_tables_consume',
-      'dine_in', 'dine_in_open', 'dine_in_consume',
+      'dine_in', 'dine_in_open', 'dine_in_consume', 'personal_account',
+      'personal_account_open', 'personal_account_consume',
+      'personal_account_transfer',
     ],
   }).modules, [
     'billiard_tables', 'billiard_tables_open', 'billiard_tables_consume',
-    'dine_in', 'dine_in_open', 'dine_in_consume',
+    'dine_in', 'dine_in_open', 'dine_in_consume', 'personal_account',
+    'personal_account_open', 'personal_account_consume',
+    'personal_account_transfer',
   ]);
+  assert.deepEqual(parseStaffDraft({
+    username: 'encargado',
+    full_name: 'Ana',
+    job_title: 'Encargado',
+    modules: ['quick_sale', 'players', 'players_create'],
+  }).modules, ['quick_sale', 'players', 'players_create']);
+  assert.throws(() => parseStaffDraft({
+    username: 'encargado',
+    full_name: 'Ana',
+    job_title: 'Encargado',
+    modules: ['quick_sale', 'players_create'],
+  }), /módulo Jugadores/i);
   for (const modules of [
     ['quick_sale', 'billiard_tables'],
     ['quick_sale', 'billiard_tables_open'],
@@ -131,7 +147,7 @@ test('rejects invalid usernames, identity fields and modules', () => {
     { ...valid, job_title: ' ' },
     { ...valid, modules: [] },
     { ...valid, modules: ['admin'] },
-    { ...valid, modules: ['players', null] },
+    { ...valid, modules: ['players_create', null] },
   ]) {
     assert.throws(() => parseStaffDraft(invalid), TypeError);
   }

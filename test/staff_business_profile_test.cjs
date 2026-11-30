@@ -22,13 +22,14 @@ test('staff branding exposes only its business identity and checks current membe
       );
       create table public.billar_settings (
         billar_id text, business_name text, logo_url text, primary_color integer,
+        hourly_rate double precision,
         private_setting text
       );
       insert into public.business_memberships values
         ('00000000-0000-0000-0000-000000000001', 'A', 'manager', 'mesero1', true, false);
       insert into public.billar_settings values
-        ('A', 'Billar A', 'A/logos/logo.png', 123, 'not exposed'),
-        ('B', 'Billar B', 'B/logos/logo.png', 456, 'not exposed');
+        ('A', 'Billar A', 'A/logos/logo.png', 123, 60, 'not exposed'),
+        ('B', 'Billar B', 'B/logos/logo.png', 456, 80, 'not exposed');
       alter table public.billar_settings enable row level security;
     `);
     const sql = fs.readFileSync(
@@ -41,7 +42,13 @@ test('staff branding exposes only its business identity and checks current membe
     await db.exec(`set role authenticated;
       select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false);`);
     assert.deepEqual((await db.query("select * from public.staff_business_profile('A')")).rows, [
-      { billar_id: 'A', business_name: 'Billar A', logo_url: 'A/logos/logo.png', primary_color: 123 },
+      {
+        billar_id: 'A',
+        business_name: 'Billar A',
+        logo_url: 'A/logos/logo.png',
+        primary_color: 123,
+        hourly_rate: 60,
+      },
     ]);
     await assert.rejects(db.query('select * from public.billar_settings'), /permission denied/i);
     await assert.rejects(db.query("select * from public.staff_business_profile('B')"), /acceso activo/i);

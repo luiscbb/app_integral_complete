@@ -1297,8 +1297,9 @@ class TournamentPlayerHistory {
 
   factory TournamentPlayerHistory.fromTournament(
     TournamentEntity tournament,
-    TournamentEntry entry,
-  ) {
+    TournamentEntry entry, {
+    bool ownOnly = false,
+  }) {
     final gamesByMethod = <String, int>{};
     var matchesPlayed = 0;
     var matchesWon = 0;
@@ -1351,7 +1352,9 @@ class TournamentPlayerHistory {
 
     final finalRound = tournament.finalMatch?.round ?? furthestRound;
     String placement;
-    if (tournament.championEntryId == entry.id) {
+    if (ownOnly) {
+      placement = 'POSICIÓN NO DISPONIBLE';
+    } else if (tournament.championEntryId == entry.id) {
       placement = 'CAMPEÓN';
     } else if (tournament.thirdPlaceEntryId == entry.id) {
       placement = 'TERCER LUGAR';

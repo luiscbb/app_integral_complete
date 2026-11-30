@@ -148,7 +148,22 @@ void main() {
       );
       expect(cashier, isNot(contains(StaffModule.billiardTablesOpen)));
       expect(cashier, isNot(contains(StaffModule.dineInConsume)));
-      expect(StaffRoleRecommendation.supervisor.modules, cashier);
+      expect(cashier, contains(StaffModule.personalAccountCharge));
+      expect(cashier, contains(StaffModule.personalAccountViewAll));
+      final supervisor = StaffRoleRecommendation.supervisor.modules;
+      expect(supervisor, containsAll(cashier));
+      expect(supervisor.difference(cashier), {
+        StaffModule.players,
+        StaffModule.playersCreate,
+      });
+      expect(
+        parseStaffModules([...supervisor.map((module) => module.id)]),
+        supervisor,
+      );
+      expect(
+        () => parseStaffModules(['quick_sale', 'players_create']),
+        throwsFormatException,
+      );
     },
   );
 }

@@ -134,6 +134,39 @@ class StaffTableServiceOutbox {
     return List.unmodifiable(rows.map(_readDraft));
   }
 
+  Future<void> reconcileClosed(SyncSession session, String serviceId) async {
+    requireSession(session);
+    await database.transaction((txn) async {
+      requireSession(session);
+      final rows = await txn.query(
+        'staff_table_service_drafts',
+        where:
+            'service_id = ? AND actor_id = ? AND billar_id = ? AND state = ?',
+        whereArgs: [serviceId, session.actorId, session.billarId, 'active'],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+      final outstanding = await txn.query(
+        'staff_table_service_consumptions',
+        columns: ['request_id'],
+        where:
+            'service_id = ? AND actor_id = ? AND billar_id = ? '
+            'AND (confirmed = 0 OR late = 1)',
+        whereArgs: [serviceId, session.actorId, session.billarId],
+        limit: 1,
+      );
+      if (outstanding.isNotEmpty) return;
+      await txn.update(
+        'staff_table_service_drafts',
+        {'state': 'closed'},
+        where:
+            'service_id = ? AND actor_id = ? AND billar_id = ? AND state = ?',
+        whereArgs: [serviceId, session.actorId, session.billarId, 'active'],
+      );
+      requireSession(session);
+    });
+  }
+
   Future<StaffTableServiceDraft> open({
     required SyncSession session,
     required String serviceId,

@@ -84,7 +84,7 @@ void main() {
       final now = DateTime.utc(2026, 11, 17, 18);
       var db = await DatabaseHelper.instance.database;
       try {
-        expect(await db.getVersion(), 61);
+        expect(await db.getVersion(), 64);
         expect((await db.query('existing_data')).single['value'], 'preserved');
         var outbox = StaffTableServiceOutbox(db, requireSession);
         final first = capture();
@@ -192,6 +192,20 @@ void main() {
           tableId: 7,
           tableType: 'Billar',
           openedAt: now,
+        );
+        await db.update(
+          'staff_table_service_drafts',
+          {'state': 'active'},
+          where: 'service_id = ?',
+          whereArgs: [secondService],
+        );
+        await outbox.reconcileClosed(second, secondService);
+        expect(await outbox.drafts(second), isEmpty);
+        await db.update(
+          'staff_table_service_drafts',
+          {'state': 'pending'},
+          where: 'service_id = ?',
+          whereArgs: [secondService],
         );
         await expectLater(outbox.drafts(first), throwsStateError);
         var checks = 0;
