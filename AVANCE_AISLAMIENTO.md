@@ -1,6 +1,199 @@
 # Avance: aislamiento por cuenta y sincronización
 
-Actualizado: 29 de noviembre de 2026, cierre del día.
+Actualizado: 30 de noviembre de 2026.
+
+## Esperar pruebas físicas y anotaciones del usuario
+
+- **Próxima acción:** esperar a que el usuario termine sus pruebas físicas y
+  comparta sus anotaciones puntuales. No iniciar cambios adicionales ni dar
+  por aprobados los flujos que todavía no haya confirmado.
+- Al recibirlas, revisar primero cada observación y su contexto, reproducir o
+  aclarar lo necesario y corregir primero los roles de personal; después
+  continuar con Retas, Training y torneos según lo acordado. Validar cada
+  corrección con pruebas dirigidas y actualizar este documento con resultados
+  y pendientes. No repetir pruebas, instalaciones ni despliegues ya aprobados
+  salvo que el cambio o un fallo nuevo lo requiera.
+- Para cada incidencia, si está disponible, registrar dispositivo, rol,
+  pantalla, pasos, resultado esperado y observado, y si ocurrió con o sin
+  conexión. No pedir ni guardar contraseñas o datos sensibles en el documento.
+- **Estado al cierre:** M2004J19C y A60L estaban conectados y la aplicación
+  seguía activa en ambos. La compilación instalada tiene el piloto de personal
+  activado; el usuario confirmó que Personal está visible, sin especificar el
+  teléfono. La visibilidad no demuestra que todos los permisos funcionen.
+  Los SQL de Retas e historial propio ya están desplegados; las pruebas
+  autenticadas y la posición privada siguen pendientes.
+- Preservar cuentas, datos, colas, imágenes protegidas y su respaldo. El avance
+  de hoy se incluye en el commit de este corte; los cambios locales ajenos
+  indicados abajo también deben conservarse.
+
+## Corrección de la compilación de personal
+
+- La primera APK de prueba del 30/11 se compiló por error sin
+  `STAFF_PILOT_ENABLED=true`. Eso deshabilitó el acceso de personal y la
+  gestión de personal en esa compilación; **no se había eliminado el código**
+  de Mesero, Cajero ni Encargado. Fue un error de compilación/instalación,
+  no una decisión de eliminar sus funcionalidades.
+- Tras la autorización expresa del usuario se compiló
+  `flutter build apk --debug --no-pub --dart-define=STAFF_PILOT_ENABLED=true`
+  y se actualizó con `adb install -r` tanto M2004J19C como A60L, sin
+  desinstalar ni borrar sus datos. Ambas apps se abrieron; en los logs de sus
+  nuevos procesos se confirmó la inicialización de servicios y no se observó
+  timeout ni excepción fatal en la comprobación inicial. No se modificaron
+  SQL, cuentas ni permisos durante esta corrección.
+- El APK incluye ambas arquitecturas. Pasaron ocho pruebas de acceso y gestión
+  de personal con la configuración predeterminada y, con el piloto activado,
+  la prueba de creación/recuperación/edición/desactivación en fixture aislado.
+  Un primer intento ejecutó también con el piloto activado una prueba que
+  exige explícitamente el piloto desactivado; falló por esa configuración y
+  porque el fixture de esa prueba no inicializa Supabase. Se ejecutó de nuevo
+  con su configuración esperada y pasó. No interpretar ese fallo como una
+  prueba física del dispositivo.
+- El usuario confirmó que la gestión de personal está **visible** tras la
+  corrección; no indicó en cuál teléfono. Quedan pendientes la comprobación
+  del formulario en ambos dispositivos y el acceso y permisos efectivos de
+  cada rol con cuentas de prueba. Continuar con el punto de roles siguiente y
+  no volver a compilar el APK de prueba de personal sin el flag. Se verificaron
+  los 22 recursos originales y su respaldo: intactos.
+
+## Punto de reanudación: terminar roles primero
+
+El usuario indicó que el siguiente trabajo debe ser **terminar la parte de los
+roles** y después volver a Retas, Training y torneos. Esta sección y el último
+corte de servidor prevalecen sobre los puntos de reanudación históricos.
+
+1. **Revisar el estado vigente de roles antes de cambiarlo.** Partir del corte
+   «Cajero, Encargado y cobro aislado» y de las decisiones funcionales ya
+   acordadas. Mesero, Cajero y Encargado son recomendaciones distintas y
+   configurables, no límites rígidos; modificar una plantilla no cambia
+   cuentas existentes. Conservar las pantallas originales de administración
+   y habilitar únicamente las acciones autorizadas, sin crear UI alternativa.
+2. **Comprobar el acceso del piloto en la compilación corregida.** La primera
+   APK omitía el flag, pero la instalada ahora sí se compiló con
+   `--dart-define=STAFF_PILOT_ENABLED=true`. Confirmar en los dispositivos
+   el formulario y el acceso efectivo de personal; el arranque por sí solo no
+   los valida. No habilitar permisos ni desplegar cambios por suposición.
+3. **Completar las comprobaciones físicas de permisos.** Revisar Mesero en
+   Mesas, Comandas y Cuenta personal: abrir/anotar lo propio, sin cobro ni
+   acceso a cuentas ajenas por defecto. Verificar por separado Cajero y
+   Encargado, sus permisos de cobro/visibilidad y que solo Encargado tenga la
+   recomendación de registrar jugadores. El administrador puede configurar
+   permisos adicionales. Probar también el formulario de plantillas y su
+   confirmación sin modificar cuentas existentes por accidente. Reproducir e
+   investigar el rechazo de sesión del formulario solo si vuelve a aparecer.
+4. **Revisar lo que falte para terminar roles**, incluida Caja y turnos:
+   `cash_operations` es independiente de los informes y actualmente no está
+   en `pilotModules`; Informes de caja es consulta. Contrastar código,
+   permisos remotos y decisiones documentadas antes de definir cambios o
+   habilitar acciones. Las pruebas físicas de apertura/consumo offline,
+   reconexión, recuperación de cobro y ajuste tardío también siguen pendientes
+   donde correspondan. No crear ni cambiar cuentas, permisos o transacciones
+   por suposición; acordar las pruebas necesarias con el usuario.
+5. **Después volver al corte de jugadores:** el usuario hará después las
+   pruebas de Training, Reta, partida manual e historial propio en ambos
+   teléfonos. Falta también calcular de forma segura la posición propia en
+   torneos sin revelar resultados ajenos. Los SQL de Retas y de historial ya
+   están desplegados: no volver a ejecutarlos por rutina.
+
+Referencias iniciales: `lib/features/auth/domain/staff_access.dart`,
+`lib/features/auth/data/auth_access_repository.dart`,
+`lib/features/auth/presentation/pages/staff_route_gate.dart`,
+`lib/features/auth/presentation/widgets/staff_account_form.dart` y el corte
+de roles citado abajo. `AuthAccessRepository` mantiene separadas las clases de
+cuenta y verifica sesión, membresía y módulos; no confundir una recomendación
+de puesto con el rol de membresía del servidor.
+
+**Ya validado, no repetir por rutina:** el corte de roles registra sus suites
+Flutter, PGlite, TypeScript, análisis y despliegues incrementales; el corte
+posterior registra concurrencia PostgreSQL y postflight de Retas/torneos.
+Repetir solo las pruebas afectadas por cambios o por un fallo nuevo. No
+ejecutar `staff_rollout_install.sql` ni reinstalar dependencias por rutina.
+
+**Estado de conservación:** los cambios de código previos están en GitHub hasta
+`aaa5ce6`; el avance del 30/11 se incluye en el commit de este corte.
+`.vscode/settings.json` y
+`supabase/.temp/cli-latest` son cambios locales ajenos: conservarlos. Los 22
+recursos originales y su respaldo deben permanecer; no ejecutar limpiezas,
+restauraciones masivas ni borrar colas o datos. El SHA-256 del ZIP se volvió a
+verificar en este cierre y coincide con el indicado abajo. Ambos procesos de la
+app seguían activos al comprobarse; faltan las pruebas físicas de roles.
+
+## Último corte: servidor actualizado y prueba Android disponible
+
+- El usuario confirmó que **ambos teléfonos entran a la aplicación** y autorizó
+  verificar y aplicar los dos scripts incrementales si las comprobaciones eran
+  satisfactorias. La aplicación de prueba permanece abierta en M2004J19C y
+  A60L; se instaló sin desinstalar ni borrar datos.
+- El preflight de solo lectura confirmó que el proyecto remoto es el usado por
+  la app, que las columnas base y restricciones relevantes están presentes,
+  que no hay identidades de jugador duplicadas ni arreglos de torneo inválidos,
+  y que `has_staff_module_access` existe con permisos para `authenticated` y
+  no para `anon`. Los objetos nuevos aún no existían.
+- Pasaron los dos tests PGlite dirigidos de Retas y privacidad de torneos,
+  ejecutados con una instalación aislada de PGlite 0.5.16 y copias idénticas
+  de los SQL. El primer intento con la dependencia existente falló por faltar
+  `index.cjs`; no se borró ni modificó `node_modules` del proyecto.
+- Se aplicaron juntos en una sola transacción
+  `supabase/player_reta_partial.sql` y
+  `supabase/player_tournament_history_partial.sql` al proyecto remoto
+  autorizado. No volver a aplicarlos por rutina. Sus SHA-256 al desplegar eran
+  `ba92bdaef3e0ddfe2f459d631137111361a02d55df6de4676fee107216124a07`
+  y `d836bdd438a0ac97fc679d90f804bebd925fc6b59a5a5d8f7a1c839cfc8581cf`,
+  respectivamente.
+- Postflight: están las cinco columnas nuevas, la tabla protegida de rachas,
+  los tres triggers y las cuatro RPC públicas. Las cuatro RPC conceden
+  ejecución a `authenticated` y no a `anon`; la función interna de rachas no
+  concede ejecución a ninguno de los dos. Las cuatro rutas REST respondieron
+  HTTP 401 / SQLSTATE 42501 a solicitudes anónimas. Esto no sustituye pruebas
+  de las funciones con cuentas autenticadas ni pruebas de UI.
+- **Pendiente después de roles:** probar con cuentas de prueba en ambos teléfonos Reta,
+  Training, partida manual e historial propio de torneos; verificar recibos y
+  estadísticas, aislamiento por cuenta y sincronización tras reconexión. El
+  usuario indicó que hará estas pruebas después y que los datos actuales no
+  son reales. No afirmar que los flujos ya fueron probados ni eliminar datos
+  o solicitudes pendientes. La posición privada de torneos sigue sin
+  calcularse y muestra «POSICIÓN NO DISPONIBLE»; no inventarla.
+- Los dos dispositivos conectados ya tienen el cliente nuevo. El guard del
+  servidor puede rechazar estadísticas enviadas por otros clientes antiguos;
+  comprobar y actualizar cualquier otro dispositivo antes de usarlo para
+  registrar partidas. Este corte y el siguiente se incluyen en el commit
+  de documentación del 30/11.
+  Los apartados históricos que indiquen SQL sin desplegar o app sin instalar
+  describen el estado anterior y quedan sustituidos por este corte.
+
+## Corte del 30 de noviembre: aplicación de prueba Android
+
+- El usuario conectó M2004J19C y A60L y autorizó actualizar la aplicación y
+  utilizar la configuración actual, indicando que la información no es real.
+  La configuración apunta a un servidor no local. En esta fase inicial aún no
+  se habían aplicado scripts SQL ni hecho transacciones de prueba.
+- `flutter build apk --debug --no-pub` terminó correctamente; el APK contiene
+  código para `arm64-v8a` y `armeabi-v7a`. Se instaló con `adb install -r` en
+  ambos dispositivos, sin desinstalar ni borrar datos, y se abrió su actividad
+  principal. Los procesos continuaban activos después de abrirlos.
+- En ambos dispositivos se observó al menos un `TimeoutException` de ocho
+  segundos durante la verificación inicial de cuenta; en el M2004J19C los
+  servicios de la app se inicializaron. Un sondeo desde la PC recibió HTTP 401
+  del endpoint de salud sin credenciales tras unos 19 segundos. Eso no
+  identifica la causa ni demuestra que el acceso autenticado funcione. Verificar
+  en pantalla si la cuenta llegó a abrir y, de ser necesario, usar Reintentar.
+  No se ha comprobado el funcionamiento completo de los módulos.
+- En esta fase inicial, el historial privado de torneos, las Retas y la
+  sincronización nueva de partidas manuales dependían de RPC aún no
+  desplegadas. El corte superior documenta su despliegue posterior y las
+  pruebas que faltan. La posición privada sigue sin calcularse.
+- La compilación reveló archivos faltantes de las dependencias `printing
+  5.15.0`, `image 4.9.1`, `win32 5.15.0`, `cupertino_icons 1.0.9` y `jni
+  1.0.0`. Se restauraron solo los seis archivos ausentes desde archivos de
+  paquetes oficiales cuyo SHA-256 coincide con `pubspec.lock`, sin reemplazar
+  archivos existentes. También se retiró el atributo de solo lectura de 19
+  **copias generadas** idénticas a los originales en `build`, porque impedía
+  recompilar; no se modificaron los originales protegidos.
+- Se verificaron nuevamente los 22 recursos originales y su ZIP: coinciden y
+  los originales siguen en solo lectura. El ZIP no está en GitHub. El trabajo
+  de código previo sigue en los commits subidos el día anterior. Persisten
+  los cambios locales ajenos
+  en `.vscode/settings.json` y `supabase/.temp/cli-latest`: no descartarlos.
+- No se tiene acceso al porcentaje de créditos desde esta sesión.
 
 ## Protección de recursos y respaldo para reanudar
 
@@ -53,7 +246,11 @@ Actualizado: 29 de noviembre de 2026, cierre del día.
 - No se modificó producción, no se instaló la aplicación y no se retomaron
   otros pendientes durante esta recuperación.
 
-## Reanudación para mañana: leer antes de modificar
+## Reanudación anterior del 29 de noviembre (histórica)
+
+El punto de reanudación vigente está al principio del documento. Los pasos de
+este apartado reflejan el estado del 29 de noviembre; no repetirlos si ya se
+realizaron en los cortes posteriores.
 
 1. **Conservar el trabajo actual.** El trabajo acumulado quedó en un commit
    de respaldo subido a `origin/master`; revisar `git status` para detectar
