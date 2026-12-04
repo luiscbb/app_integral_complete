@@ -60,6 +60,32 @@ class _StaffAccountFormState extends State<StaffAccountForm> {
 
   void _selectModule(StaffModule module, bool? selected) {
     setState(() {
+      if (module == StaffModule.inventory) {
+        final permissions = module.sectionPermissions.values;
+        if (selected == true) {
+          _modules.add(module);
+          if (permissions.any(_modules.contains)) {
+            _modules.addAll(permissions);
+          }
+        } else {
+          _modules
+            ..remove(module)
+            ..removeAll(permissions);
+        }
+        _showModulesError = false;
+        return;
+      }
+      if (module.parent == StaffModule.inventory) {
+        if (selected == true) {
+          _modules
+            ..add(StaffModule.inventory)
+            ..add(module);
+        } else {
+          _modules.remove(module);
+        }
+        _showModulesError = false;
+        return;
+      }
       if (module.isOperationalPermission) {
         final parent = module.parent!;
         if (selected == true) {
@@ -79,6 +105,18 @@ class _StaffAccountFormState extends State<StaffAccountForm> {
         }
         _showModulesError = false;
         return;
+      }
+      if (module == StaffModule.purchasesPaymentTerms) {
+        if (selected == true) {
+          _modules.add(StaffModule.purchasesRecord);
+        } else {
+          _modules.remove(StaffModule.purchasesPaymentTerms);
+          _showModulesError = false;
+          return;
+        }
+      }
+      if (module == StaffModule.purchasesRecord && selected == false) {
+        _modules.remove(StaffModule.purchasesPaymentTerms);
       }
       final permissions = module.sectionPermissions.values;
       final targets = permissions.isEmpty ? [module] : permissions;
@@ -309,6 +347,18 @@ class _StaffAccountFormState extends State<StaffAccountForm> {
     final complete =
         module.sectionPermissions.isNotEmpty &&
         module.sectionPermissions.values.every(_modules.contains);
+    final inventoryPermissions =
+        module == StaffModule.inventory
+            ? module.sectionPermissions.values.where(_modules.contains).length
+            : 0;
+    final inventorySelection =
+        module == StaffModule.inventory
+            ? inventoryPermissions == module.sectionPermissions.length
+                ? true
+                : inventoryPermissions > 0
+                ? null
+                : _modules.contains(module)
+            : null;
     return ExpansionTile(
       key: ValueKey('staff_module_${module.id}'),
       tilePadding: EdgeInsets.zero,
@@ -316,7 +366,9 @@ class _StaffAccountFormState extends State<StaffAccountForm> {
         key: ValueKey('staff_module_checkbox_${module.id}'),
         tristate: true,
         value:
-            _modules.contains(module) || complete
+            module == StaffModule.inventory
+                ? inventorySelection
+                : _modules.contains(module) || complete
                 ? true
                 : partial
                 ? null
@@ -324,15 +376,22 @@ class _StaffAccountFormState extends State<StaffAccountForm> {
         semanticLabel: 'Asignar ${module.label}',
         onChanged:
             available
-                ? (_) => _selectModule(
-                  module,
-                  !(_modules.contains(module) || complete),
-                )
+                ? module == StaffModule.inventory
+                    ? (selected) => _selectModule(
+                      module,
+                      inventorySelection == null ? true : selected,
+                    )
+                    : (_) => _selectModule(
+                      module,
+                      !(_modules.contains(module) || complete),
+                    )
                 : null,
       ),
       title: Text(module.label),
       subtitle: Text(
-        available
+        module == StaffModule.inventory
+            ? 'Consulta y acciones independientes'
+            : available
             ? 'Módulo completo disponible'
             : module.sectionPermissions.isNotEmpty
             ? 'Solo subcategorías habilitadas'
@@ -350,7 +409,9 @@ class _StaffAccountFormState extends State<StaffAccountForm> {
                       ? (selected) => _selectModule(permission, selected)
                       : null,
               subtitle: Text(
-                permission.isOperationalPermission
+                permission.parent == StaffModule.inventory
+                    ? 'Permiso independiente; no concede otras operaciones.'
+                    : permission.isOperationalPermission
                     ? permission.canAssignWhole
                         ? 'Permiso independiente; no concede otras acciones.'
                         : 'Pendiente de integración del servicio.'

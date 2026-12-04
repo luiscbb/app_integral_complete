@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:app_integral_complete/core/services/sync_session.dart';
 import 'package:app_integral_complete/features/inventory/data/repositories/staff_inventory_repository.dart';
+import 'package:app_integral_complete/features/inventory/domain/entities/staff_inventory_product.dart';
+import 'package:app_integral_complete/features/auth/domain/staff_access.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -22,6 +24,7 @@ void main() {
   var changeScopeAt = '';
   var revokeDuringRead = false;
   var rejectProducts = false;
+  Map<String, dynamic>? rpcPayload;
 
   setUp(() async {
     membership = {
@@ -42,6 +45,7 @@ void main() {
       'price': 12,
       'cost': 7,
       'stock': 3.5,
+      'stock_revision': 4,
       'is_active': true,
       'is_promo': 0,
       'parent_id': null,
@@ -55,6 +59,7 @@ void main() {
     changeScopeAt = '';
     revokeDuringRead = false;
     rejectProducts = false;
+    rpcPayload = null;
     transport = MockClient((request) async {
       Object? data;
       var status = 200;
@@ -82,6 +87,22 @@ void main() {
             'created_at': '2025-01-01T00:00:00Z',
           },
         };
+      } else if (request.url.path ==
+          '/rest/v1/rpc/apply_staff_inventory_operation') {
+        expect(request.method, 'POST');
+        expect(request.headers['authorization'], 'Bearer ${session.token}');
+        rpcPayload = jsonDecode(request.body) as Map<String, dynamic>;
+        data = {
+          'request_id': rpcPayload!['p_request_id'],
+          'product_id': rpcPayload!['p_product_id'],
+          'operation': rpcPayload!['p_operation'],
+          'previous_value': rpcPayload!['p_expected_value'],
+          'new_value': rpcPayload!['p_new_value'],
+          'revision':
+              rpcPayload!['p_expected_revision'] == null
+                  ? 4
+                  : (rpcPayload!['p_expected_revision'] as int) + 1,
+        };
       } else {
         expect(request.method, 'GET');
         expect(request.headers['authorization'], 'Bearer ${session.token}');
@@ -97,7 +118,10 @@ void main() {
         } else if (request.url.path == '/rest/v1/products') {
           productCalls++;
           expect(request.url.queryParameters['billar_id'], 'eq.A');
-          expect(request.url.queryParameters['is_active'], 'eq.true');
+          expect(
+            request.url.queryParameters['is_active'],
+            anyOf(isNull, 'eq.true'),
+          );
           expect(request.url.queryParameters['order'], startsWith('id.asc'));
           expect(request.url.queryParameters['limit'], '500');
           expect(
@@ -178,6 +202,24 @@ void main() {
     },
   );
 
+  test('loads inactive products only with the activation permission', () async {
+    membership['allowed_modules'] = ['inventory', 'inventory_toggle_products'];
+    pages = {
+      0: [
+        product,
+        {...product, 'id': 2, 'is_active': false},
+      ],
+    };
+    final products = await repository.load(session, includeInactive: true);
+    expect(products.map((product) => product.isActive), [true, false]);
+
+    membership['allowed_modules'] = ['inventory'];
+    await expectLater(
+      repository.load(session, includeInactive: true),
+      throwsStateError,
+    );
+  });
+
   test(
     'refuses other modules, revoked accounts and pending passwords before fetching costs',
     () async {
@@ -208,11 +250,12 @@ void main() {
         {'cost': null},
         {'cost': -1},
         {'cost': '7'},
+        {'stock_revision': -1},
+        {'is_active': 1},
         {'price': -1},
         {'stock': 'Infinity'},
         {'barcode': 3},
         {'category': 3},
-        {'is_active': false},
         {'is_promo': 2},
         {'parent_id': 1},
       ]) {
@@ -265,6 +308,42 @@ void main() {
         repository.load(session),
         throwsA(isA<PostgrestException>()),
       );
+    },
+  );
+
+  test(
+    'uses the specific permission and revision for stock adjustments',
+    () async {
+      membership['allowed_modules'] = ['inventory', 'inventory_adjust_stock'];
+      final staffProduct = StaffInventoryProduct.fromMap(
+        product,
+        billarId: 'A',
+      );
+      await repository.applyOperation(
+        session,
+        product: staffProduct,
+        permission: StaffModule.inventoryAdjustStock,
+        operation: 'adjust_stock',
+        newValue: 5,
+      );
+      expect(rpcPayload!['p_operation'], 'adjust_stock');
+      expect(rpcPayload!['p_expected_value'], 3.5);
+      expect(rpcPayload!['p_new_value'], 5.0);
+      expect(rpcPayload!['p_expected_revision'], 4);
+
+      membership['allowed_modules'] = ['inventory'];
+      rpcPayload = null;
+      await expectLater(
+        repository.applyOperation(
+          session,
+          product: staffProduct,
+          permission: StaffModule.inventoryAdjustStock,
+          operation: 'adjust_stock',
+          newValue: 6,
+        ),
+        throwsStateError,
+      );
+      expect(rpcPayload, isNull);
     },
   );
 }

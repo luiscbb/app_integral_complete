@@ -111,6 +111,54 @@ test('purchases reporting can be assigned independently of all operational modul
   }
 });
 
+test('purchase action permissions are accepted independently and payment terms require recording', () => {
+  const permissions = [
+    'purchases_record',
+    'purchases_history',
+    'purchases_manage_providers',
+    'purchases_archive_providers',
+  ];
+  assert.deepEqual(parseStaffDraft({
+    username: 'compras',
+    full_name: 'Ana',
+    job_title: 'Compras',
+    modules: permissions,
+  }).modules, permissions);
+  assert.deepEqual(parseStaffDraft({
+    username: 'compras',
+    full_name: 'Ana',
+    job_title: 'Compras',
+    modules: ['purchases_record', 'purchases_payment_terms'],
+  }).modules, ['purchases_record', 'purchases_payment_terms']);
+  assert.throws(() => parseStaffDraft({
+    username: 'compras',
+    full_name: 'Ana',
+    job_title: 'Compras',
+    modules: ['purchases_payment_terms'],
+  }), /registrar compras/i);
+});
+
+test('inventory action permissions require inventory and remain independent', () => {
+  for (const permission of [
+    'inventory_adjust_stock',
+    'inventory_change_price',
+    'inventory_toggle_products',
+  ]) {
+    assert.deepEqual(parseStaffDraft({
+      username: 'ana',
+      full_name: 'Ana',
+      job_title: 'Inventario',
+      modules: ['inventory', permission],
+    }).modules, ['inventory', permission]);
+    assert.throws(() => parseStaffDraft({
+      username: 'ana',
+      full_name: 'Ana',
+      job_title: 'Inventario',
+      modules: [permission],
+    }), /Inventario/);
+  }
+});
+
 test('table-operation permissions require their parent module and stay independent', () => {
   const modules = [
     'quick_sale',

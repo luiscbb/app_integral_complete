@@ -15,27 +15,38 @@ class StaffPurchasesRepository {
   final SupabaseClient client;
   final StaffPurchaseOutbox outbox;
 
-  Future<void> _authorize(SyncSession session) => requireStaffModuleAccess(
+  Future<void> _authorize(
+    SyncSession session, {
+    StaffModule module = StaffModule.purchases,
+  }) => requireStaffModuleAccess(
     client: client,
     session: session,
     requireSession: outbox.requireSession,
-    module: StaffModule.purchases,
+    module: module,
   );
 
-  Future<StaffPurchaseData> load(SyncSession session) async {
+  Future<StaffPurchaseData> load(
+    SyncSession session, {
+    bool loadProducts = true,
+    bool loadProviders = true,
+    bool loadHistory = true,
+  }) async {
     await _authorize(session);
-    final rows = await _activeRows(
-      session,
-      'products',
-      'id,billar_id,name,cost,parent_id,pieces_per_unit,is_active,is_promo',
-    );
     final products =
-        rows
-            .map(
-              (row) =>
-                  StaffPurchaseProduct.fromMap(row, billarId: session.billarId),
-            )
-            .toList();
+        loadProducts
+            ? (await _activeRows(
+                  session,
+                  'products',
+                  'id,billar_id,name,cost,parent_id,pieces_per_unit,is_active,is_promo',
+                ))
+                .map(
+                  (row) => StaffPurchaseProduct.fromMap(
+                    row,
+                    billarId: session.billarId,
+                  ),
+                )
+                .toList()
+            : <StaffPurchaseProduct>[];
     final byId = {for (final product in products) product.id: product};
     for (final product in products.where(
       (product) => product.parentId != null,
@@ -47,11 +58,14 @@ class StaffPurchasesRepository {
         );
       }
     }
-    final providerRows = await _activeRows(
-      session,
-      'providers',
-      'id,billar_id,name,phone,email,address,contact_name,notes,category,visit_days,credit_days,preferred_payment_method,is_active',
-    );
+    final providerRows =
+        loadProviders
+            ? await _activeRows(
+              session,
+              'providers',
+              'id,billar_id,name,phone,email,address,contact_name,notes,category,visit_days,credit_days,preferred_payment_method,is_active',
+            )
+            : <Map<String, dynamic>>[];
     final providers = <ProviderEntity>[];
     for (final row in providerRows) {
       if (row['name'] is! String ||
@@ -73,7 +87,7 @@ class StaffPurchasesRepository {
     }
     final history = <StaffPurchaseSummary>[];
     int? previous;
-    while (history.length < 50) {
+    while (loadHistory && history.length < 50) {
       var query = client
           .from('purchases')
           .setHeader('Authorization', 'Bearer ${session.token}')
@@ -162,20 +176,20 @@ class StaffPurchasesRepository {
     SyncSession session,
     StaffPurchaseDraft draft,
   ) async {
-    await _authorize(session);
+    await _authorize(session, module: StaffModule.purchasesRecord);
     final request = await outbox.prepare(session, draft);
     return _send(session, request);
   }
 
   Future<StaffPurchaseReceipt?> recover(SyncSession session) async {
-    await _authorize(session);
+    await _authorize(session, module: StaffModule.purchasesRecord);
     final request = await outbox.pending(session);
     if (request == null) return null;
     return _send(session, request);
   }
 
   Future<StaffPurchaseReceipt?> resolvePending(SyncSession session) async {
-    await _authorize(session);
+    await _authorize(session, module: StaffModule.purchasesRecord);
     final request = await outbox.pending(session);
     if (request == null) return null;
     final Object? response = await client
@@ -192,7 +206,7 @@ class StaffPurchasesRepository {
         )
         .setHeader('Authorization', 'Bearer ${session.token}');
     outbox.requireSession(session);
-    await _authorize(session);
+    await _authorize(session, module: StaffModule.purchasesRecord);
     return outbox.complete(session, request, response);
   }
 
@@ -203,7 +217,7 @@ class StaffPurchasesRepository {
     outbox.requireSession(session);
     if (request.rejection != null) throw request.rejection!;
     if (request.receipt != null) {
-      await _authorize(session);
+      await _authorize(session, module: StaffModule.purchasesRecord);
       return request.receipt!;
     }
     final Object? response = await client
@@ -217,7 +231,7 @@ class StaffPurchasesRepository {
         )
         .setHeader('Authorization', 'Bearer ${session.token}');
     outbox.requireSession(session);
-    await _authorize(session);
+    await _authorize(session, module: StaffModule.purchasesRecord);
     return outbox.complete(session, request, response);
   }
 }

@@ -66,7 +66,10 @@ begin
            'personal_account', 'personal_account_open',
            'personal_account_consume', 'personal_account_charge',
            'personal_account_view_all', 'personal_account_transfer',
-           'inventory', 'purchases', 'reports_sales',
+           'inventory', 'inventory_adjust_stock', 'inventory_change_price',
+           'inventory_toggle_products', 'purchases', 'purchases_record', 'purchases_history',
+           'purchases_manage_providers', 'purchases_archive_providers',
+           'purchases_payment_terms', 'reports_sales',
            'reports_purchases', 'reports_cash_flow', 'reports_kardex', 'reports_profit',
            'players', 'players_create'
        ]::text[]
@@ -89,6 +92,13 @@ begin
                'personal_account_transfer'
            ]::text[]
        )
+       or ('purchases_payment_terms' = any(template_modules)
+           and not 'purchases_record' = any(template_modules)
+           and not 'purchases' = any(template_modules))
+       or (template_modules && array[
+           'inventory_adjust_stock', 'inventory_change_price',
+           'inventory_toggle_products'
+       ]::text[] and not 'inventory' = any(template_modules))
        or ('players_create' = any(template_modules)
            and not 'players' = any(template_modules))
        or (template_id is null) <> (expected_revision is null)

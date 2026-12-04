@@ -20,7 +20,11 @@ begin
                 'billiard_tables_charge', 'billiard_tables_view_all',
                 'dine_in', 'dine_in_open', 'dine_in_consume',
                 'dine_in_charge', 'dine_in_view_all',
-                'inventory', 'purchases', 'reports_purchases','reports_sales',
+                'inventory', 'inventory_adjust_stock', 'inventory_change_price',
+                'inventory_toggle_products', 'purchases', 'purchases_record',
+                'purchases_history', 'purchases_manage_providers',
+                'purchases_archive_providers', 'purchases_payment_terms',
+                'reports_purchases','reports_sales',
                 'reports_cash_flow','reports_kardex','reports_profit'
             ]::text[]
             or ('billiard_tables' = any(allowed_modules)) is distinct from (
@@ -35,6 +39,10 @@ begin
                     'dine_in_charge', 'dine_in_view_all'
                 ]::text[]
             )
+            or (allowed_modules && array[
+                'inventory_adjust_stock', 'inventory_change_price',
+                'inventory_toggle_products'
+            ]::text[] and not 'inventory' = any(allowed_modules))
         )) then
         raise exception 'Hay cuentas con modulos fuera del piloto. Revisarlas antes de activar.';
     end if;
@@ -42,7 +50,8 @@ begin
         'business_memberships', 'staff_account_requests', 'staff_account_audit',
         'staff_sale_requests', 'staff_sale_stock_products', 'staff_sale_audit',
         'staff_provider_requests', 'staff_provider_audit',
-        'staff_purchase_requests', 'staff_purchase_audit'
+        'staff_purchase_requests', 'staff_purchase_audit',
+        'staff_inventory_operations'
     ] loop
         if not exists (select 1 from pg_class
             where oid = to_regclass('public.' || table_name) and relrowsecurity) then
@@ -63,6 +72,8 @@ revoke all on function public.can_access_inventory(text, boolean) from public, a
 grant execute on function public.has_staff_module_access(text, text) to authenticated;
 grant execute on function public.has_staff_pos_module_access(text, text) to authenticated;
 grant execute on function public.can_access_inventory(text, boolean) to authenticated;
+revoke all on function public.apply_staff_inventory_operation(uuid, text, bigint, text, double precision, double precision, bigint) from public, anon;
+grant execute on function public.apply_staff_inventory_operation(uuid, text, bigint, text, double precision, double precision, bigint) to authenticated;
 
 revoke all on function public.staff_sale_products(text) from public, anon;
 revoke all on function public.record_staff_sale(uuid, text, text, text, text, text, double precision, double precision, text, jsonb) from public, anon;
@@ -114,6 +125,7 @@ select jsonb_agg(jsonb_build_object(
 from pg_proc
 where pronamespace = 'public'::regnamespace and proname in (
     'has_staff_module_access', 'has_staff_pos_module_access', 'can_access_inventory',
+    'apply_staff_inventory_operation',
     'staff_sale_products', 'record_staff_sale', 'get_staff_sale_reconciliation',
     'apply_staff_provider_operation', 'record_staff_purchase', 'resolve_staff_purchase_request',
     'list_staff_accounts', 'reserve_staff_account', 'find_staff_creation_auth_user',

@@ -22,7 +22,27 @@ enum StaffModule {
     'Pasar cuenta a otro personal',
   ),
   inventory('inventory', 'Inventario'),
+  inventoryAdjustStock('inventory_adjust_stock', 'Ajustar existencias'),
+  inventoryChangePrice('inventory_change_price', 'Modificar precios'),
+  inventoryToggleProducts(
+    'inventory_toggle_products',
+    'Activar o desactivar productos',
+  ),
   purchases('purchases', 'Compras'),
+  purchasesRecord('purchases_record', 'Registrar compras'),
+  purchasesHistory('purchases_history', 'Consultar historial de compras'),
+  purchasesManageProviders(
+    'purchases_manage_providers',
+    'Crear y editar proveedores',
+  ),
+  purchasesArchiveProviders(
+    'purchases_archive_providers',
+    'Archivar proveedores',
+  ),
+  purchasesPaymentTerms(
+    'purchases_payment_terms',
+    'Elegir forma y condiciones de pago',
+  ),
   cashOperations('cash_operations', 'Caja y turnos'),
   reports('reports', 'Informes'),
   reportsSales('reports_sales', 'Informes de ventas'),
@@ -50,6 +70,14 @@ enum StaffModule {
     personalAccountCharge ||
     personalAccountViewAll ||
     personalAccountTransfer => personalAccount,
+    inventoryAdjustStock ||
+    inventoryChangePrice ||
+    inventoryToggleProducts => inventory,
+    purchasesRecord ||
+    purchasesHistory ||
+    purchasesManageProviders ||
+    purchasesArchiveProviders ||
+    purchasesPaymentTerms => purchases,
     reportsSales ||
     reportsPurchases ||
     reportsCashFlow ||
@@ -85,6 +113,18 @@ enum StaffModule {
       'Flujo de caja': reportsCashFlow,
       'Kardex': reportsKardex,
       'Utilidad': reportsProfit,
+    },
+    purchases => const {
+      'Registrar compras': purchasesRecord,
+      'Consultar historial de compras': purchasesHistory,
+      'Crear y editar proveedores': purchasesManageProviders,
+      'Archivar proveedores': purchasesArchiveProviders,
+      'Elegir forma y condiciones de pago': purchasesPaymentTerms,
+    },
+    inventory => const {
+      'Ajustar existencias': inventoryAdjustStock,
+      'Modificar precios': inventoryChangePrice,
+      'Activar o desactivar productos': inventoryToggleProducts,
     },
     players => const {'Registrar jugadores': playersCreate},
     _ => const {},
@@ -123,11 +163,18 @@ enum StaffModule {
       'Ver cuentas de otros',
       'Pasar cuenta a otro personal',
     ],
-    inventory => const ['Consulta de productos y existencias'],
+    inventory => const [
+      'Consultar productos, existencias y costos',
+      'Ajustar existencias',
+      'Modificar precios',
+      'Activar o desactivar productos',
+    ],
     purchases => const [
-      'Registro e historial de compras',
-      'Condiciones y forma de pago',
-      'Gestión de proveedores',
+      'Registrar compras',
+      'Consultar historial de compras',
+      'Crear y editar proveedores',
+      'Archivar proveedores',
+      'Elegir forma y condiciones de pago',
     ],
     cashOperations => const [
       'Apertura y cierre de turno',
@@ -147,6 +194,14 @@ enum StaffModule {
     reportsCashFlow ||
     reportsKardex ||
     reportsProfit ||
+    purchasesRecord ||
+    purchasesHistory ||
+    purchasesManageProviders ||
+    purchasesArchiveProviders ||
+    purchasesPaymentTerms ||
+    inventoryAdjustStock ||
+    inventoryChangePrice ||
+    inventoryToggleProducts ||
     playersCreate ||
     billiardTablesOpen ||
     billiardTablesConsume ||
@@ -191,7 +246,15 @@ enum StaffModule {
     StaffModule.personalAccountViewAll,
     StaffModule.personalAccountTransfer,
     StaffModule.inventory,
+    StaffModule.inventoryAdjustStock,
+    StaffModule.inventoryChangePrice,
+    StaffModule.inventoryToggleProducts,
     StaffModule.purchases,
+    StaffModule.purchasesRecord,
+    StaffModule.purchasesHistory,
+    StaffModule.purchasesManageProviders,
+    StaffModule.purchasesArchiveProviders,
+    StaffModule.purchasesPaymentTerms,
     StaffModule.reportsSales,
     StaffModule.reportsPurchases,
     StaffModule.reportsCashFlow,
@@ -299,6 +362,23 @@ Set<StaffModule> parseStaffModules(Object? modules) {
       !selected.contains(StaffModule.players)) {
     throw const FormatException(
       'Registrar jugadores requiere el módulo Jugadores.',
+    );
+  }
+  if (selected.contains(StaffModule.purchasesPaymentTerms) &&
+      !selected.contains(StaffModule.purchasesRecord) &&
+      !selected.contains(StaffModule.purchases)) {
+    throw const FormatException(
+      'Elegir condiciones de pago requiere permiso para registrar compras.',
+    );
+  }
+  if (selected.any(
+        (module) =>
+            module.parent == StaffModule.inventory &&
+            module != StaffModule.inventory,
+      ) &&
+      !selected.contains(StaffModule.inventory)) {
+    throw const FormatException(
+      'Los permisos de Inventario requieren el módulo Inventario.',
     );
   }
   return Set.unmodifiable(selected);

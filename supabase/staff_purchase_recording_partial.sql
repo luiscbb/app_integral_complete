@@ -76,6 +76,7 @@ declare
     payment_option text;
     payment_days integer;
     maturity date;
+    membership_modules text[];
 begin
     if actor is null or metadata ->> 'account_type' is distinct from 'staff'
        or metadata ->> 'billar_id' is distinct from p_billar_id then
@@ -129,15 +130,27 @@ begin
             raise exception 'El contado no admite días de crédito.' using errcode = '22023';
         end if;
     end if;
-    select membership.username into uploader from public.business_memberships membership
+    select membership.username, membership.allowed_modules
+      into uploader, membership_modules
+    from public.business_memberships membership
     where membership.user_id = actor and membership.billar_id = p_billar_id
       and membership.role = 'manager' and membership.is_active
       and not membership.must_change_password
       and membership.username is not null and btrim(membership.username) <> ''
-      and 'purchases' = any(membership.allowed_modules)
     for share;
     if not found then
         raise exception 'No tienes permiso para registrar compras.' using errcode = '42501';
+    end if;
+    if not public.has_staff_module_access(p_billar_id, 'purchases_record') then
+        raise exception 'No tienes permiso para registrar compras.' using errcode = '42501';
+    end if;
+    if p_payment is null and not ('purchases' = any(membership_modules)) then
+        raise exception 'Actualiza la aplicación para registrar las condiciones de pago.' using errcode = '42501';
+    end if;
+    if p_payment is not null
+       and (payment_option <> 'efectivo' or p_cash_source <> 'caja')
+       and not public.has_staff_module_access(p_billar_id, 'purchases_payment_terms') then
+        raise exception 'No tienes permiso para elegir estas condiciones de pago.' using errcode = '42501';
     end if;
     payload := jsonb_build_object(
         'provider_id', p_provider_id, 'reference', p_reference,

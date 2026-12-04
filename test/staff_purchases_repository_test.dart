@@ -80,7 +80,12 @@ class _PageRepository extends StaffPurchasesRepository {
   final Future<StaffPurchaseReceipt?> Function() onRecover;
 
   @override
-  Future<StaffPurchaseData> load(SyncSession session) async => data;
+  Future<StaffPurchaseData> load(
+    SyncSession session, {
+    bool loadProducts = true,
+    bool loadProviders = true,
+    bool loadHistory = true,
+  }) async => data;
 
   @override
   Future<StaffPurchaseReceipt> record(

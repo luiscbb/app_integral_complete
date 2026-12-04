@@ -119,10 +119,21 @@ begin
       and membership.role = 'manager' and membership.is_active
       and not membership.must_change_password
       and membership.username is not null and btrim(membership.username) <> ''
-      and 'purchases' = any(membership.allowed_modules)
     for share;
     if not found then
         raise exception 'No tienes permiso para gestionar proveedores.' using errcode = '42501';
+    end if;
+    if p_operation = 'archive' then
+        if not public.has_staff_module_access(p_billar_id, 'purchases_archive_providers') then
+            raise exception 'No tienes permiso para archivar proveedores.' using errcode = '42501';
+        end if;
+    elsif not public.has_staff_module_access(p_billar_id, 'purchases_manage_providers') then
+        raise exception 'No tienes permiso para crear o editar proveedores.' using errcode = '42501';
+    end if;
+    if p_operation <> 'archive'
+       and (select count(*) from jsonb_object_keys(p_provider)) = 10
+       and not public.has_staff_module_access(p_billar_id, 'purchases_payment_terms') then
+        raise exception 'No tienes permiso para modificar condiciones de pago del proveedor.' using errcode = '42501';
     end if;
 
     payload := jsonb_build_object(

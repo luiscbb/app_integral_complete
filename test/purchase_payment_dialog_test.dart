@@ -8,6 +8,7 @@ void main() {
   Future<void> open(
     WidgetTester tester, {
     ProviderEntity? provider,
+    bool canChooseTerms = true,
     required ValueChanged<PurchasePaymentTerms?> onResult,
   }) async {
     await tester.pumpWidget(
@@ -24,6 +25,7 @@ void main() {
                             (_) => PurchasePaymentDialog(
                               provider: provider,
                               total: 250,
+                              canChooseTerms: canChooseTerms,
                             ),
                       ),
                     );
@@ -74,6 +76,30 @@ void main() {
       expect(provider.preferredPaymentMethod, 'credito');
     },
   );
+
+  testWidgets('without terms permission, purchase uses cash in the drawer', (
+    tester,
+  ) async {
+    PurchasePaymentTerms? result;
+    await open(
+      tester,
+      provider: const ProviderEntity(
+        id: 1,
+        name: 'Proveedor',
+        preferredPaymentMethod: 'credito',
+        creditDays: 30,
+      ),
+      canChooseTerms: false,
+      onResult: (value) => result = value,
+    );
+    expect(find.text('Forma de pago: Efectivo (caja)'), findsOneWidget);
+    expect(find.text('Crédito'), findsNothing);
+    expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+    await tester.tap(find.text('CONFIRMAR Y REGISTRAR'));
+    await tester.pumpAndSettle();
+    expect(result!.option, 'efectivo');
+    expect(result!.cashSource, 'caja');
+  });
 
   testWidgets(
     'prefills transfer and keeps an exceptional cash source only in its result',

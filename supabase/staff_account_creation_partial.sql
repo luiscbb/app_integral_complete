@@ -96,7 +96,10 @@ begin
            'personal_account', 'personal_account_open',
            'personal_account_consume', 'personal_account_charge',
            'personal_account_view_all', 'personal_account_transfer',
-           'inventory', 'purchases', 'reports', 'reports_purchases', 'reports_sales',
+           'inventory', 'inventory_adjust_stock', 'inventory_change_price',
+           'inventory_toggle_products', 'purchases', 'purchases_record', 'purchases_history',
+           'purchases_manage_providers', 'purchases_archive_providers',
+           'purchases_payment_terms', 'reports', 'reports_purchases', 'reports_sales',
            'reports_cash_flow', 'reports_kardex', 'reports_profit',
            'players', 'players_create', 'settings'
        ]::text[]
@@ -119,6 +122,13 @@ begin
                'personal_account_transfer'
            ]::text[]
        )
+       or ('purchases_payment_terms' = any(p_modules)
+           and not 'purchases_record' = any(p_modules)
+           and not 'purchases' = any(p_modules))
+       or (p_modules && array[
+           'inventory_adjust_stock', 'inventory_change_price',
+           'inventory_toggle_products'
+       ]::text[] and not 'inventory' = any(p_modules))
        or ('players_create' = any(p_modules) and not 'players' = any(p_modules))
        or p_key_fingerprint is null or p_key_fingerprint !~ '^[a-f0-9]{64}$' then
         raise exception 'Datos de personal inválidos.' using errcode = '22023';
@@ -413,7 +423,10 @@ begin
            'personal_account', 'personal_account_open',
            'personal_account_consume', 'personal_account_charge',
            'personal_account_view_all', 'personal_account_transfer',
-           'inventory', 'purchases', 'reports', 'reports_purchases', 'reports_sales',
+           'inventory', 'inventory_adjust_stock', 'inventory_change_price',
+           'inventory_toggle_products', 'purchases', 'purchases_record', 'purchases_history',
+           'purchases_manage_providers', 'purchases_archive_providers',
+           'purchases_payment_terms', 'reports', 'reports_purchases', 'reports_sales',
            'reports_cash_flow', 'reports_kardex', 'reports_profit',
            'players', 'players_create', 'settings'
        ]::text[]
@@ -436,6 +449,13 @@ begin
                'personal_account_transfer'
            ]::text[]
        )
+       or ('purchases_payment_terms' = any(p_modules)
+           and not 'purchases_record' = any(p_modules)
+           and not 'purchases' = any(p_modules))
+       or (p_modules && array[
+           'inventory_adjust_stock', 'inventory_change_price',
+           'inventory_toggle_products'
+       ]::text[] and not 'inventory' = any(p_modules))
        or ('players_create' = any(p_modules) and not 'players' = any(p_modules))
        or p_is_active is null or p_expected_revision is null or p_expected_revision < 0 then
         raise exception 'Datos de personal inválidos.' using errcode = '22023';

@@ -8,6 +8,8 @@ class StaffInventoryProduct {
     required this.category,
     required this.presentation,
     required this.barcode,
+    required this.stockRevision,
+    required this.isActive,
     required this.isPromo,
     required this.parentId,
   });
@@ -20,6 +22,8 @@ class StaffInventoryProduct {
   final String category;
   final String presentation;
   final String? barcode;
+  final int stockRevision;
+  final bool isActive;
   final bool isPromo;
   final int? parentId;
 
@@ -35,6 +39,8 @@ class StaffInventoryProduct {
     final category = row['category'];
     final presentation = row['presentation'];
     final barcode = row['barcode'];
+    final stockRevision = row['stock_revision'];
+    final active = row['is_active'];
     final promo = row['is_promo'];
     final parent = row['parent_id'];
     if (row['billar_id'] != billarId ||
@@ -56,7 +62,9 @@ class StaffInventoryProduct {
         promo is! int ||
         (promo != 0 && promo != 1) ||
         parent != null && (parent is! int || parent <= 0 || parent == id) ||
-        row['is_active'] != true) {
+        stockRevision is! int ||
+        stockRevision < 0 ||
+        active is! bool) {
       throw const FormatException(
         'La información del inventario no es válida.',
       );
@@ -70,6 +78,8 @@ class StaffInventoryProduct {
       category: category as String? ?? '',
       presentation: presentation as String? ?? '',
       barcode: barcode as String?,
+      stockRevision: stockRevision,
+      isActive: active,
       isPromo: promo == 1,
       parentId: parent as int?,
     );

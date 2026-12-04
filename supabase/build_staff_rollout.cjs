@@ -85,7 +85,7 @@ begin
         'stop_staff_password_recovery', 'complete_staff_password_change',
         'list_staff_accounts', 'update_staff_account', 'apply_staff_provider_operation',
         'record_staff_purchase', 'resolve_staff_purchase_request', 'staff_business_profile',
-        'staff_purchase_report', 'staff_read_report', 'cash_shared_state',
+        'staff_purchase_report', 'staff_read_report', 'apply_staff_inventory_operation', 'cash_shared_state',
         'cash_shared_apply', 'cash_shared_request_status'
     ] loop
         if not exists (select 1 from pg_proc

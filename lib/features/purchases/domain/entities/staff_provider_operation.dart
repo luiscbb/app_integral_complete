@@ -8,18 +8,26 @@ class StaffProviderDraft {
   factory StaffProviderDraft.save({
     required ProviderEntity provider,
     required List<int> productIds,
-  }) => StaffProviderDraft.restore(
-    newUuidV4(),
-    jsonEncode({
-      'p_provider_id':
-          provider.id ??
-          DateTime.now().millisecondsSinceEpoch * 1000000 +
-              _random.nextInt(1000000),
-      'p_operation': provider.id == null ? 'create' : 'update',
-      'p_provider': provider.toMap(),
-      'p_product_ids': productIds,
-    }),
-  );
+    bool includePaymentTerms = true,
+  }) {
+    final values = Map<String, dynamic>.of(provider.toMap());
+    if (!includePaymentTerms) {
+      values.remove('credit_days');
+      values.remove('preferred_payment_method');
+    }
+    return StaffProviderDraft.restore(
+      newUuidV4(),
+      jsonEncode({
+        'p_provider_id':
+            provider.id ??
+            DateTime.now().millisecondsSinceEpoch * 1000000 +
+                _random.nextInt(1000000),
+        'p_operation': provider.id == null ? 'create' : 'update',
+        'p_provider': values,
+        'p_product_ids': productIds,
+      }),
+    );
+  }
 
   factory StaffProviderDraft.archive(int providerId) =>
       StaffProviderDraft.restore(
@@ -77,11 +85,15 @@ class StaffProviderDraft {
         throw const FormatException('El archivado no admite otros cambios.');
       }
     } else {
-      if (provider.length != 10 ||
+      if ((provider.length != 8 && provider.length != 10) ||
           _textFields.any((field) => provider[field] is! String) ||
           (provider['name'] as String).trim().isEmpty ||
-          !provider.containsKey('credit_days') ||
-          !provider.containsKey('preferred_payment_method')) {
+          (provider.length == 10 &&
+              (!provider.containsKey('credit_days') ||
+                  !provider.containsKey('preferred_payment_method'))) ||
+          (provider.length == 8 &&
+              (provider.containsKey('credit_days') ||
+                  provider.containsKey('preferred_payment_method')))) {
         throw const FormatException('Los datos del proveedor no son válidos.');
       }
       ProviderEntity.fromMap(provider);

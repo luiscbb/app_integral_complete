@@ -24,12 +24,19 @@ import '../../../purchases/data/repositories/purchases_repository.dart';
 import '../../../purchases/domain/entities/provider_entity.dart';
 import '../../../../core/services/sync_session.dart';
 import '../../data/repositories/staff_inventory_repository.dart';
+import '../../domain/entities/staff_inventory_product.dart';
 import '../../../../core/storage/account_storage.dart';
+import '../../../auth/domain/staff_access.dart';
 
 class InventoryPage extends StatefulWidget {
-  const InventoryPage({super.key, this.staffIntegration = false});
+  const InventoryPage({
+    super.key,
+    this.staffIntegration = false,
+    this.staffModules = const {},
+  });
 
   final bool staffIntegration;
+  final Set<StaffModule> staffModules;
 
   @override
   State<InventoryPage> createState() => _InventoryPageState();
@@ -44,6 +51,7 @@ class _InventoryPageState extends State<InventoryPage> {
   List<ProductEntity> _filtered = [];
   List<ProductEntity> _stockConflicts = [];
   List<String> _categories = [];
+  Map<int, StaffInventoryProduct> _staffRecords = {};
   String? _selectedCategory;
   bool _isLoading = true;
   String? _loadError;
@@ -64,10 +72,14 @@ class _InventoryPageState extends State<InventoryPage> {
     if (!widget.staffIntegration) {
       ProductRepository.conflictChanges.addListener(_loadStockConflicts);
       _loadStockConflicts();
-      _productChangesSubscription = ProductRealtimeService.instance.changes.listen((_) {
-        _productRefreshDebounce?.cancel();
-        _productRefreshDebounce = Timer(const Duration(milliseconds: 250), _refreshFromRealtime);
-      });
+      _productChangesSubscription = ProductRealtimeService.instance.changes
+          .listen((_) {
+            _productRefreshDebounce?.cancel();
+            _productRefreshDebounce = Timer(
+              const Duration(milliseconds: 250),
+              _refreshFromRealtime,
+            );
+          });
       _subscribeToTableChanges();
     }
   }
@@ -89,7 +101,9 @@ class _InventoryPageState extends State<InventoryPage> {
       final conflicts = await _repo.getStockConflicts();
       if (mounted) setState(() => _stockConflicts = conflicts);
     } catch (e) {
-      debugPrint('[InventoryPage] Error consultando conflictos de inventario: $e');
+      debugPrint(
+        '[InventoryPage] Error consultando conflictos de inventario: $e',
+      );
     }
   }
 
@@ -108,7 +122,9 @@ class _InventoryPageState extends State<InventoryPage> {
                         .map(
                           (product) => ListTile(
                             title: Text(product.name),
-                            subtitle: Text('Existencia local: ${product.stock}'),
+                            subtitle: Text(
+                              'Existencia local: ${product.stock}',
+                            ),
                             onTap: () => Navigator.pop(context, product),
                           ),
                         )
@@ -116,7 +132,10 @@ class _InventoryPageState extends State<InventoryPage> {
               ),
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cerrar')),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cerrar'),
+              ),
             ],
           ),
     );
@@ -141,15 +160,17 @@ class _InventoryPageState extends State<InventoryPage> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Existencia revisada. Los demás cambios pendientes se sincronizarán.'),
+            content: Text(
+              'Existencia revisada. Los demás cambios pendientes se sincronizarán.',
+            ),
           ),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('No se pudo resolver el conflicto: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo resolver el conflicto: $e')),
+        );
       }
     }
   }
@@ -163,7 +184,8 @@ class _InventoryPageState extends State<InventoryPage> {
                 q.isEmpty ||
                 p.name.toLowerCase().contains(q) ||
                 (p.barcode?.toLowerCase().contains(q) ?? false);
-            final matchesCategory = _selectedCategory == null || p.category == _selectedCategory;
+            final matchesCategory =
+                _selectedCategory == null || p.category == _selectedCategory;
             return matchesSearch && matchesCategory;
           }).toList();
     });
@@ -193,9 +215,20 @@ class _InventoryPageState extends State<InventoryPage> {
         final client = Supabase.instance.client;
         final guard = SyncSessionGuard(client, PreferencesService());
         final session = guard.capture();
-        final staffProducts = await StaffInventoryRepository(client, guard.require).load(session);
+        final staffProducts = await StaffInventoryRepository(
+          client,
+          guard.require,
+        ).load(
+          session,
+          includeInactive: widget.staffModules.contains(
+            StaffModule.inventoryToggleProducts,
+          ),
+        );
         if (mounted) {
           setState(() {
+            _staffRecords = {
+              for (final product in staffProducts) product.id: product,
+            };
             _products = staffProducts
                 .map(
                   (product) => ProductEntity(
@@ -209,6 +242,7 @@ class _InventoryPageState extends State<InventoryPage> {
                     parentId: product.parentId,
                     category: product.category,
                     presentation: product.presentation,
+                    isActive: product.isActive,
                   ),
                 )
                 .toList(growable: false);
@@ -268,7 +302,9 @@ class _InventoryPageState extends State<InventoryPage> {
         });
       } while (_productRefreshRequestedWhileRunning);
     } catch (e) {
-      debugPrint('[InventoryPage] Error actualizando productos por Realtime: $e');
+      debugPrint(
+        '[InventoryPage] Error actualizando productos por Realtime: $e',
+      );
     } finally {
       _refreshingFromRealtime = false;
     }
@@ -285,7 +321,10 @@ class _InventoryPageState extends State<InventoryPage> {
               schema: 'public',
               table: 'billiard_tables',
               callback: (payload) async {
-                final record = payload.newRecord.isNotEmpty ? payload.newRecord : payload.oldRecord;
+                final record =
+                    payload.newRecord.isNotEmpty
+                        ? payload.newRecord
+                        : payload.oldRecord;
                 if (record['billar_id']?.toString() != billarId) return;
                 await _refreshTableReservations();
               },
@@ -299,7 +338,9 @@ class _InventoryPageState extends State<InventoryPage> {
       final reserved = await _salesRepo.getReservedQuantities();
       if (mounted) setState(() => _tableReserved = reserved);
     } catch (e) {
-      debugPrint('[InventoryPage] Error actualizando apartados de mesas/comandas: $e');
+      debugPrint(
+        '[InventoryPage] Error actualizando apartados de mesas/comandas: $e',
+      );
     }
   }
 
@@ -365,7 +406,9 @@ class _InventoryPageState extends State<InventoryPage> {
       debugPrint('[InventoryPage] Error archivando producto $productId: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No se pudo archivar el producto. Intenta de nuevo.')),
+          const SnackBar(
+            content: Text('No se pudo archivar el producto. Intenta de nuevo.'),
+          ),
         );
       }
     } finally {
@@ -384,7 +427,10 @@ class _InventoryPageState extends State<InventoryPage> {
       appBar: AppBar(
         title: const Text(
           'INVENTARIO',
-          style: TextStyle(color: Color(0xFF43A047), fontWeight: FontWeight.bold),
+          style: TextStyle(
+            color: Color(0xFF43A047),
+            fontWeight: FontWeight.bold,
+          ),
         ),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(98),
@@ -420,9 +466,14 @@ class _InventoryPageState extends State<InventoryPage> {
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: ChoiceChip(
-                          label: const Text('TODOS', style: TextStyle(fontSize: 11)),
+                          label: const Text(
+                            'TODOS',
+                            style: TextStyle(fontSize: 11),
+                          ),
                           selected: _selectedCategory == null,
-                          selectedColor: const Color(0xFF43A047).withValues(alpha: 0.3),
+                          selectedColor: const Color(
+                            0xFF43A047,
+                          ).withValues(alpha: 0.3),
                           backgroundColor: Colors.white10,
                           checkmarkColor: const Color(0xFF43A047),
                           labelStyle: TextStyle(
@@ -431,7 +482,9 @@ class _InventoryPageState extends State<InventoryPage> {
                                     ? const Color(0xFF43A047)
                                     : Colors.white70,
                             fontWeight:
-                                _selectedCategory == null ? FontWeight.bold : FontWeight.normal,
+                                _selectedCategory == null
+                                    ? FontWeight.bold
+                                    : FontWeight.normal,
                           ),
                           onSelected: (_) => _selectCategory(null),
                         ),
@@ -440,16 +493,25 @@ class _InventoryPageState extends State<InventoryPage> {
                         (c) => Padding(
                           padding: const EdgeInsets.only(right: 8),
                           child: ChoiceChip(
-                            label: Text(c, style: const TextStyle(fontSize: 11)),
+                            label: Text(
+                              c,
+                              style: const TextStyle(fontSize: 11),
+                            ),
                             selected: _selectedCategory == c,
-                            selectedColor: const Color(0xFF43A047).withValues(alpha: 0.3),
+                            selectedColor: const Color(
+                              0xFF43A047,
+                            ).withValues(alpha: 0.3),
                             backgroundColor: Colors.white10,
                             checkmarkColor: const Color(0xFF43A047),
                             labelStyle: TextStyle(
                               color:
-                                  _selectedCategory == c ? const Color(0xFF43A047) : Colors.white70,
+                                  _selectedCategory == c
+                                      ? const Color(0xFF43A047)
+                                      : Colors.white70,
                               fontWeight:
-                                  _selectedCategory == c ? FontWeight.bold : FontWeight.normal,
+                                  _selectedCategory == c
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
                             ),
                             onSelected: (_) => _selectCategory(c),
                           ),
@@ -464,15 +526,22 @@ class _InventoryPageState extends State<InventoryPage> {
         actions: [
           if (!widget.staffIntegration)
             IconButton(
-              icon: Icon(_isGrid ? Icons.view_list : Icons.grid_view, color: Colors.white70),
+              icon: Icon(
+                _isGrid ? Icons.view_list : Icons.grid_view,
+                color: Colors.white70,
+              ),
               onPressed: () => setState(() => _isGrid = !_isGrid),
             ),
-          IconButton(
-            icon: const Icon(Icons.star_border, color: Colors.orange),
-            tooltip: 'Crear Promo',
-            onPressed:
-                () => Navigator.pushNamed(context, AppRoutes.createPromo).then((_) => _refresh()),
-          ),
+          if (!widget.staffIntegration)
+            IconButton(
+              icon: const Icon(Icons.star_border, color: Colors.orange),
+              tooltip: 'Crear Promo',
+              onPressed:
+                  () => Navigator.pushNamed(
+                    context,
+                    AppRoutes.createPromo,
+                  ).then((_) => _refresh()),
+            ),
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Actualizar inventario',
@@ -484,16 +553,29 @@ class _InventoryPageState extends State<InventoryPage> {
         children: [
           if (!widget.staffIntegration && _stockConflicts.isNotEmpty)
             ListTile(
-              leading: const Icon(Icons.warning_amber_rounded, color: Colors.orange),
-              title: Text('${_stockConflicts.length} productos requieren revisión de inventario'),
-              subtitle: const Text('Los cambios pendientes se conservan en este dispositivo.'),
-              trailing: TextButton(onPressed: _reviewStockConflicts, child: const Text('Revisar')),
+              leading: const Icon(
+                Icons.warning_amber_rounded,
+                color: Colors.orange,
+              ),
+              title: Text(
+                '${_stockConflicts.length} productos requieren revisión de inventario',
+              ),
+              subtitle: const Text(
+                'Los cambios pendientes se conservan en este dispositivo.',
+              ),
+              trailing: TextButton(
+                onPressed: _reviewStockConflicts,
+                child: const Text('Revisar'),
+              ),
             ),
           if (_loadError != null && widget.staffIntegration)
             MaterialBanner(
               content: Text(_loadError!),
               actions: [
-                TextButton(onPressed: _refresh, child: const Text('REINTENTAR')),
+                TextButton(
+                  onPressed: _refresh,
+                  child: const Text('REINTENTAR'),
+                ),
               ],
             ),
           Expanded(
@@ -505,17 +587,21 @@ class _InventoryPageState extends State<InventoryPage> {
                       message: 'No hay productos',
                       icon: Icons.inventory_2_outlined,
                       actionLabel: widget.staffIntegration ? null : 'Agregar',
-                      onAction: widget.staffIntegration ? null : () => _showForm(null),
+                      onAction:
+                          widget.staffIntegration
+                              ? null
+                              : () => _showForm(null),
                     )
                     : _isGrid
                     ? GridView.builder(
                       padding: const EdgeInsets.all(10),
-                      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                        maxCrossAxisExtent: 190,
-                        mainAxisSpacing: 12,
-                        crossAxisSpacing: 12,
-                        childAspectRatio: 0.95,
-                      ),
+                      gridDelegate:
+                          const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 190,
+                            mainAxisSpacing: 12,
+                            crossAxisSpacing: 12,
+                            childAspectRatio: 0.95,
+                          ),
                       itemCount: _filtered.length,
                       itemBuilder: (_, i) {
                         final p = _filtered[i];
@@ -523,9 +609,14 @@ class _InventoryPageState extends State<InventoryPage> {
                           children: [
                             Positioned.fill(
                               child: GestureDetector(
-                                onTap: widget.staffIntegration ? null : () => _showForm(p),
+                                onTap:
+                                    widget.staffIntegration
+                                        ? null
+                                        : () => _showForm(p),
                                 child: ProductSaleCard(
-                                  product: p.copyWith(stock: _availableStock(p)),
+                                  product: p.copyWith(
+                                    stock: _availableStock(p),
+                                  ),
                                   quantity: 0,
                                   onAdd: () => _showForm(p),
                                   onRemove: () {},
@@ -539,16 +630,40 @@ class _InventoryPageState extends State<InventoryPage> {
                                 child: IconButton(
                                   tooltip: 'Archivar ${p.name}',
                                   onPressed:
-                                      p.id == null || _deletingProductIds.contains(p.id)
+                                      p.id == null ||
+                                              _deletingProductIds.contains(p.id)
                                           ? null
                                           : () => _confirmArchive(p),
-                                  icon: const Icon(Icons.archive_outlined, color: Colors.redAccent),
+                                  icon: const Icon(
+                                    Icons.archive_outlined,
+                                    color: Colors.redAccent,
+                                  ),
                                   style: IconButton.styleFrom(
                                     backgroundColor: Colors.black54,
                                     padding: const EdgeInsets.all(6),
                                     minimumSize: const Size(36, 36),
                                   ),
                                 ),
+                              ),
+                            if (!p.isActive)
+                              const Positioned(
+                                bottom: 4,
+                                left: 4,
+                                child: Text(
+                                  'INACTIVO',
+                                  style: TextStyle(
+                                    color: Colors.orangeAccent,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            if (widget.staffIntegration &&
+                                _staffActionItems(p).isNotEmpty)
+                              Positioned(
+                                top: 2,
+                                right: 2,
+                                child: _staffActionMenu(p),
                               ),
                           ],
                         );
@@ -571,7 +686,11 @@ class _InventoryPageState extends State<InventoryPage> {
                               height: 48,
                               child:
                                   isPromo
-                                      ? const Icon(Icons.stars, color: Colors.orange, size: 36)
+                                      ? const Icon(
+                                        Icons.stars,
+                                        color: Colors.orange,
+                                        size: 36,
+                                      )
                                       : SmartImage(
                                         imagePath: p.imagePath,
                                         size: 48,
@@ -590,15 +709,30 @@ class _InventoryPageState extends State<InventoryPage> {
                               runSpacing: 4,
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
+                                if (!p.isActive)
+                                  const Text(
+                                    'INACTIVO',
+                                    style: TextStyle(
+                                      color: Colors.orangeAccent,
+                                      fontSize: 11,
+                                    ),
+                                  ),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
                                   decoration: BoxDecoration(
                                     color:
                                         isEmpty
                                             ? Colors.red.withValues(alpha: 0.2)
                                             : isLow
-                                            ? Colors.orange.withValues(alpha: 0.2)
-                                            : Colors.green.withValues(alpha: 0.15),
+                                            ? Colors.orange.withValues(
+                                              alpha: 0.2,
+                                            )
+                                            : Colors.green.withValues(
+                                              alpha: 0.15,
+                                            ),
                                     borderRadius: BorderRadius.circular(4),
                                   ),
                                   child: Text(
@@ -625,7 +759,10 @@ class _InventoryPageState extends State<InventoryPage> {
                                   ),
                                 Text(
                                   '\$${p.price.toStringAsFixed(2)}',
-                                  style: const TextStyle(color: Colors.greenAccent, fontSize: 12),
+                                  style: const TextStyle(
+                                    color: Colors.greenAccent,
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ],
                             ),
@@ -649,10 +786,16 @@ class _InventoryPageState extends State<InventoryPage> {
                                       color: Colors.redAccent,
                                     ),
                                     onPressed:
-                                        p.id == null || _deletingProductIds.contains(p.id)
+                                        p.id == null ||
+                                                _deletingProductIds.contains(
+                                                  p.id,
+                                                )
                                             ? null
                                             : () => _confirmArchive(p),
                                   ),
+                                if (widget.staffIntegration &&
+                                    _staffActionItems(p).isNotEmpty)
+                                  _staffActionMenu(p),
                               ],
                             ),
                           ),
@@ -698,6 +841,238 @@ class _InventoryPageState extends State<InventoryPage> {
           ),
     );
   }
+
+  List<PopupMenuEntry<String>> _staffActionItems(ProductEntity product) {
+    final id = product.id;
+    if (id == null) return const [];
+    final actions = <PopupMenuEntry<String>>[];
+    if (widget.staffModules.contains(StaffModule.inventoryAdjustStock) &&
+        product.parentId == null &&
+        product.isPromo == 0) {
+      actions.add(
+        const PopupMenuItem(value: 'stock', child: Text('Ajustar existencia')),
+      );
+    }
+    if (widget.staffModules.contains(StaffModule.inventoryChangePrice) &&
+        product.parentId == null &&
+        product.isPromo == 0) {
+      actions.add(
+        const PopupMenuItem(value: 'price', child: Text('Modificar precio')),
+      );
+    }
+    if (widget.staffModules.contains(StaffModule.inventoryToggleProducts) &&
+        product.parentId == null &&
+        product.isPromo == 0) {
+      actions.add(
+        PopupMenuItem(
+          value: 'active',
+          child: Text(
+            product.isActive ? 'Desactivar producto' : 'Activar producto',
+          ),
+        ),
+      );
+    }
+    return actions;
+  }
+
+  Widget _staffActionMenu(ProductEntity product) => PopupMenuButton<String>(
+    tooltip: 'Acciones de inventario',
+    icon: const Icon(Icons.more_vert, color: Colors.white),
+    onSelected: (action) {
+      if (action == 'stock') _adjustStaffStock(product);
+      if (action == 'price') _changeStaffPrice(product);
+      if (action == 'active') _toggleStaffProduct(product);
+    },
+    itemBuilder: (_) => _staffActionItems(product),
+  );
+
+  Future<double?> _requestStaffNumber({
+    required String title,
+    required String label,
+    required double initial,
+  }) async {
+    return showDialog<double>(
+      context: context,
+      builder:
+          (_) =>
+              _StaffNumberDialog(title: title, label: label, initial: initial),
+    );
+  }
+
+  Future<void> _adjustStaffStock(ProductEntity product) async {
+    final record = _staffRecords[product.id];
+    if (record == null) return;
+    final value = await _requestStaffNumber(
+      title: 'Ajustar existencia',
+      label: 'Nueva existencia',
+      initial: record.stock,
+    );
+    if (value != null) {
+      await _runStaffOperation(
+        record,
+        StaffModule.inventoryAdjustStock,
+        'adjust_stock',
+        value,
+      );
+    }
+  }
+
+  Future<void> _changeStaffPrice(ProductEntity product) async {
+    final record = _staffRecords[product.id];
+    if (record == null) return;
+    final value = await _requestStaffNumber(
+      title: 'Modificar precio',
+      label: 'Nuevo precio',
+      initial: record.price,
+    );
+    if (value != null) {
+      await _runStaffOperation(
+        record,
+        StaffModule.inventoryChangePrice,
+        'change_price',
+        value,
+      );
+    }
+  }
+
+  Future<void> _toggleStaffProduct(ProductEntity product) async {
+    final record = _staffRecords[product.id];
+    if (record == null) return;
+    final activate = !record.isActive;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder:
+          (dialogContext) => AlertDialog(
+            title: Text(activate ? 'Activar producto' : 'Desactivar producto'),
+            content: Text(
+              activate
+                  ? '¿Volver a mostrar "${record.name}" en el inventario activo?'
+                  : '¿Desactivar "${record.name}" para que deje de aparecer en ventas?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('CANCELAR'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: Text(activate ? 'ACTIVAR' : 'DESACTIVAR'),
+              ),
+            ],
+          ),
+    );
+    if (confirmed == true) {
+      await _runStaffOperation(
+        record,
+        StaffModule.inventoryToggleProducts,
+        'set_active',
+        activate ? 1.0 : 0.0,
+      );
+    }
+  }
+
+  Future<void> _runStaffOperation(
+    StaffInventoryProduct product,
+    StaffModule permission,
+    String operation,
+    double value,
+  ) async {
+    try {
+      if (!AccountStorage.instance.isActive) {
+        throw StateError(
+          'La cuenta ya no está activa. Reinicia la aplicación.',
+        );
+      }
+      final client = Supabase.instance.client;
+      final guard = SyncSessionGuard(client, PreferencesService());
+      final session = guard.capture();
+      await StaffInventoryRepository(client, guard.require).applyOperation(
+        session,
+        product: product,
+        permission: permission,
+        operation: operation,
+        newValue: value,
+      );
+      guard.require(session);
+      await _refresh();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Inventario actualizado.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('No se pudo actualizar el inventario: $error'),
+          ),
+        );
+      }
+    }
+  }
+}
+
+class _StaffNumberDialog extends StatefulWidget {
+  final String title;
+  final String label;
+  final double initial;
+
+  const _StaffNumberDialog({
+    required this.title,
+    required this.label,
+    required this.initial,
+  });
+
+  @override
+  State<_StaffNumberDialog> createState() => _StaffNumberDialogState();
+}
+
+class _StaffNumberDialogState extends State<_StaffNumberDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initial.toString());
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(labelText: widget.label),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('CANCELAR'),
+      ),
+      ElevatedButton(
+        onPressed: () {
+          final parsed = double.tryParse(_controller.text.trim());
+          if (parsed == null || !parsed.isFinite || parsed < 0) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Ingresa una cantidad válida y no negativa.'),
+              ),
+            );
+            return;
+          }
+          Navigator.pop(context, parsed);
+        },
+        child: const Text('GUARDAR'),
+      ),
+    ],
+  );
 }
 
 class ProductFormSheet extends StatefulWidget {
@@ -739,10 +1114,15 @@ class ProductFormSheetState extends State<ProductFormSheet> {
     _barcodeCtrl = TextEditingController(text: p?.barcode ?? '');
     _stockCtrl = TextEditingController(text: p?.stock.toString() ?? '0');
     _costCtrl = TextEditingController(text: p?.cost.toString() ?? '');
-    _piecesCtrl = TextEditingController(text: p?.piecesPerUnit.toString() ?? '0');
+    _piecesCtrl = TextEditingController(
+      text: p?.piecesPerUnit.toString() ?? '0',
+    );
     _priceUnitCtrl = TextEditingController(text: p?.price.toString() ?? '');
     _priceCajaCtrl = TextEditingController(
-      text: p != null && p.piecesPerUnit > 1 ? (p.price * p.piecesPerUnit).toString() : '',
+      text:
+          p != null && p.piecesPerUnit > 1
+              ? (p.price * p.piecesPerUnit).toString()
+              : '',
     );
     _imagePath = p?.imagePath;
     _category = (p?.category.isNotEmpty ?? false) ? p!.category : null;
@@ -754,7 +1134,9 @@ class ProductFormSheetState extends State<ProductFormSheet> {
   Future<void> _loadProviders() async {
     final providers = await _purchaseRepo.getProviders();
     if (widget.product?.id != null) {
-      final ids = await _purchaseRepo.getProductProviderIds(widget.product!.id!);
+      final ids = await _purchaseRepo.getProductProviderIds(
+        widget.product!.id!,
+      );
       if (mounted) {
         setState(() {
           _providers = providers;
@@ -785,7 +1167,10 @@ class ProductFormSheetState extends State<ProductFormSheet> {
       builder:
           (ctx) => AlertDialog(
             backgroundColor: const Color(0xFF1A1A1A),
-            title: Text('NUEVA CATEGORÍA', style: TextStyle(color: primary, fontSize: 16)),
+            title: Text(
+              'NUEVA CATEGORÍA',
+              style: TextStyle(color: primary, fontSize: 16),
+            ),
             content: TextField(
               controller: ctrl,
               autofocus: true,
@@ -808,12 +1193,19 @@ class ProductFormSheetState extends State<ProductFormSheet> {
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancelar', style: TextStyle(color: Colors.white38)),
+                child: const Text(
+                  'Cancelar',
+                  style: TextStyle(color: Colors.white38),
+                ),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: primary),
-                onPressed: () => Navigator.pop(ctx, ctrl.text.trim().toUpperCase()),
-                child: const Text('CREAR', style: TextStyle(color: Colors.white)),
+                onPressed:
+                    () => Navigator.pop(ctx, ctrl.text.trim().toUpperCase()),
+                child: const Text(
+                  'CREAR',
+                  style: TextStyle(color: Colors.white),
+                ),
               ),
             ],
           ),
@@ -867,12 +1259,18 @@ class ProductFormSheetState extends State<ProductFormSheet> {
           children: [
             ListTile(
               leading: Icon(Icons.camera_alt, color: primary),
-              title: const Text('Cámara', style: TextStyle(color: Colors.white)),
+              title: const Text(
+                'Cámara',
+                style: TextStyle(color: Colors.white),
+              ),
               onTap: () => _pickFrom(ImageSource.camera),
             ),
             ListTile(
               leading: Icon(Icons.photo_library, color: primary),
-              title: const Text('Galería', style: TextStyle(color: Colors.white)),
+              title: const Text(
+                'Galería',
+                style: TextStyle(color: Colors.white),
+              ),
               onTap: () => _pickFrom(ImageSource.gallery),
             ),
           ],
@@ -883,7 +1281,11 @@ class ProductFormSheetState extends State<ProductFormSheet> {
 
   Future<void> _pickFrom(ImageSource source) async {
     Navigator.pop(context);
-    final img = await ImagePicker().pickImage(source: source, imageQuality: 35, maxWidth: 800);
+    final img = await ImagePicker().pickImage(
+      source: source,
+      imageQuality: 35,
+      maxWidth: 800,
+    );
     if (img != null) setState(() => _imagePath = img.path);
   }
 
@@ -914,7 +1316,8 @@ class ProductFormSheetState extends State<ProductFormSheet> {
 
     final cost = double.tryParse(costText) ?? 0;
     final priceUnit = double.tryParse(priceUnitText) ?? 0;
-    final piecesText = widget.product?.parentId == null ? _piecesCtrl.text.trim() : '0';
+    final piecesText =
+        widget.product?.parentId == null ? _piecesCtrl.text.trim() : '0';
     final pieces = int.tryParse(piecesText) ?? 0;
     final costCaja = cost * pieces;
     final priceCaja = double.tryParse(_priceCajaCtrl.text.trim());
@@ -962,7 +1365,8 @@ class ProductFormSheetState extends State<ProductFormSheet> {
     try {
       final p = ProductEntity(
         id: widget.product?.id,
-        barcode: _barcodeCtrl.text.trim().isEmpty ? null : _barcodeCtrl.text.trim(),
+        barcode:
+            _barcodeCtrl.text.trim().isEmpty ? null : _barcodeCtrl.text.trim(),
         name: _descCtrl.text.trim().toUpperCase(),
         description: _descCtrl.text.trim().toUpperCase(),
         price: priceUnit,
@@ -974,16 +1378,22 @@ class ProductFormSheetState extends State<ProductFormSheet> {
         category: _category ?? '',
         presentation: _presentationCtrl.text.trim().toUpperCase(),
       );
-      await _repo.insert(p, priceCaja: widget.product?.parentId == null ? priceCaja : null);
+      await _repo.insert(
+        p,
+        priceCaja: widget.product?.parentId == null ? priceCaja : null,
+      );
       if (widget.product?.id != null) {
-        await _purchaseRepo.setProductProviders(widget.product!.id!, _selectedProviderIds);
+        await _purchaseRepo.setProductProviders(
+          widget.product!.id!,
+          _selectedProviderIds,
+        );
       }
       widget.onSaved();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(e.toString()), backgroundColor: Colors.red));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -1015,16 +1425,26 @@ class ProductFormSheetState extends State<ProductFormSheet> {
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: primary.withValues(alpha: 0.5)),
                     ),
-                    child: SmartImage(imagePath: _imagePath, placeholderIcon: Icons.add_a_photo),
+                    child: SmartImage(
+                      imagePath: _imagePath,
+                      placeholderIcon: Icons.add_a_photo,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 12),
                 Text(
                   widget.product == null ? 'NUEVO PRODUCTO' : 'EDITAR PRODUCTO',
-                  style: TextStyle(color: primary, fontWeight: FontWeight.bold, fontSize: 16),
+                  style: TextStyle(
+                    color: primary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
                 ),
                 const Spacer(),
-                IconButton(icon: Icon(Icons.add_a_photo, color: primary), onPressed: _pickImage),
+                IconButton(
+                  icon: Icon(Icons.add_a_photo, color: primary),
+                  onPressed: _pickImage,
+                ),
               ],
             ),
             const SizedBox(height: 12),
@@ -1070,7 +1490,11 @@ class ProductFormSheetState extends State<ProductFormSheet> {
                     decoration: InputDecoration(
                       labelText: 'Categoría',
                       labelStyle: const TextStyle(color: Colors.white38),
-                      prefixIcon: Icon(Icons.category, color: primary, size: 20),
+                      prefixIcon: Icon(
+                        Icons.category,
+                        color: primary,
+                        size: 20,
+                      ),
                       border: const OutlineInputBorder(),
                     ),
                     child: DropdownButton<String>(
@@ -1082,10 +1506,16 @@ class ProductFormSheetState extends State<ProductFormSheet> {
                       items: [
                         const DropdownMenuItem<String>(
                           value: null,
-                          child: Text('Sin categoría', style: TextStyle(color: Colors.white38)),
+                          child: Text(
+                            'Sin categoría',
+                            style: TextStyle(color: Colors.white38),
+                          ),
                         ),
                         ..._categories.map(
-                          (c) => DropdownMenuItem<String>(value: c, child: Text(c)),
+                          (c) => DropdownMenuItem<String>(
+                            value: c,
+                            child: Text(c),
+                          ),
                         ),
                       ],
                       onChanged: (v) => setState(() => _category = v),
@@ -1131,7 +1561,10 @@ class ProductFormSheetState extends State<ProductFormSheet> {
             if (widget.product?.parentId == null)
               Text(
                 'Costo Total Caja: \$${_costCaja.toStringAsFixed(2)}',
-                style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold),
+                style: const TextStyle(
+                  color: Colors.orange,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             const Divider(color: Colors.red, thickness: 0.5),
             Row(
@@ -1186,9 +1619,14 @@ class ProductFormSheetState extends State<ProductFormSheet> {
                     _providers
                         .map(
                           (pr) => FilterChip(
-                            label: Text(pr.name, style: const TextStyle(fontSize: 11)),
+                            label: Text(
+                              pr.name,
+                              style: const TextStyle(fontSize: 11),
+                            ),
                             selected: _selectedProviderIds.contains(pr.id),
-                            selectedColor: const Color(0xFFFB8C00).withValues(alpha: 0.3),
+                            selectedColor: const Color(
+                              0xFFFB8C00,
+                            ).withValues(alpha: 0.3),
                             backgroundColor: Colors.white10,
                             checkmarkColor: const Color(0xFFFB8C00),
                             onSelected: (sel) {
@@ -1233,7 +1671,9 @@ class _BarcodeScannerPageState extends State<_BarcodeScannerPage> {
   @override
   void initState() {
     super.initState();
-    _ctrl = MobileScannerController(detectionSpeed: DetectionSpeed.noDuplicates);
+    _ctrl = MobileScannerController(
+      detectionSpeed: DetectionSpeed.noDuplicates,
+    );
   }
 
   @override

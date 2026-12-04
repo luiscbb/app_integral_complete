@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/storage/preferences_service.dart';
@@ -353,6 +355,85 @@ class _StaffCredentialsDialog extends StatefulWidget {
 
 class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
   bool _invalidated = false;
+  bool _copied = false;
+
+  String _accessText(String password) =>
+      'Usuario: ${widget.result.username}\nContraseña temporal: $password';
+
+  bool _hasCurrentAccess(String? password) {
+    if (_invalidated ||
+        password == null ||
+        !widget.repository.isResultSessionCurrent(widget.result)) {
+      _invalidated = true;
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _copyAccess(String? password) async {
+    if (!_hasCurrentAccess(password)) {
+      if (mounted) setState(() {});
+      return;
+    }
+    try {
+      await Clipboard.setData(ClipboardData(text: _accessText(password!)));
+    } on PlatformException catch (error, stack) {
+      debugPrint('[StaffCredentials] No se pudo copiar el acceso: $error\n$stack');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo copiar el acceso.')),
+        );
+      }
+      return;
+    } on MissingPluginException catch (error, stack) {
+      debugPrint('[StaffCredentials] Portapapeles no disponible: $error\n$stack');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo copiar el acceso.')),
+        );
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() => _copied = true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Acceso copiado. Puedes pegarlo en un mensaje o correo.',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _shareAccess(String? password) async {
+    if (!_hasCurrentAccess(password)) {
+      if (mounted) setState(() {});
+      return;
+    }
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: _accessText(password!),
+          subject: 'Acceso temporal de personal',
+        ),
+      );
+    } on PlatformException catch (error, stack) {
+      debugPrint('[StaffCredentials] No se pudo compartir el acceso: $error\n$stack');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo abrir el menú para compartir.')),
+        );
+      }
+    } on MissingPluginException catch (error, stack) {
+      debugPrint('[StaffCredentials] Compartir no disponible: $error\n$stack');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo abrir el menú para compartir.')),
+        );
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -378,6 +459,18 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
                       'Entrégala al usuario. Debe cambiarla al iniciar sesión.',
             ),
             actions: [
+              if (valid && password != null) ...[
+                TextButton.icon(
+                  onPressed: () => _copyAccess(password),
+                  icon: Icon(_copied ? Icons.check : Icons.copy),
+                  label: Text(_copied ? 'COPIADO' : 'COPIAR ACCESO'),
+                ),
+                TextButton.icon(
+                  onPressed: () => _shareAccess(password),
+                  icon: const Icon(Icons.share_outlined),
+                  label: const Text('COMPARTIR'),
+                ),
+              ],
               ElevatedButton(
                 onPressed: () => Navigator.pop(context, valid),
                 child: Text(

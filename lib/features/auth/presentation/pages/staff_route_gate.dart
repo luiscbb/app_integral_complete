@@ -42,7 +42,10 @@ const _staffModuleRoutes = {
   StaffModule.personalAccountViewAll: AppRoutes.specialClient,
   StaffModule.personalAccountTransfer: AppRoutes.specialClient,
   StaffModule.inventory: AppRoutes.inventory,
-  StaffModule.purchases: AppRoutes.purchases,
+  StaffModule.purchasesRecord: AppRoutes.purchases,
+  StaffModule.purchasesHistory: AppRoutes.purchases,
+  StaffModule.purchasesManageProviders: AppRoutes.purchases,
+  StaffModule.purchasesArchiveProviders: AppRoutes.purchases,
   StaffModule.reportsSales: AppRoutes.reports,
   StaffModule.reportsPurchases: AppRoutes.reports,
   StaffModule.reportsCashFlow: AppRoutes.reports,
@@ -150,9 +153,12 @@ class _StaffRouteGateState extends State<StaffRouteGate>
       if (modules.isNotEmpty &&
           !account.mustChangePassword &&
           !modules.any(account.hasModule)) {
-        throw StateError(
-          'No tienes permiso para usar ${widget.routeName == AppRoutes.reports ? 'informes' : modules.single.label.toLowerCase()}.',
-        );
+        final routeLabel = switch (widget.routeName) {
+          AppRoutes.reports => 'informes',
+          AppRoutes.purchases => 'compras',
+          _ => modules.first.label.toLowerCase(),
+        };
+        throw StateError('No tienes permiso para usar $routeLabel.');
       }
       final portal =
           widget.routeName == AppRoutes.staffPortal ||
@@ -286,10 +292,16 @@ class _StaffRouteGateState extends State<StaffRouteGate>
       return const QuickSalePage(staffIntegration: true);
     }
     if (widget.routeName == AppRoutes.inventory) {
-      return const InventoryPage(staffIntegration: true);
+      return InventoryPage(
+        staffIntegration: true,
+        staffModules: account.allowedModules,
+      );
     }
     if (widget.routeName == AppRoutes.purchases) {
-      return const PurchasesPage(staffIntegration: true);
+      return PurchasesPage(
+        staffIntegration: true,
+        staffModules: account.allowedModules,
+      );
     }
     if (widget.routeName == AppRoutes.reports) {
       return ReportsPage(

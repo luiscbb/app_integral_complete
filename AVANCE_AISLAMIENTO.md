@@ -1,12 +1,12 @@
 # Avance: aislamiento por cuenta y sincronización
 
-Actualizado: 30 de noviembre de 2026.
+Actualizado: 3 de diciembre de 2026, 22:22 CST.
 
 ## Esperar pruebas físicas y anotaciones del usuario
 
-- **Próxima acción:** esperar a que el usuario termine sus pruebas físicas y
-  comparta sus anotaciones puntuales. No iniciar cambios adicionales ni dar
-  por aprobados los flujos que todavía no haya confirmado.
+- **Prueba física pendiente:** el usuario confirmó que todavía no ha probado
+  los roles en los teléfonos. No dar por aprobados los flujos ni cambiar
+  permisos reales, cuentas o datos de producción sin autorización.
 - Al recibirlas, revisar primero cada observación y su contexto, reproducir o
   aclarar lo necesario y corregir primero los roles de personal; después
   continuar con Retas, Training y torneos según lo acordado. Validar cada
@@ -25,6 +25,135 @@ Actualizado: 30 de noviembre de 2026.
 - Preservar cuentas, datos, colas, imágenes protegidas y su respaldo. El avance
   de hoy se incluye en el commit de este corte; los cambios locales ajenos
   indicados abajo también deben conservarse.
+
+## Solicitud confirmada: credenciales y permisos granulares (3/12/2026)
+
+- **Contraseña temporal:** se agregó al diálogo de alta de personal `COPIAR
+  ACCESO` (usuario y contraseña temporal) y `COMPARTIR` mediante el menú nativo
+  del teléfono. Solo aparecen mientras la contraseña está disponible y la
+  sesión administradora que recibió el resultado siga vigente. La prueba
+  dirigida de gestión de personal verifica el texto copiado. El cambio está
+  local; todavía no se instaló en los teléfonos.
+- **Inventario:** el usuario pidió permisos separados para consulta de costos,
+  ajuste manual de existencias, modificación de precio de venta,
+  activar/desactivar productos y crear/editar productos.
+- **Compras:** separar registro de compra, historial, gestión de proveedores,
+  archivo de proveedores y condiciones/formas de pago. Registrar una compra
+  sigue actualizando existencias por la compra. **No se permite anular compras.**
+- **Jugadores:** separar consulta, registro, edición, desactivación, registro
+  de partidas/resultados y consulta de resultados de torneos. La consulta de
+  resultados completos es solo para personal que reciba ese permiso; las
+  cuentas de jugadores mantienen la privacidad de sus resultados propios.
+- **Informes:** conservar las cinco subcategorías independientes ya
+  implementadas: Ventas, Compras, Flujo de caja, Kardex y Utilidad.
+- **Configuración:** el usuario quiere edición por área para Datos del negocio,
+  Impresión/tickets, Mesas y comandas, Ventas e inventario y Apariencia.
+  Personal autorizado podrá crear/editar/desactivar cuentas, pero no asignar
+  módulos, permisos ni plantillas; solo un administrador puede conceder o
+  ampliar permisos.
+- **Estado de permisos al 3/12/2026:** Compras ya está separada localmente en
+  `purchases_record`, `purchases_history`, `purchases_manage_providers`,
+  `purchases_archive_providers` y `purchases_payment_terms`. La pantalla
+  reutiliza la UI de administración y muestra solo las pestañas/acciones
+  asignadas. Sin permiso de condiciones de pago, el registro queda limitado a
+  contado en efectivo a caja; no se puede anular una compra. El permiso antiguo
+  `purchases` conserva acceso amplio para compatibilidad. RPC y RLS aplican las
+  comprobaciones; la escritura directa de tablas sigue reservada a admin.
+- **Estado de Inventario:** consulta mediante `inventory` y tres operaciones
+  separadas, cada una exige además el permiso base: `inventory_adjust_stock`
+  (ajuste absoluto de existencia con revisión y movimiento de Kardex),
+  `inventory_change_price` (no permite precio menor al costo) y
+  `inventory_toggle_products` (activar/desactivar; también permite consultar
+  productos inactivos). La pantalla conserva el inventario existente y muestra
+  acciones por producto según permisos. La RPC valida membresía y permiso,
+  limita operaciones a productos base y registra auditoría accesible solo a
+  administradores. Productos promocionales y presentaciones derivadas quedan
+  excluidos de estas operaciones.
+- **Pendiente de Inventario:** todavía no hay permiso ni flujo de personal para
+  crear/editar productos. El permiso base sigue permitiendo consultar costo; su
+  separación no está implementada. No conceder acceso adicional ni asumir que
+  estas dos capacidades están listas.
+- La matriz de Compras se verificó con pruebas Flutter y PGlite de permisos
+  concedidos/denegados, aislamiento por billar, proveedor, condiciones de pago,
+  creación/archivo, compatibilidad del permiso anterior e instalador agrupado.
+  Los cambios son locales y los scripts SQL siguen siendo preparación parcial:
+  no se desplegaron ni se concedieron permisos a cuentas reales.
+- **Pendiente general:** subacciones de Jugadores y Configuración; conservar
+  las cinco subcategorías de Informes y su RPC aislada. No activar ni desplegar
+  esas opciones antes de completar sus guards.
+- **Verificación del corte de Inventario:** pasó la prueba del flujo
+  `staff_access_flow_test.dart` (1 caso), las cinco suites Flutter enfocadas
+  (28 casos), identidad Node (8 casos) y las tres suites PGlite de Inventario,
+  Compras e instalador (3 suites). Se regeneraron los SQL consolidados con
+  `node supabase\\build_staff_rollout.cjs`. `dart format` se aplicó al archivo
+  de Inventario.
+- **Análisis pendiente:** `flutter analyze` sobre los dos archivos Flutter
+  reportó 48 símbolos/types Flutter o Dart sin resolver, aunque las pruebas
+  Flutter dirigidas compilaron y pasaron. No marcar el análisis estático como
+  aprobado; revisarlo con el entorno/runner correcto antes del rollout.
+- Los scripts SQL siguen siendo preparación local: no se desplegaron ni se
+  concedieron permisos a cuentas reales. No se instaló en teléfonos. El commit
+  local de este corte se registra al cerrar esta sesión; no hacer push sin que
+  el usuario lo solicite. Conservar fuera del commit los cambios ajenos de
+  `.vscode/settings.json` y `supabase/.temp/cli-latest`.
+
+## Cierre del 3 de diciembre de 2026 (22:22 CST): listo para retomar mañana
+
+- **Permisos y UI de Compras:** separadas las acciones para registrar compras,
+  consultar historial, gestionar proveedores, archivar proveedores y elegir
+  condiciones/formas de pago. La pantalla original se reutiliza y presenta
+  solo las acciones autorizadas. Sin el permiso de condiciones, queda el flujo
+  limitado de contado en efectivo a caja; cancelar compras sigue prohibido.
+- **Permisos y UI de Inventario:** consulta bajo `inventory`; permisos
+  independientes para ajustar existencia, modificar precio y activar/desactivar
+  productos. La RPC exige permiso exacto y membresía vigente, verifica la
+  revisión de stock, registra movimientos/auditoría, rechaza precio menor al
+  costo y restringe las operaciones a productos base. La UI presenta acciones
+  según permisos y permite listar inactivos solo con el permiso correspondiente.
+- **Personal:** las plantillas y el formulario validan que cada acción dependa
+  de su módulo principal y mantienen la asignación controlada por
+  administrador. El flujo de alta incluye copiar/compartir credenciales
+  temporales; no guardar contraseñas en este documento.
+- **Corrección de interfaz:** el diálogo numérico de Inventario ya es dueño de
+  su `TextEditingController`. Se corrigió el uso del controlador después de
+  `dispose` durante la animación al cerrar el diálogo; el test integrado ahora
+  cancela el diálogo y continúa usando la búsqueda sin errores.
+- **SQL local:** `node supabase\\build_staff_rollout.cjs` regeneró
+  `staff_rollout_install.sql`, `staff_purchase_reports_update.sql` y
+  `staff_reports_update.sql`. La instalación agrupada mantiene las operaciones
+  de personal cerradas hasta la activación explícita. No se ejecutó SQL remoto.
+- **Pruebas realizadas hoy:** `flutter test` de cinco suites de Personal e
+  Inventario pasó con 28 casos; el flujo de acceso también pasó en ejecución
+  aislada. `node --experimental-strip-types --test
+  test\\staff_identity_test.ts` pasó 8 casos. Las suites PGlite de inventario,
+  compras y rollout pasaron (3/3). `dart format` y `git diff --check` pasaron.
+  El paquete temporal PGlite se usó solo para la prueba y se restauró la copia
+  incompleta original del workspace.
+- **No aprobado:** `flutter analyze` de los archivos afectados informó 48
+  errores de resolución de símbolos Flutter/Dart, pese a que las pruebas
+  Flutter compilaron y pasaron. El análisis estático debe investigarse; no
+  presentarlo como exitoso ni avanzar a instalación/despliegue mientras siga
+  sin aclararse.
+- **Sin actividad de producción:** no hubo instalación en teléfonos,
+  despliegue, activación de permisos reales ni push. El commit de este trabajo
+  es local; el push queda pendiente de solicitud.
+
+### Punto exacto para continuar mañana
+
+1. Reproducir y aclarar el resultado de `flutter analyze` con el SDK/configuración
+   correcta antes de dar por cerrada la validación.
+2. Implementar creación/edición de productos para personal con permiso propio,
+   manteniendo existencia, precio y costos detrás de sus permisos específicos;
+   diseñar guards/RPC/auditoría antes de habilitar escrituras.
+3. Separar de forma segura la consulta de costos del acceso general al
+   Inventario. Hoy los costos siguen disponibles con `inventory`; no conceder
+   ese acceso suponiendo que ya está aislado.
+4. Agregar pruebas de permisos concedidos/denegados, aislamiento por billar,
+   auditoría y regresión; regenerar los SQL consolidados y volver a ejecutar
+   las suites afectadas.
+5. Después, continuar con los permisos pendientes de Jugadores y Configuración.
+   Esperar las anotaciones de pruebas físicas del usuario antes de corregir
+   UX basada en dispositivo. No instalar, desplegar ni hacer push sin petición.
 
 ## Corrección de la compilación de personal
 

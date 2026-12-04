@@ -38,7 +38,10 @@ test('inventory access is isolated and sale products do not expose costs', async
         ('00000000-0000-0000-0000-000000000008', 'A', 'admin', true, false, null, '{}'),
         ('00000000-0000-0000-0000-000000000008', 'B', 'admin', true, false, null, '{}'),
         ('00000000-0000-0000-0000-000000000009', 'A', 'manager', true, false, 'compras', '{purchases}'),
-        ('00000000-0000-0000-0000-000000000010', 'A', 'manager', true, false, 'informes', '{reports}');
+        ('00000000-0000-0000-0000-000000000010', 'A', 'manager', true, false, 'informes', '{reports}'),
+        ('00000000-0000-0000-0000-000000000011', 'A', 'manager', true, false, 'stock', '{inventory,inventory_adjust_stock}'),
+        ('00000000-0000-0000-0000-000000000012', 'A', 'manager', true, false, 'precio', '{inventory,inventory_change_price}'),
+        ('00000000-0000-0000-0000-000000000013', 'A', 'manager', true, false, 'estado', '{inventory,inventory_toggle_products}');
       create table public.products (
         id bigint primary key, billar_id text not null, barcode text, name text not null,
         description text, price double precision, cost double precision, stock double precision,
@@ -48,6 +51,13 @@ test('inventory access is isolated and sale products do not expose costs', async
       );
       create table public.promo_items (
         parent_id bigint not null, child_id bigint not null, quantity integer not null
+      );
+      create table public.inventory_movements (
+        id bigint generated always as identity primary key,
+        billar_id text not null, product_id bigint not null,
+        movement_type text not null, quantity double precision not null,
+        unit_cost double precision not null, unit_price double precision not null,
+        reference_type text, notes text
       );
       insert into public.products values
         (1, 'A', null, 'A', null, 10, 4, 5, null, 0, null, 1, null, null, true),
@@ -68,6 +78,9 @@ test('inventory access is isolated and sale products do not expose costs', async
     );
     await db.exec(sql);
     await db.exec(sql);
+    await db.exec(`grant execute on function public.apply_staff_inventory_operation(
+      uuid, text, bigint, text, double precision, double precision, bigint
+    ) to authenticated`);
     const asUser = id => db.query(
       "select set_config('request.jwt.claim.sub', $1, false)",
       [`00000000-0000-0000-0000-${id.toString().padStart(12, '0')}`],
@@ -75,6 +88,11 @@ test('inventory access is isolated and sale products do not expose costs', async
     const ids = async () => (await db.query('select id from public.products order by id'))
       .rows.map(row => Number(row.id));
     const saleProducts = billar => db.query('select * from public.staff_sale_products($1)', [billar]);
+    const inventoryOperation = (requestId, billarId, productId, operation, expected, next, revision = null) =>
+      db.query(
+        'select public.apply_staff_inventory_operation($1,$2,$3,$4,$5,$6,$7) as receipt',
+        [requestId, billarId, productId, operation, expected, next, revision],
+      );
     await db.exec('set role authenticated');
     await asUser(3);
     assert.deepEqual(await ids(), []);
@@ -144,6 +162,68 @@ test('inventory access is isolated and sale products do not expose costs', async
     }
     await db.exec("reset role; update public.business_memberships set allowed_modules = '{}' where username = 'caja'; set role authenticated");
     await assert.rejects(saleProducts('A'), /permiso/i);
+    await asUser(4);
+    await assert.rejects(
+      inventoryOperation('10000000-0000-0000-0000-000000000001', 'A', 1, 'adjust_stock', 6, 8, 0),
+      /permiso/i,
+    );
+    await asUser(11);
+    const stockRequest = '10000000-0000-0000-0000-000000000011';
+    const stockReceipt = (await inventoryOperation(stockRequest, 'A', 1, 'adjust_stock', 6, 8, 0))
+      .rows[0].receipt;
+    assert.equal(stockReceipt.previous_value, 6);
+    assert.equal(stockReceipt.new_value, 8);
+    assert.equal(stockReceipt.revision, 1);
+    assert.equal((await inventoryOperation(stockRequest, 'A', 1, 'adjust_stock', 6, 8, 0))
+      .rows[0].receipt.revision, 1);
+    await db.exec('reset role');
+    assert.equal((await db.query('select count(*)::int as count from public.inventory_movements')).rows[0].count, 1);
+    await db.exec('set role authenticated');
+    await asUser(11);
+    await assert.rejects(
+      inventoryOperation('10000000-0000-0000-0000-000000000012', 'A', 1, 'adjust_stock', 6, 9, 0),
+      /existencia cambió/i,
+    );
+    await assert.rejects(
+      inventoryOperation('10000000-0000-0000-0000-000000000013', 'A', 1, 'change_price', 10, 12),
+      /permiso/i,
+    );
+
+    await asUser(12);
+    const priceReceipt = (await inventoryOperation(
+      '10000000-0000-0000-0000-000000000014', 'A', 1, 'change_price', 10, 12,
+    )).rows[0].receipt;
+    assert.equal(priceReceipt.new_value, 12);
+    await assert.rejects(
+      inventoryOperation('10000000-0000-0000-0000-000000000015', 'A', 1, 'change_price', 12, 3),
+      /menor al costo/i,
+    );
+    await assert.rejects(
+      inventoryOperation('10000000-0000-0000-0000-000000000016', 'A', 1, 'adjust_stock', 8, 9, 1),
+      /permiso/i,
+    );
+
+    await asUser(13);
+    const statusReceipt = (await inventoryOperation(
+      '10000000-0000-0000-0000-000000000017', 'A', 1, 'set_active', 1, 0,
+    )).rows[0].receipt;
+    assert.equal(statusReceipt.new_value, 0);
+    await assert.rejects(
+      inventoryOperation('10000000-0000-0000-0000-000000000018', 'B', 2, 'set_active', 1, 0),
+      /permiso/i,
+    );
+    await asUser(11);
+    assert.equal(
+      (await db.query('select count(*)::int as count from public.staff_inventory_operations'))
+        .rows[0].count,
+      0,
+    );
+    await asUser(1);
+    assert.equal(
+      (await db.query('select count(*)::int as count from public.staff_inventory_operations'))
+        .rows[0].count,
+      3,
+    );
     await db.exec('set role anon');
     await assert.rejects(saleProducts('A'), /permission denied/i);
   } finally {

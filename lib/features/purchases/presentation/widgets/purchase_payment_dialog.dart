@@ -9,10 +9,12 @@ class PurchasePaymentDialog extends StatefulWidget {
     super.key,
     required this.provider,
     required this.total,
+    this.canChooseTerms = true,
   });
 
   final ProviderEntity? provider;
   final double total;
+  final bool canChooseTerms;
 
   @override
   State<PurchasePaymentDialog> createState() => _PurchasePaymentDialogState();
@@ -29,7 +31,11 @@ class _PurchasePaymentDialogState extends State<PurchasePaymentDialog> {
   void initState() {
     super.initState();
     _option =
-        widget.provider?.preferredPaymentMethod ?? PurchasePaymentOption.cash;
+        widget.canChooseTerms
+            ? widget.provider?.preferredPaymentMethod ??
+                PurchasePaymentOption.cash
+            : PurchasePaymentOption.cash;
+    if (!widget.canChooseTerms) _cashSource = CashSource.caja;
     _days = TextEditingController(
       text: widget.provider?.creditDays?.toString() ?? '',
     );
@@ -85,46 +91,51 @@ class _PurchasePaymentDialogState extends State<PurchasePaymentDialog> {
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                initialValue: _option,
-                decoration: const InputDecoration(labelText: 'Forma de pago'),
-                items:
-                    PurchasePaymentOption.values
-                        .map(
-                          (value) => DropdownMenuItem(
-                            value: value,
-                            child: Text(PurchasePaymentOption.label(value)),
-                          ),
-                        )
-                        .toList(),
-                onChanged: (value) {
-                  if (value == null) return;
-                  setState(() {
-                    _option = value;
-                    _error = null;
-                  });
-                },
-              ),
-              if (_option == PurchasePaymentOption.cash) ...[
-                const SizedBox(height: 12),
+              if (widget.canChooseTerms)
                 DropdownButtonFormField<String>(
-                  initialValue: _cashSource,
-                  decoration: const InputDecoration(
-                    labelText: 'Origen del efectivo',
-                  ),
+                  initialValue: _option,
+                  decoration: const InputDecoration(labelText: 'Forma de pago'),
                   items:
-                      [CashSource.caja, CashSource.cajero]
+                      PurchasePaymentOption.values
                           .map(
                             (value) => DropdownMenuItem(
                               value: value,
-                              child: Text(CashSource.label(value)),
+                              child: Text(PurchasePaymentOption.label(value)),
                             ),
                           )
                           .toList(),
                   onChanged: (value) {
-                    if (value != null) setState(() => _cashSource = value);
+                    if (value == null) return;
+                    setState(() {
+                      _option = value;
+                      _error = null;
+                    });
                   },
-                ),
+                )
+              else
+                const Text('Forma de pago: Efectivo (caja)'),
+              if (_option == PurchasePaymentOption.cash) ...[
+                if (widget.canChooseTerms) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: _cashSource,
+                    decoration: const InputDecoration(
+                      labelText: 'Origen del efectivo',
+                    ),
+                    items:
+                        [CashSource.caja, CashSource.cajero]
+                            .map(
+                              (value) => DropdownMenuItem(
+                                value: value,
+                                child: Text(CashSource.label(value)),
+                              ),
+                            )
+                            .toList(),
+                    onChanged: (value) {
+                      if (value != null) setState(() => _cashSource = value);
+                    },
+                  ),
+                ],
               ],
               if (credit) ...[
                 const SizedBox(height: 12),

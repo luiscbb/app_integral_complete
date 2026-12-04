@@ -52,7 +52,11 @@ test('purchases and providers are isolated by business and module', async () => 
         ('00000000-0000-0000-0000-000000000007', 'A', 'manager', true, 'nuevo', '{purchases}', true),
         ('00000000-0000-0000-0000-000000000008', 'A', 'manager', true, null, '{}', false),
         ('00000000-0000-0000-0000-000000000009', 'A', 'admin', true, null, '{}', false),
-        ('00000000-0000-0000-0000-000000000009', 'B', 'admin', true, null, '{}', false);
+        ('00000000-0000-0000-0000-000000000009', 'B', 'admin', true, null, '{}', false),
+        ('00000000-0000-0000-0000-000000000011', 'A', 'manager', true, 'registro', '{purchases_record}', false),
+        ('00000000-0000-0000-0000-000000000012', 'A', 'manager', true, 'historial', '{purchases_history}', false),
+        ('00000000-0000-0000-0000-000000000013', 'A', 'manager', true, 'proveedores', '{purchases_manage_providers}', false),
+        ('00000000-0000-0000-0000-000000000014', 'A', 'manager', true, 'archivo', '{purchases_archive_providers}', false);
       insert into public.products values (1, 'A'), (2, 'B');
       insert into public.providers values (1, 'A'), (2, 'B');
       insert into public.purchases values (1, 'A', 1), (2, 'B', 2);
@@ -136,6 +140,16 @@ test('purchases and providers are isolated by business and module', async () => 
     for (const id of [5, 6, 7, 8]) {
       await asUser(id);
       for (const table of tables) assert.deepEqual(await ids(table), []);
+    }
+
+    for (const [id, expected] of [
+      [11, { providers: [1], purchases: [], purchase_details: [], provider_products: [] }],
+      [12, { providers: [1], purchases: [1], purchase_details: [1], provider_products: [] }],
+      [13, { providers: [1], purchases: [], purchase_details: [], provider_products: [1] }],
+      [14, { providers: [1], purchases: [], purchase_details: [], provider_products: [] }],
+    ]) {
+      await asUser(id);
+      for (const table of tables) assert.deepEqual(await ids(table), expected[table]);
     }
 
     await asUser(1);
@@ -223,6 +237,32 @@ test('purchases and providers are isolated by business and module', async () => 
       await db.exec('set role authenticated');
       return state;
     };
+    const beforeGranular = await snapshot();
+    await asUser(11);
+    await assert.rejects(operate(80, 'create', data, [1], 998), /permiso/i);
+    await asUser(12);
+    await assert.rejects(operate(81, 'create', data, [1], 998), /permiso/i);
+    await asUser(13);
+    const granularProvider = await operate(82, 'create', data, [1], 998);
+    assert.equal(granularProvider.provider.name, data.name);
+    await assert.rejects(
+      operate(83, 'create', { ...data, credit_days: 30, preferred_payment_method: 'credito' }, [], 999),
+      /condiciones de pago/i,
+    );
+    await assert.rejects(operate(84, 'archive', {}, [], 998), /permiso/i);
+    await asUser(14);
+    const granularArchive = await operate(85, 'archive', {}, [], 998);
+    assert.equal(granularArchive.provider.is_active, false);
+    await db.exec(`reset role;
+      delete from public.staff_provider_audit where request_id in ('${uuid(82)}', '${uuid(85)}');
+      delete from public.staff_provider_requests where request_id in (
+        '${uuid(80)}', '${uuid(81)}', '${uuid(82)}', '${uuid(83)}', '${uuid(84)}', '${uuid(85)}'
+      );
+      delete from public.provider_products where provider_id = 998;
+      delete from public.providers where id = 998;
+      set role authenticated`);
+    assert.deepEqual(await snapshot(), beforeGranular);
+    await asUser(3);
     const before = await snapshot();
     const created = await operate(1);
     assert.equal(created.provider_id, 100);

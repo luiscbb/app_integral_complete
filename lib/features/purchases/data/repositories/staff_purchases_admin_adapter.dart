@@ -4,6 +4,7 @@ import '../../../../core/database/database_helper.dart';
 import '../../../../core/services/sync_session.dart';
 import '../../../../core/storage/account_storage.dart';
 import '../../../../core/storage/preferences_service.dart';
+import '../../../auth/domain/staff_access.dart';
 import '../../../inventory/domain/entities/product_entity.dart';
 import '../../domain/entities/provider_entity.dart';
 import '../../domain/entities/purchase_entity.dart';
@@ -57,58 +58,72 @@ class StaffPurchasesAdminAdapter {
     return session;
   }
 
-  Future<StaffPurchasesAdminData> load() async {
+  Future<StaffPurchasesAdminData> load({Set<StaffModule>? staffModules}) async {
     await _initialize();
     final session = _session;
-    final data = await _purchases!.load(session);
+    final legacyAccess =
+        staffModules == null || staffModules.contains(StaffModule.purchases);
+    bool granted(StaffModule module) =>
+        legacyAccess || staffModules!.contains(module);
+    final canRecord = granted(StaffModule.purchasesRecord);
+    final canHistory = granted(StaffModule.purchasesHistory);
+    final canManageProviders = granted(StaffModule.purchasesManageProviders);
+    final canArchiveProviders = granted(StaffModule.purchasesArchiveProviders);
+    final data = await _purchases!.load(
+      session,
+      loadProducts: canRecord || canManageProviders,
+      loadProviders:
+          canRecord || canHistory || canManageProviders || canArchiveProviders,
+      loadHistory: canHistory,
+    );
     _productMeta
       ..clear()
       ..addEntries(
         data.products.map(
-          (product) => MapEntry(
-            product.id,
-            (parentId: product.parentId, piecesPerUnit: product.piecesPerUnit),
-          ),
+          (product) => MapEntry(product.id, (
+            parentId: product.parentId,
+            piecesPerUnit: product.piecesPerUnit,
+          )),
         ),
       );
-    final names = {for (final provider in data.providers) provider.id: provider.name};
-    final products =
-        data.products
-            .map(
-              (product) => ProductEntity(
-                id: product.id,
-                name: product.name,
-                price: 0,
-                cost: product.cost ?? 0,
-                stock: 0,
-                parentId: product.parentId,
-                piecesPerUnit: product.piecesPerUnit,
-              ),
-            )
-            .toList(growable: false);
-    final history =
-        data.history
-            .map(
-              (purchase) => <String, dynamic>{
-                'id': purchase.id,
-                'provider_id': purchase.providerId,
-                'provider_name': names[purchase.providerId] ?? 'Sin proveedor',
-                'reference': purchase.reference,
-                'date': purchase.date.toIso8601String(),
-                'total': purchase.total,
-                'cancelled': purchase.cancelled,
-                'payment_condition':
-                    purchase.payment?.isCredit == true
-                        ? 'credito'
-                        : purchase.payment == null
-                        ? null
-                        : 'contado',
-                'payment_method': purchase.payment?.option,
-                'cash_source': purchase.cashSource,
-                'credit_days': purchase.payment?.creditDays,
-              },
-            )
-            .toList(growable: false);
+    final names = {
+      for (final provider in data.providers) provider.id: provider.name,
+    };
+    final products = data.products
+        .map(
+          (product) => ProductEntity(
+            id: product.id,
+            name: product.name,
+            price: 0,
+            cost: product.cost ?? 0,
+            stock: 0,
+            parentId: product.parentId,
+            piecesPerUnit: product.piecesPerUnit,
+          ),
+        )
+        .toList(growable: false);
+    final history = data.history
+        .map(
+          (purchase) => <String, dynamic>{
+            'id': purchase.id,
+            'provider_id': purchase.providerId,
+            'provider_name': names[purchase.providerId] ?? 'Sin proveedor',
+            'reference': purchase.reference,
+            'date': purchase.date.toIso8601String(),
+            'total': purchase.total,
+            'cancelled': purchase.cancelled,
+            'payment_condition':
+                purchase.payment?.isCredit == true
+                    ? 'credito'
+                    : purchase.payment == null
+                    ? null
+                    : 'contado',
+            'payment_method': purchase.payment?.option,
+            'cash_source': purchase.cashSource,
+            'credit_days': purchase.payment?.creditDays,
+          },
+        )
+        .toList(growable: false);
     return StaffPurchasesAdminData(
       providers: data.providers,
       products: products,
@@ -130,23 +145,21 @@ class StaffPurchasesAdminAdapter {
         cashSource: payment.legacyCashSource,
         payment: payment,
         items:
-            purchase.items
-                .map((item) {
-                  final meta = _productMeta[item.productId];
-                  if (meta == null) {
-                    throw StateError(
-                      'El producto de compra ya no está disponible.',
-                    );
-                  }
-                  return StaffPurchaseItem(
-                    productId: item.productId,
-                    quantity: item.quantity,
-                    costPerUnit: item.costPerUnit,
-                    parentId: meta.parentId,
-                    piecesPerUnit: meta.piecesPerUnit,
-                  );
-                })
-                .toList(),
+            purchase.items.map((item) {
+              final meta = _productMeta[item.productId];
+              if (meta == null) {
+                throw StateError(
+                  'El producto de compra ya no está disponible.',
+                );
+              }
+              return StaffPurchaseItem(
+                productId: item.productId,
+                quantity: item.quantity,
+                costPerUnit: item.costPerUnit,
+                parentId: meta.parentId,
+                piecesPerUnit: meta.piecesPerUnit,
+              );
+            }).toList(),
       ),
     );
   }
@@ -160,23 +173,22 @@ class StaffPurchasesAdminAdapter {
 
   Future<void> saveProvider(
     ProviderEntity provider,
-    List<int> productIds,
-  ) async {
+    List<int> productIds, {
+    required bool includePaymentTerms,
+  }) async {
     await _initialize();
     await _providers!.apply(
       _session,
       StaffProviderDraft.save(
         provider: provider,
         productIds: productIds,
+        includePaymentTerms: includePaymentTerms,
       ),
     );
   }
 
   Future<void> archiveProvider(int providerId) async {
     await _initialize();
-    await _providers!.apply(
-      _session,
-      StaffProviderDraft.archive(providerId),
-    );
+    await _providers!.apply(_session, StaffProviderDraft.archive(providerId));
   }
 }

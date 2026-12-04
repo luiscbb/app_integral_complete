@@ -14,7 +14,11 @@ alter table public.business_memberships
             'personal_account', 'personal_account_open',
             'personal_account_consume', 'personal_account_charge',
             'personal_account_view_all', 'personal_account_transfer',
-            'inventory', 'purchases', 'reports', 'reports_sales',
+            'inventory', 'inventory_adjust_stock', 'inventory_change_price',
+            'inventory_toggle_products', 'purchases', 'purchases_record',
+            'purchases_history', 'purchases_manage_providers',
+            'purchases_archive_providers', 'purchases_payment_terms',
+            'reports', 'reports_sales',
             'reports_purchases', 'reports_cash_flow', 'reports_kardex',
             'reports_profit', 'players', 'players_create', 'settings'
         ]::text[]
@@ -40,6 +44,13 @@ alter table public.business_memberships
         )
         and (not 'players_create' = any(allowed_modules)
             or 'players' = any(allowed_modules))
+        and (not 'purchases_payment_terms' = any(allowed_modules)
+            or 'purchases_record' = any(allowed_modules)
+            or 'purchases' = any(allowed_modules))
+        and (not allowed_modules && array[
+            'inventory_adjust_stock', 'inventory_change_price',
+            'inventory_toggle_products'
+        ]::text[] or 'inventory' = any(allowed_modules))
     );
 
 create or replace function public.update_staff_account(
@@ -76,7 +87,10 @@ begin
            'personal_account', 'personal_account_open',
            'personal_account_consume', 'personal_account_charge',
            'personal_account_view_all', 'personal_account_transfer',
-           'inventory', 'purchases', 'reports', 'reports_purchases', 'reports_sales',
+           'inventory', 'inventory_adjust_stock', 'inventory_change_price',
+           'inventory_toggle_products', 'purchases', 'purchases_record', 'purchases_history',
+           'purchases_manage_providers', 'purchases_archive_providers',
+           'purchases_payment_terms', 'reports', 'reports_purchases', 'reports_sales',
            'reports_cash_flow', 'reports_kardex', 'reports_profit',
            'players', 'players_create', 'settings'
        ]::text[]
@@ -99,6 +113,10 @@ begin
                'personal_account_transfer'
            ]::text[]
        )
+       or (p_modules && array[
+           'inventory_adjust_stock', 'inventory_change_price',
+           'inventory_toggle_products'
+       ]::text[] and not 'inventory' = any(p_modules))
        or ('players_create' = any(p_modules) and not 'players' = any(p_modules))
        or p_is_active is null or p_expected_revision is null or p_expected_revision < 0 then
         raise exception 'Datos de personal inválidos.' using errcode = '22023';

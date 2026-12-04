@@ -21,18 +21,28 @@ import '../widgets/purchase_payment_dialog.dart';
 import '../../../../core/widgets/app_text_field.dart';
 import '../../../../core/widgets/empty_state.dart';
 import '../../../../core/widgets/admin_pin_dialog.dart';
+import '../../../auth/domain/staff_access.dart';
 
 class PurchasesPage extends StatefulWidget {
-  const PurchasesPage({super.key, this.staffIntegration = false});
+  const PurchasesPage({
+    super.key,
+    this.staffIntegration = false,
+    this.staffModules,
+  });
 
   final bool staffIntegration;
+  final Set<StaffModule>? staffModules;
 
   @override
   State<PurchasesPage> createState() => _PurchasesPageState();
 }
 
-class _PurchasesPageState extends State<PurchasesPage> with SingleTickerProviderStateMixin {
+enum _PurchaseSection { record, providers, history }
+
+class _PurchasesPageState extends State<PurchasesPage>
+    with SingleTickerProviderStateMixin {
   late final TabController _tabs;
+  late final List<_PurchaseSection> _sections;
   final _repo = PurchasesRepository();
   final _productRepo = ProductRepository();
   final _prefs = PreferencesService();
@@ -43,15 +53,29 @@ class _PurchasesPageState extends State<PurchasesPage> with SingleTickerProvider
   bool _isLoading = true;
   RealtimeChannel? _providersChannel;
   RealtimeChannel? _purchasesChannel;
-  final StaffPurchasesAdminAdapter _staffAdapter =
-      StaffPurchasesAdminAdapter();
+  final StaffPurchasesAdminAdapter _staffAdapter = StaffPurchasesAdminAdapter();
 
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 3, vsync: this);
+    _sections = [
+      if (_hasAccess(StaffModule.purchasesRecord)) _PurchaseSection.record,
+      if (_hasAccess(StaffModule.purchasesManageProviders) ||
+          _hasAccess(StaffModule.purchasesArchiveProviders))
+        _PurchaseSection.providers,
+      if (_hasAccess(StaffModule.purchasesHistory)) _PurchaseSection.history,
+    ];
+    _tabs = TabController(length: _sections.length, vsync: this);
     _load();
     if (!widget.staffIntegration) _subscribeToChanges();
+  }
+
+  bool _hasAccess(StaffModule module) {
+    if (!widget.staffIntegration) return true;
+    final granted = widget.staffModules;
+    return granted == null ||
+        granted.contains(StaffModule.purchases) ||
+        granted.contains(module);
   }
 
   @override
@@ -78,12 +102,16 @@ class _PurchasesPageState extends State<PurchasesPage> with SingleTickerProvider
             final newRecord = payload.newRecord;
             if (newRecord.isEmpty) return;
             if (newRecord['billar_id']?.toString() != billarId) return;
-            debugPrint('[PurchasesPage] Realtime cambio en providers: $newRecord');
+            debugPrint(
+              '[PurchasesPage] Realtime cambio en providers: $newRecord',
+            );
             await _load();
           },
         )
         .subscribe((status, [error]) {
-          debugPrint('[PurchasesPage] Realtime providers status: $status error: $error');
+          debugPrint(
+            '[PurchasesPage] Realtime providers status: $status error: $error',
+          );
         });
 
     _purchasesChannel = Supabase.instance.client
@@ -96,19 +124,23 @@ class _PurchasesPageState extends State<PurchasesPage> with SingleTickerProvider
             final newRecord = payload.newRecord;
             if (newRecord.isEmpty) return;
             if (newRecord['billar_id']?.toString() != billarId) return;
-            debugPrint('[PurchasesPage] Realtime cambio en purchases: $newRecord');
+            debugPrint(
+              '[PurchasesPage] Realtime cambio en purchases: $newRecord',
+            );
             await _load();
           },
         )
         .subscribe((status, [error]) {
-          debugPrint('[PurchasesPage] Realtime purchases status: $status error: $error');
+          debugPrint(
+            '[PurchasesPage] Realtime purchases status: $status error: $error',
+          );
         });
   }
 
   Future<void> _load() async {
     setState(() => _isLoading = true);
     if (widget.staffIntegration) {
-      final data = await _staffAdapter.load();
+      final data = await _staffAdapter.load(staffModules: widget.staffModules);
       if (mounted) {
         setState(() {
           _providers = data.providers;
@@ -147,46 +179,81 @@ class _PurchasesPageState extends State<PurchasesPage> with SingleTickerProvider
           labelColor: _headerColor,
           unselectedLabelColor: Colors.white38,
           indicatorColor: _headerColor,
-          tabs: const [Tab(text: 'NUEVA COMPRA'), Tab(text: 'PROVEEDORES'), Tab(text: 'HISTORIAL')],
+          tabs: [
+            for (final section in _sections)
+              Tab(
+                text: switch (section) {
+                  _PurchaseSection.record => 'NUEVA COMPRA',
+                  _PurchaseSection.providers => 'PROVEEDORES',
+                  _PurchaseSection.history => 'HISTORIAL',
+                },
+              ),
+          ],
         ),
       ),
       body:
           _isLoading
-              ? const Center(child: CircularProgressIndicator(color: _headerColor))
+              ? const Center(
+                child: CircularProgressIndicator(color: _headerColor),
+              )
               : TabBarView(
                 controller: _tabs,
                 children: [
-                  _NewPurchaseTab(
-                    providers: _providers,
-                    products: _products,
-                    onSaved: _load,
-                    onRecord:
-                        widget.staffIntegration ? _staffAdapter.record : null,
-                  ),
-                  _ProvidersTab(
-                    providers: _providers,
-                    products: _products,
-                    repo: _repo,
-                    onChanged: _load,
-                    getProviderProductIds:
-                        widget.staffIntegration
-                            ? _staffAdapter.providerProductIds
-                            : null,
-                    onSaveProvider:
-                        widget.staffIntegration
-                            ? _staffAdapter.saveProvider
-                            : null,
-                    onArchiveProvider:
-                        widget.staffIntegration
-                            ? _staffAdapter.archiveProvider
-                            : null,
-                  ),
-                  _HistoryTab(
-                    history: _history,
-                    onPurchaseCancelled:
-                        widget.staffIntegration ? null : _load,
-                    canInspect: !widget.staffIntegration,
-                  ),
+                  for (final section in _sections)
+                    switch (section) {
+                      _PurchaseSection.record => _NewPurchaseTab(
+                        providers: _providers,
+                        products: _products,
+                        onSaved: _load,
+                        onRecord:
+                            widget.staffIntegration
+                                ? _staffAdapter.record
+                                : null,
+                        canChoosePaymentTerms: _hasAccess(
+                          StaffModule.purchasesPaymentTerms,
+                        ),
+                      ),
+                      _PurchaseSection.providers => _ProvidersTab(
+                        providers: _providers,
+                        products: _products,
+                        repo: _repo,
+                        onChanged: _load,
+                        canManageProviders: _hasAccess(
+                          StaffModule.purchasesManageProviders,
+                        ),
+                        canArchiveProviders: _hasAccess(
+                          StaffModule.purchasesArchiveProviders,
+                        ),
+                        canManagePaymentTerms: _hasAccess(
+                          StaffModule.purchasesPaymentTerms,
+                        ),
+                        getProviderProductIds:
+                            widget.staffIntegration
+                                ? _staffAdapter.providerProductIds
+                                : null,
+                        onSaveProvider:
+                            widget.staffIntegration
+                                ? (provider, productIds) =>
+                                    _staffAdapter.saveProvider(
+                                      provider,
+                                      productIds,
+                                      includePaymentTerms: _hasAccess(
+                                        StaffModule.purchasesPaymentTerms,
+                                      ),
+                                    )
+                                : null,
+                        onArchiveProvider:
+                            widget.staffIntegration
+                                ? _staffAdapter.archiveProvider
+                                : null,
+                      ),
+                      _PurchaseSection.history => _HistoryTab(
+                        history: _history,
+                        onPurchaseCancelled:
+                            widget.staffIntegration ? null : _load,
+                        canInspect: !widget.staffIntegration,
+                      ),
+                    },
                 ],
               ),
     );
@@ -198,11 +265,13 @@ class _NewPurchaseTab extends StatefulWidget {
   final List<ProductEntity> products;
   final VoidCallback onSaved;
   final Future<void> Function(PurchaseEntity)? onRecord;
+  final bool canChoosePaymentTerms;
   const _NewPurchaseTab({
     required this.providers,
     required this.products,
     required this.onSaved,
     this.onRecord,
+    this.canChoosePaymentTerms = true,
   });
 
   @override
@@ -213,7 +282,11 @@ class _CartItem {
   final ProductEntity product;
   double quantity;
   double cost;
-  _CartItem({required this.product, required this.quantity, required this.cost});
+  _CartItem({
+    required this.product,
+    required this.quantity,
+    required this.cost,
+  });
   double get subtotal => quantity * cost;
 }
 
@@ -267,25 +340,40 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
     setState(() => _saving = true);
     try {
       final session =
-          widget.onRecord == null ? SyncService().captureProviderSession() : null;
-      final provider = _provider == null ? null : widget.providers
-          .where((provider) => provider.id == _provider!.id).firstOrNull;
+          widget.onRecord == null
+              ? SyncService().captureProviderSession()
+              : null;
+      final provider =
+          _provider == null
+              ? null
+              : widget.providers
+                  .where((provider) => provider.id == _provider!.id)
+                  .firstOrNull;
       if (_provider != null && provider == null) {
-        throw StateError('El proveedor ya no está disponible; vuelve a seleccionarlo.');
+        throw StateError(
+          'El proveedor ya no está disponible; vuelve a seleccionarlo.',
+        );
       }
       final reference = _refCtrl.text.toUpperCase();
       final items = List<PurchaseItemEntity>.unmodifiable(
-        _cart.map((c) => PurchaseItemEntity(
-          productId: c.product.id!,
-          productName: c.product.name,
-          quantity: c.quantity,
-          costPerUnit: c.cost,
-        )),
+        _cart.map(
+          (c) => PurchaseItemEntity(
+            productId: c.product.id!,
+            productName: c.product.name,
+            quantity: c.quantity,
+            costPerUnit: c.cost,
+          ),
+        ),
       );
       final total = items.fold<double>(0, (sum, item) => sum + item.subtotal);
       final payment = await showDialog<PurchasePaymentTerms>(
         context: context,
-        builder: (_) => PurchasePaymentDialog(provider: provider, total: total),
+        builder:
+            (_) => PurchasePaymentDialog(
+              provider: provider,
+              total: total,
+              canChooseTerms: widget.canChoosePaymentTerms,
+            ),
       );
       if (payment == null || !mounted) return;
       if (session != null) SyncService().requireProviderSession(session);
@@ -305,16 +393,17 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
               );
       if (!mounted) return;
 
-      final itemsForPdf = items
-          .map(
-            (c) => _PurchasePdfItem(
-              name: c.productName,
-              quantity: c.quantity,
-              cost: c.costPerUnit,
-              subtotal: c.subtotal,
-            ),
-          )
-          .toList();
+      final itemsForPdf =
+          items
+              .map(
+                (c) => _PurchasePdfItem(
+                  name: c.productName,
+                  quantity: c.quantity,
+                  cost: c.costPerUnit,
+                  subtotal: c.subtotal,
+                ),
+              )
+              .toList();
       setState(() {
         _refCtrl.clear();
         _provider = null;
@@ -340,12 +429,17 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
       }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Compra guardada localmente y stock actualizado. La sincronización queda pendiente.'),
+          content: Text(
+            'Compra guardada localmente y stock actualizado. La sincronización queda pendiente.',
+          ),
           backgroundColor: Colors.green,
         ),
       );
       try {
-        final header = await _repo.getPurchaseHeader(purchaseId, session: session!);
+        final header = await _repo.getPurchaseHeader(
+          purchaseId,
+          session: session!,
+        );
         if (!mounted) return;
         await _showPurchasePdf(
           context: context,
@@ -357,18 +451,29 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
           paymentDescription: _purchasePaymentDescription(header),
         );
       } catch (error, stackTrace) {
-        debugPrint('[Compras] Comprobante de compra guardada no disponible: $error\n$stackTrace');
+        debugPrint(
+          '[Compras] Comprobante de compra guardada no disponible: $error\n$stackTrace',
+        );
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('La compra se guardó. No se pudo mostrar el comprobante; puedes reimprimirlo desde el historial.')),
+            const SnackBar(
+              content: Text(
+                'La compra se guardó. No se pudo mostrar el comprobante; puedes reimprimirlo desde el historial.',
+              ),
+            ),
           );
         }
       }
     } catch (error, stackTrace) {
-      debugPrint('[Compras] No se pudo confirmar la compra: $error\n$stackTrace');
+      debugPrint(
+        '[Compras] No se pudo confirmar la compra: $error\n$stackTrace',
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('No se pudo registrar la compra: $error'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text('No se pudo registrar la compra: $error'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     } finally {
@@ -389,8 +494,12 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
     final item = _CartItem(product: p, quantity: 1, cost: p.cost);
     setState(() {
       _cart.add(item);
-      _qtyControllers.add(TextEditingController(text: item.quantity.toStringAsFixed(0)));
-      _costControllers.add(TextEditingController(text: item.cost.toStringAsFixed(2)));
+      _qtyControllers.add(
+        TextEditingController(text: item.quantity.toStringAsFixed(0)),
+      );
+      _costControllers.add(
+        TextEditingController(text: item.cost.toStringAsFixed(2)),
+      );
     });
   }
 
@@ -413,7 +522,10 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
   }
 
   void _selectAll(TextEditingController controller) {
-    controller.selection = TextSelection(baseOffset: 0, extentOffset: controller.text.length);
+    controller.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: controller.text.length,
+    );
   }
 
   Future<void> _openProductPicker() async {
@@ -468,7 +580,9 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                           child: OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
                               foregroundColor: primary,
-                              side: BorderSide(color: primary.withValues(alpha: 0.5)),
+                              side: BorderSide(
+                                color: primary.withValues(alpha: 0.5),
+                              ),
                             ),
                             icon: const Icon(Icons.add_box_outlined),
                             label: const Text(
@@ -483,21 +597,26 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                                 isScrollControlled: true,
                                 backgroundColor: const Color(0xFF1A1A1A),
                                 shape: const RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
+                                  borderRadius: BorderRadius.vertical(
+                                    top: Radius.circular(25),
+                                  ),
                                 ),
-                                builder: (_) => ProductFormSheet(
-                                  product: null,
-                                  onSaved: () {
-                                    Navigator.of(context).pop();
-                                    widget.onSaved();
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text('Producto creado'),
-                                        backgroundColor: Colors.green,
-                                      ),
-                                    );
-                                  },
-                                ),
+                                builder:
+                                    (_) => ProductFormSheet(
+                                      product: null,
+                                      onSaved: () {
+                                        Navigator.of(context).pop();
+                                        widget.onSaved();
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('Producto creado'),
+                                            backgroundColor: Colors.green,
+                                          ),
+                                        );
+                                      },
+                                    ),
                               );
                             },
                           ),
@@ -510,7 +629,10 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                               final text = q.toLowerCase();
                               filtered =
                                   _purchaseProducts
-                                      .where((p) => p.name.toLowerCase().contains(text))
+                                      .where(
+                                        (p) =>
+                                            p.name.toLowerCase().contains(text),
+                                      )
                                       .toList();
                             });
                           },
@@ -518,7 +640,10 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                           decoration: InputDecoration(
                             hintText: 'Buscar producto...',
                             hintStyle: const TextStyle(color: Colors.white24),
-                            prefixIcon: const Icon(Icons.search, color: Colors.white38),
+                            prefixIcon: const Icon(
+                              Icons.search,
+                              color: Colors.white38,
+                            ),
                             filled: true,
                             fillColor: Colors.white.withValues(alpha: 0.05),
                             border: OutlineInputBorder(
@@ -542,12 +667,18 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                                     itemCount: filtered.length,
                                     itemBuilder: (_, i) {
                                       final p = filtered[i];
-                                      final inCart = _cart.any((c) => c.product.id == p.id);
+                                      final inCart = _cart.any(
+                                        (c) => c.product.id == p.id,
+                                      );
                                       return ListTile(
                                         leading: CircleAvatar(
-                                          backgroundColor: primary.withValues(alpha: 0.15),
+                                          backgroundColor: primary.withValues(
+                                            alpha: 0.15,
+                                          ),
                                           child: Text(
-                                            p.name.substring(0, 1).toUpperCase(),
+                                            p.name
+                                                .substring(0, 1)
+                                                .toUpperCase(),
                                             style: TextStyle(
                                               color: primary,
                                               fontWeight: FontWeight.bold,
@@ -573,12 +704,19 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                                           style: ElevatedButton.styleFrom(
                                             backgroundColor:
                                                 inCart ? Colors.green : primary,
-                                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                            ),
                                           ),
                                           onPressed: () {
                                             _addToCart(p);
                                             ss(() {});
-                                            if (_cart.where((c) => c.product.id == p.id).length ==
+                                            if (_cart
+                                                    .where(
+                                                      (c) =>
+                                                          c.product.id == p.id,
+                                                    )
+                                                    .length ==
                                                 1) {
                                               Navigator.of(ctx).pop();
                                             }
@@ -631,18 +769,29 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                       style: const TextStyle(color: Colors.white, fontSize: 13),
                       decoration: InputDecoration(
                         labelText: 'Proveedor (opcional)',
-                        labelStyle: const TextStyle(color: Colors.white38, fontSize: 12),
+                        labelStyle: const TextStyle(
+                          color: Colors.white38,
+                          fontSize: 12,
+                        ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(10),
                           borderSide: BorderSide.none,
                         ),
                         filled: true,
                         fillColor: Colors.white.withValues(alpha: 0.05),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
                       ),
                       items:
                           widget.providers
-                              .map((p) => DropdownMenuItem(value: p, child: Text(p.name)))
+                              .map(
+                                (p) => DropdownMenuItem(
+                                  value: p,
+                                  child: Text(p.name),
+                                ),
+                              )
                               .toList(),
                       onChanged: (v) => setState(() => _provider = v),
                     ),
@@ -656,24 +805,36 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                       style: const TextStyle(color: Colors.white, fontSize: 13),
                       decoration: InputDecoration(
                         labelText: 'Referencia / Factura',
-                        labelStyle: const TextStyle(color: Colors.white38, fontSize: 12),
-                        prefixIcon: const Icon(Icons.receipt, color: Colors.white38, size: 18),
+                        labelStyle: const TextStyle(
+                          color: Colors.white38,
+                          fontSize: 12,
+                        ),
+                        prefixIcon: const Icon(
+                          Icons.receipt,
+                          color: Colors.white38,
+                          size: 18,
+                        ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(10),
                           borderSide: BorderSide.none,
                         ),
                         filled: true,
                         fillColor: Colors.white.withValues(alpha: 0.05),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
                       ),
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 10),
-              const Text(
-                'La forma de pago y el origen del efectivo se eligen al confirmar la compra.',
-                style: TextStyle(color: Colors.white38, fontSize: 12),
+              Text(
+                widget.canChoosePaymentTerms
+                    ? 'La forma de pago y el origen del efectivo se eligen al confirmar la compra.'
+                    : 'El registro se hará de contado y se cargará a caja.',
+                style: const TextStyle(color: Colors.white38, fontSize: 12),
               ),
             ],
           ),
@@ -702,12 +863,19 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: primary,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
                 ),
                 icon: const Icon(Icons.add, size: 16, color: Colors.white),
                 label: const Text(
                   'AGREGAR PRODUCTO',
-                  style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
                 onPressed: _openProductPicker,
               ),
@@ -753,7 +921,10 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                     children: [
                       // Encabezados tabla
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
                         color: Colors.white.withValues(alpha: 0.02),
                         child: Row(
                           children: [
@@ -818,7 +989,10 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                           itemBuilder: (_, i) {
                             final item = _cart[i];
                             final quantityField = TextField(
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 color: Colors.white,
@@ -832,30 +1006,46 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                                   borderRadius: BorderRadius.circular(6),
                                   borderSide: BorderSide.none,
                                 ),
-                                contentPadding: const EdgeInsets.symmetric(vertical: 4),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  vertical: 4,
+                                ),
                               ),
                               controller: _qtyControllers[i],
                               onTap: () => _selectAll(_qtyControllers[i]),
-                              onChanged: (v) => _updateQty(i, double.tryParse(v) ?? 1),
+                              onChanged:
+                                  (v) => _updateQty(i, double.tryParse(v) ?? 1),
                             );
                             final costField = TextField(
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
                               textAlign: TextAlign.center,
-                              style: const TextStyle(color: Colors.white, fontSize: 13),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                              ),
                               decoration: InputDecoration(
                                 prefixText: '\$',
-                                prefixStyle: const TextStyle(color: Colors.white38, fontSize: 10),
+                                prefixStyle: const TextStyle(
+                                  color: Colors.white38,
+                                  fontSize: 10,
+                                ),
                                 filled: true,
                                 fillColor: Colors.white.withValues(alpha: 0.05),
                                 border: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(6),
                                   borderSide: BorderSide.none,
                                 ),
-                                contentPadding: const EdgeInsets.symmetric(vertical: 4),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  vertical: 4,
+                                ),
                               ),
                               controller: _costControllers[i],
                               onTap: () => _selectAll(_costControllers[i]),
-                              onChanged: (v) => _updateCost(i, double.tryParse(v) ?? 0),
+                              onChanged:
+                                  (v) =>
+                                      _updateCost(i, double.tryParse(v) ?? 0),
                             );
                             final subtotal = Text(
                               '\$${item.subtotal.toStringAsFixed(2)}',
@@ -869,10 +1059,15 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                               ),
                             );
                             return Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
                               decoration: BoxDecoration(
                                 border: Border(
-                                  bottom: BorderSide(color: Colors.white.withValues(alpha: 0.05)),
+                                  bottom: BorderSide(
+                                    color: Colors.white.withValues(alpha: 0.05),
+                                  ),
                                 ),
                               ),
                               child: LayoutBuilder(
@@ -902,15 +1097,27 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                                   if (constraints.maxWidth < 420) {
                                     return Column(
                                       children: [
-                                        Row(children: [Expanded(child: name), deleteButton]),
+                                        Row(
+                                          children: [
+                                            Expanded(child: name),
+                                            deleteButton,
+                                          ],
+                                        ),
                                         const SizedBox(height: 6),
                                         Row(
                                           children: [
                                             Expanded(
                                               child: Column(
-                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
                                                 children: [
-                                                  const Text('CANTIDAD', style: TextStyle(color: Colors.white30, fontSize: 9)),
+                                                  const Text(
+                                                    'CANTIDAD',
+                                                    style: TextStyle(
+                                                      color: Colors.white30,
+                                                      fontSize: 9,
+                                                    ),
+                                                  ),
                                                   quantityField,
                                                 ],
                                               ),
@@ -918,9 +1125,16 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                                             const SizedBox(width: 8),
                                             Expanded(
                                               child: Column(
-                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
                                                 children: [
-                                                  const Text('COSTO', style: TextStyle(color: Colors.white30, fontSize: 9)),
+                                                  const Text(
+                                                    'COSTO',
+                                                    style: TextStyle(
+                                                      color: Colors.white30,
+                                                      fontSize: 9,
+                                                    ),
+                                                  ),
                                                   costField,
                                                 ],
                                               ),
@@ -928,10 +1142,24 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                                             const SizedBox(width: 8),
                                             Expanded(
                                               child: Column(
-                                                crossAxisAlignment: CrossAxisAlignment.end,
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.end,
                                                 children: [
-                                                  const Text('SUBTOTAL', style: TextStyle(color: Colors.white30, fontSize: 9)),
-                                                  SizedBox(height: 42, child: Align(alignment: Alignment.centerRight, child: subtotal)),
+                                                  const Text(
+                                                    'SUBTOTAL',
+                                                    style: TextStyle(
+                                                      color: Colors.white30,
+                                                      fontSize: 9,
+                                                    ),
+                                                  ),
+                                                  SizedBox(
+                                                    height: 42,
+                                                    child: Align(
+                                                      alignment:
+                                                          Alignment.centerRight,
+                                                      child: subtotal,
+                                                    ),
+                                                  ),
                                                 ],
                                               ),
                                             ),
@@ -946,14 +1174,18 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                                       Expanded(
                                         flex: 2,
                                         child: Padding(
-                                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                          ),
                                           child: quantityField,
                                         ),
                                       ),
                                       Expanded(
                                         flex: 2,
                                         child: Padding(
-                                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                          ),
                                           child: costField,
                                         ),
                                       ),
@@ -1015,14 +1247,19 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFFFB8C00),
                     padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                   icon:
                       _saving
                           ? const SizedBox(
                             width: 16,
                             height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
                           )
                           : const Icon(Icons.check_circle, color: Colors.white),
                   label: Text(
@@ -1049,6 +1286,9 @@ class _ProvidersTab extends StatefulWidget {
   final List<ProductEntity> products;
   final PurchasesRepository repo;
   final VoidCallback onChanged;
+  final bool canManageProviders;
+  final bool canArchiveProviders;
+  final bool canManagePaymentTerms;
   final Future<List<int>> Function(int)? getProviderProductIds;
   final Future<void> Function(ProviderEntity, List<int>)? onSaveProvider;
   final Future<void> Function(int)? onArchiveProvider;
@@ -1057,6 +1297,9 @@ class _ProvidersTab extends StatefulWidget {
     required this.products,
     required this.repo,
     required this.onChanged,
+    this.canManageProviders = true,
+    this.canArchiveProviders = true,
+    this.canManagePaymentTerms = true,
     this.getProviderProductIds,
     this.onSaveProvider,
     this.onArchiveProvider,
@@ -1068,29 +1311,35 @@ class _ProvidersTab extends StatefulWidget {
 
 class _ProvidersTabState extends State<_ProvidersTab> {
   List<ProductEntity> get _parentProducts =>
-      widget.products.where((p) => p.parentId == null && p.isPromo != 1).toList();
+      widget.products
+          .where((p) => p.parentId == null && p.isPromo != 1)
+          .toList();
 
   @override
   Widget build(BuildContext context) {
     final primary = Theme.of(context).colorScheme.primary;
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: primary,
-              foregroundColor: Colors.white,
+        if (widget.canManageProviders)
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: primary,
+                foregroundColor: Colors.white,
+              ),
+              icon: const Icon(Icons.add),
+              label: const Text('AGREGAR PROVEEDOR'),
+              onPressed: () => _editProvider(context, null),
             ),
-            icon: const Icon(Icons.add),
-            label: const Text('AGREGAR PROVEEDOR'),
-            onPressed: () => _editProvider(context, null),
           ),
-        ),
         Expanded(
           child:
               widget.providers.isEmpty
-                  ? const EmptyState(message: 'No hay proveedores', icon: Icons.store_outlined)
+                  ? const EmptyState(
+                    message: 'No hay proveedores',
+                    icon: Icons.store_outlined,
+                  )
                   : ListView.builder(
                     itemCount: widget.providers.length,
                     itemBuilder: (_, i) {
@@ -1099,39 +1348,58 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                         leading: Icon(Icons.store, color: primary),
                         title: Text(
                           p.name,
-                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                         subtitle: Text(
                           '${p.phone.isNotEmpty ? p.phone : ''}${p.category.isNotEmpty ? ' | ${p.category}' : ''}${p.visitDays.isNotEmpty ? ' | ${p.visitDays.join(', ')}' : ''}',
-                          style: const TextStyle(color: Colors.white38, fontSize: 12),
+                          style: const TextStyle(
+                            color: Colors.white38,
+                            fontSize: 12,
+                          ),
                         ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            IconButton(
-                              icon: const Icon(Icons.edit, color: Colors.white38),
-                              onPressed: () => _editProvider(context, p),
-                            ),
-                            IconButton(
-                              tooltip: 'Archivar proveedor',
-                              icon: const Icon(Icons.archive_outlined, color: Colors.red),
-                              onPressed: () async {
-                                try {
-                                  if (widget.onArchiveProvider != null) {
-                                    await widget.onArchiveProvider!(p.id!);
-                                  } else {
-                                    await widget.repo.deleteProvider(p.id!);
+                            if (widget.canManageProviders)
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.edit,
+                                  color: Colors.white38,
+                                ),
+                                onPressed: () => _editProvider(context, p),
+                              ),
+                            if (widget.canArchiveProviders)
+                              IconButton(
+                                tooltip: 'Archivar proveedor',
+                                icon: const Icon(
+                                  Icons.archive_outlined,
+                                  color: Colors.red,
+                                ),
+                                onPressed: () async {
+                                  try {
+                                    if (widget.onArchiveProvider != null) {
+                                      await widget.onArchiveProvider!(p.id!);
+                                    } else {
+                                      await widget.repo.deleteProvider(p.id!);
+                                    }
+                                    widget.onChanged();
+                                  } catch (error) {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text(error.toString()),
+                                          backgroundColor: Colors.red,
+                                        ),
+                                      );
+                                    }
                                   }
-                                  widget.onChanged();
-                                } catch (error) {
-                                  if (context.mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(content: Text(error.toString()), backgroundColor: Colors.red),
-                                    );
-                                  }
-                                }
-                              },
-                            ),
+                                },
+                              ),
                           ],
                         ),
                       );
@@ -1142,17 +1410,32 @@ class _ProvidersTabState extends State<_ProvidersTab> {
     );
   }
 
-  Future<void> _editProvider(BuildContext context, ProviderEntity? existing) async {
+  Future<void> _editProvider(
+    BuildContext context,
+    ProviderEntity? existing,
+  ) async {
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final phoneCtrl = TextEditingController(text: existing?.phone ?? '');
     final emailCtrl = TextEditingController(text: existing?.email ?? '');
     final addressCtrl = TextEditingController(text: existing?.address ?? '');
-    final contactCtrl = TextEditingController(text: existing?.contactName ?? '');
+    final contactCtrl = TextEditingController(
+      text: existing?.contactName ?? '',
+    );
     final notesCtrl = TextEditingController(text: existing?.notes ?? '');
-    final categoryCtrl = TextEditingController(text: existing?.category ?? 'General');
+    final categoryCtrl = TextEditingController(
+      text: existing?.category ?? 'General',
+    );
     var preferredPaymentMethod = existing?.preferredPaymentMethod;
     String? creditDaysError;
-    final List<String> days = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+    final List<String> days = [
+      'Lunes',
+      'Martes',
+      'Miércoles',
+      'Jueves',
+      'Viernes',
+      'Sábado',
+      'Domingo',
+    ];
     final selectedDays = List<String>.from(existing?.visitDays ?? []);
     final selectedProductIds =
         widget.getProviderProductIds != null
@@ -1164,7 +1447,9 @@ class _ProvidersTabState extends State<_ProvidersTab> {
             );
 
     if (!context.mounted) return;
-    final creditDaysCtrl = TextEditingController(text: existing?.creditDays?.toString() ?? '');
+    final creditDaysCtrl = TextEditingController(
+      text: existing?.creditDays?.toString() ?? '',
+    );
     await showDialog(
       context: context,
       builder:
@@ -1194,7 +1479,11 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                           icon: Icons.email,
                           keyboardType: TextInputType.emailAddress,
                           textCapitalization: TextCapitalization.none,
-                          inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9@.\-_]+'))],
+                          inputFormatters: [
+                            FilteringTextInputFormatter.allow(
+                              RegExp(r'[a-zA-Z0-9@.\-_]+'),
+                            ),
+                          ],
                         ),
                         AppTextField(
                           controller: addressCtrl,
@@ -1218,34 +1507,43 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                           textCapitalization: TextCapitalization.characters,
                           inputFormatters: [_UpperCaseFormatter()],
                         ),
-                        TextField(
-                          controller: creditDaysCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: InputDecoration(
-                            labelText: 'Días de crédito',
-                            helperText: 'Vacío: sin definir. 0: vence el mismo día.',
-                            errorText: creditDaysError,
+                        if (widget.canManagePaymentTerms) ...[
+                          TextField(
+                            controller: creditDaysCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: InputDecoration(
+                              labelText: 'Días de crédito',
+                              helperText:
+                                  'Vacío: sin definir. 0: vence el mismo día.',
+                              errorText: creditDaysError,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 12),
-                        DropdownButtonFormField<String>(
-                          initialValue: preferredPaymentMethod,
-                          decoration: const InputDecoration(labelText: 'Pago preferido del proveedor'),
-                          items: [
-                            const DropdownMenuItem<String>(
-                              value: null,
-                              child: Text('Sin definir'),
+                          const SizedBox(height: 12),
+                          DropdownButtonFormField<String>(
+                            initialValue: preferredPaymentMethod,
+                            decoration: const InputDecoration(
+                              labelText: 'Pago preferido del proveedor',
                             ),
-                            ...PurchasePaymentOption.values.map(
-                              (value) => DropdownMenuItem(
-                                value: value,
-                                child: Text(PurchasePaymentOption.label(value)),
+                            items: [
+                              const DropdownMenuItem<String>(
+                                value: null,
+                                child: Text('Sin definir'),
                               ),
-                            ),
-                          ],
-                          onChanged: (value) => ss(() => preferredPaymentMethod = value),
-                        ),
-                        const SizedBox(height: 8),
+                              ...PurchasePaymentOption.values.map(
+                                (value) => DropdownMenuItem(
+                                  value: value,
+                                  child: Text(
+                                    PurchasePaymentOption.label(value),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            onChanged:
+                                (value) =>
+                                    ss(() => preferredPaymentMethod = value),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
                         const Text(
                           'Son preferencias para la próxima compra; no cambian compras anteriores ni registran pagos.',
                           style: TextStyle(color: Colors.white38, fontSize: 12),
@@ -1253,7 +1551,13 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                         const SizedBox(height: 12),
                         const Align(
                           alignment: Alignment.centerLeft,
-                          child: Text('DÍAS DE VISITA', style: TextStyle(color: Colors.white38, fontSize: 11)),
+                          child: Text(
+                            'DÍAS DE VISITA',
+                            style: TextStyle(
+                              color: Colors.white38,
+                              fontSize: 11,
+                            ),
+                          ),
                         ),
                         const SizedBox(height: 8),
                         Wrap(
@@ -1262,9 +1566,14 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                               days
                                   .map(
                                     (d) => FilterChip(
-                                      label: Text(d, style: const TextStyle(fontSize: 11)),
+                                      label: Text(
+                                        d,
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
                                       selected: selectedDays.contains(d),
-                                      selectedColor: const Color(0xFFFB8C00).withValues(alpha: 0.3),
+                                      selectedColor: const Color(
+                                        0xFFFB8C00,
+                                      ).withValues(alpha: 0.3),
                                       backgroundColor: Colors.white10,
                                       checkmarkColor: const Color(0xFFFB8C00),
                                       onSelected: (sel) {
@@ -1283,7 +1592,13 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                         const SizedBox(height: 16),
                         const Align(
                           alignment: Alignment.centerLeft,
-                          child: Text('PRODUCTOS QUE SURTE', style: TextStyle(color: Colors.white38, fontSize: 11)),
+                          child: Text(
+                            'PRODUCTOS QUE SURTE',
+                            style: TextStyle(
+                              color: Colors.white38,
+                              fontSize: 11,
+                            ),
+                          ),
                         ),
                         const SizedBox(height: 8),
                         Wrap(
@@ -1292,9 +1607,16 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                               _parentProducts
                                   .map(
                                     (pr) => FilterChip(
-                                      label: Text(pr.name, style: const TextStyle(fontSize: 11)),
-                                      selected: selectedProductIds.contains(pr.id),
-                                      selectedColor: const Color(0xFFFB8C00).withValues(alpha: 0.3),
+                                      label: Text(
+                                        pr.name,
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                      selected: selectedProductIds.contains(
+                                        pr.id,
+                                      ),
+                                      selectedColor: const Color(
+                                        0xFFFB8C00,
+                                      ).withValues(alpha: 0.3),
                                       backgroundColor: Colors.white10,
                                       checkmarkColor: const Color(0xFFFB8C00),
                                       onSelected: (sel) {
@@ -1316,17 +1638,28 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.pop(ctx),
-                      child: const Text('Cancelar', style: TextStyle(color: Colors.white38)),
+                      child: const Text(
+                        'Cancelar',
+                        style: TextStyle(color: Colors.white38),
+                      ),
                     ),
                     ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFB8C00)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFFB8C00),
+                      ),
                       onPressed: () async {
                         if (nameCtrl.text.isEmpty) return;
                         final rawCreditDays = creditDaysCtrl.text.trim();
                         final creditDays = int.tryParse(rawCreditDays);
                         if (rawCreditDays.isNotEmpty &&
-                            (creditDays == null || creditDays < 0 || creditDays > 2147483647)) {
-                          ss(() => creditDaysError = 'Ingresa un número entero de días entre 0 y 2147483647.');
+                            (creditDays == null ||
+                                creditDays < 0 ||
+                                creditDays > 2147483647)) {
+                          ss(
+                            () =>
+                                creditDaysError =
+                                    'Ingresa un número entero de días entre 0 y 2147483647.',
+                          );
                           return;
                         }
                         ss(() => creditDaysError = null);
@@ -1338,7 +1671,10 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                           address: addressCtrl.text.trim(),
                           contactName: contactCtrl.text.trim(),
                           notes: notesCtrl.text.trim(),
-                          category: categoryCtrl.text.trim().isEmpty ? 'General' : categoryCtrl.text.trim(),
+                          category:
+                              categoryCtrl.text.trim().isEmpty
+                                  ? 'General'
+                                  : categoryCtrl.text.trim(),
                           visitDays: selectedDays,
                           creditDays: creditDays,
                           preferredPaymentMethod: preferredPaymentMethod,
@@ -1360,12 +1696,18 @@ class _ProvidersTabState extends State<_ProvidersTab> {
                         } catch (error) {
                           if (ctx.mounted) {
                             ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(content: Text(error.toString()), backgroundColor: Colors.red),
+                              SnackBar(
+                                content: Text(error.toString()),
+                                backgroundColor: Colors.red,
+                              ),
                             );
                           }
                         }
                       },
-                      child: const Text('GUARDAR', style: TextStyle(color: Colors.white)),
+                      child: const Text(
+                        'GUARDAR',
+                        style: TextStyle(color: Colors.white),
+                      ),
                     ),
                   ],
                 ),
@@ -1393,7 +1735,13 @@ class _PhoneFieldState extends State<_PhoneField> {
         controller: widget.controller,
         keyboardType: TextInputType.phone,
         maxLength: 12,
-        buildCounter: (context, {required currentLength, required isFocused, maxLength}) => null,
+        buildCounter:
+            (
+              context, {
+              required currentLength,
+              required isFocused,
+              maxLength,
+            }) => null,
         inputFormatters: [
           FilteringTextInputFormatter.digitsOnly,
           _PhoneMaskFormatter(),
@@ -1411,7 +1759,10 @@ class _PhoneFieldState extends State<_PhoneField> {
             borderRadius: BorderRadius.circular(12),
             borderSide: BorderSide.none,
           ),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 16,
+          ),
         ),
       ),
     );
@@ -1420,12 +1771,16 @@ class _PhoneFieldState extends State<_PhoneField> {
 
 class _PhoneMaskFormatter extends TextInputFormatter {
   @override
-  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
     final digits = newValue.text.replaceAll(RegExp(r'\D'), '');
     if (digits.length > 10) return oldValue;
     String masked;
     if (digits.length >= 7) {
-      masked = '${digits.substring(0, 3)}-${digits.substring(3, 6)}-${digits.substring(6)}';
+      masked =
+          '${digits.substring(0, 3)}-${digits.substring(3, 6)}-${digits.substring(6)}';
     } else if (digits.length >= 4) {
       masked = '${digits.substring(0, 3)}-${digits.substring(3)}';
     } else {
@@ -1441,7 +1796,10 @@ class _PhoneMaskFormatter extends TextInputFormatter {
 
 class _UpperCaseFormatter extends TextInputFormatter {
   @override
-  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
     return TextEditingValue(
       text: newValue.text.toUpperCase(),
       selection: newValue.selection,
@@ -1455,7 +1813,12 @@ class _PurchasePdfItem {
   final double quantity;
   final double cost;
   final double subtotal;
-  _PurchasePdfItem({required this.name, required this.quantity, required this.cost, required this.subtotal});
+  _PurchasePdfItem({
+    required this.name,
+    required this.quantity,
+    required this.cost,
+    required this.subtotal,
+  });
 }
 
 Future<void> _showPurchasePdf({
@@ -1470,8 +1833,12 @@ Future<void> _showPurchasePdf({
   String? paymentDescription,
 }) async {
   final prefs = PreferencesService();
-  final businessName = prefs.businessName.trim().isEmpty ? 'MI NEGOCIO' : prefs.businessName.trim();
-  final atendio = createdBy.trim().isNotEmpty ? createdBy.trim() : prefs.userName;
+  final businessName =
+      prefs.businessName.trim().isEmpty
+          ? 'MI NEGOCIO'
+          : prefs.businessName.trim();
+  final atendio =
+      createdBy.trim().isNotEmpty ? createdBy.trim() : prefs.userName;
 
   pw.MemoryImage? logoImage;
   final logoBytes = await _loadLogoBytes();
@@ -1495,26 +1862,37 @@ Future<void> _showPurchasePdf({
     letterSpacing: 1,
   );
   final normalStyle = pw.TextStyle(fontSize: 9.5, color: black);
-  final boldStyle = pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10, color: black);
-  final italicStyle = pw.TextStyle(fontStyle: pw.FontStyle.italic, fontSize: 8.5, color: grey);
+  final boldStyle = pw.TextStyle(
+    fontWeight: pw.FontWeight.bold,
+    fontSize: 10,
+    color: black,
+  );
+  final italicStyle = pw.TextStyle(
+    fontStyle: pw.FontStyle.italic,
+    fontSize: 8.5,
+    color: grey,
+  );
   final smallStyle = pw.TextStyle(fontSize: 8, color: grey);
   final tinyStyle = pw.TextStyle(fontSize: 7.5, color: grey);
 
   // Dirección formateada en líneas (igual que el encabezado de ventas).
   final headerLines = <String>[];
-  final addressPart1 = [
-    prefs.businessStreet,
-    if (prefs.businessExtNumber.isNotEmpty)
-      'No. ${prefs.businessExtNumber}${prefs.businessIntNumber.isNotEmpty ? ' Int. ${prefs.businessIntNumber}' : ''}',
-  ].where((s) => s.isNotEmpty).toList();
-  final addressPart2 = [
-    prefs.businessColony,
-    if (prefs.businessCity.isNotEmpty) prefs.businessCity,
-  ].where((s) => s.isNotEmpty).toList();
-  final addressPart3 = [
-    if (prefs.businessState.isNotEmpty) prefs.businessState,
-    if (prefs.businessZipCode.isNotEmpty) 'CP ${prefs.businessZipCode}',
-  ].where((s) => s.isNotEmpty).toList();
+  final addressPart1 =
+      [
+        prefs.businessStreet,
+        if (prefs.businessExtNumber.isNotEmpty)
+          'No. ${prefs.businessExtNumber}${prefs.businessIntNumber.isNotEmpty ? ' Int. ${prefs.businessIntNumber}' : ''}',
+      ].where((s) => s.isNotEmpty).toList();
+  final addressPart2 =
+      [
+        prefs.businessColony,
+        if (prefs.businessCity.isNotEmpty) prefs.businessCity,
+      ].where((s) => s.isNotEmpty).toList();
+  final addressPart3 =
+      [
+        if (prefs.businessState.isNotEmpty) prefs.businessState,
+        if (prefs.businessZipCode.isNotEmpty) 'CP ${prefs.businessZipCode}',
+      ].where((s) => s.isNotEmpty).toList();
   if (addressPart1.isNotEmpty) headerLines.add(addressPart1.join(' | '));
   if (addressPart2.isNotEmpty) headerLines.add(addressPart2.join(' | '));
   if (addressPart3.isNotEmpty) headerLines.add(addressPart3.join(' | '));
@@ -1531,7 +1909,9 @@ Future<void> _showPurchasePdf({
               pw.Center(child: pw.Image(logoImage, width: 56, height: 56)),
               pw.SizedBox(height: 4),
             ],
-            pw.Center(child: pw.Text(businessName.toUpperCase(), style: titleStyle)),
+            pw.Center(
+              child: pw.Text(businessName.toUpperCase(), style: titleStyle),
+            ),
             pw.SizedBox(height: 1),
             if (prefs.businessSlogan.isNotEmpty)
               pw.Center(
@@ -1554,14 +1934,28 @@ Future<void> _showPurchasePdf({
             pw.Center(
               child: pw.Text(
                 'COMPROBANTE DE COMPRA',
-                style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold, color: black),
+                style: pw.TextStyle(
+                  fontSize: 11,
+                  fontWeight: pw.FontWeight.bold,
+                  color: black,
+                ),
               ),
             ),
             pw.SizedBox(height: 2),
-            pw.Center(child: pw.Text('Folio: C-$purchaseId  |  $dateStr', style: smallStyle)),
+            pw.Center(
+              child: pw.Text(
+                'Folio: C-$purchaseId  |  $dateStr',
+                style: smallStyle,
+              ),
+            ),
             if (atendio.isNotEmpty)
               pw.Center(child: pw.Text('Atendio: $atendio', style: smallStyle)),
-            pw.Center(child: pw.Text(paymentDescription ?? 'Origen: ${CashSource.label(cashSource)}', style: smallStyle)),
+            pw.Center(
+              child: pw.Text(
+                paymentDescription ?? 'Origen: ${CashSource.label(cashSource)}',
+                style: smallStyle,
+              ),
+            ),
             pw.SizedBox(height: 2),
             pw.Divider(color: primaryColor, thickness: 0.8),
             pw.Text('Proveedor:', style: boldStyle),
@@ -1574,20 +1968,80 @@ Future<void> _showPurchasePdf({
             pw.Divider(color: primaryColor, thickness: 0.8),
             pw.Row(
               children: [
-                pw.Expanded(flex: 4, child: pw.Text('PRODUCTO', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold))),
-                pw.Expanded(flex: 2, child: pw.Text('CANT', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold))),
-                pw.Expanded(flex: 2, child: pw.Text('P.UNIT', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold))),
-                pw.Expanded(flex: 2, child: pw.Text('TOTAL', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold))),
+                pw.Expanded(
+                  flex: 4,
+                  child: pw.Text(
+                    'PRODUCTO',
+                    style: pw.TextStyle(
+                      fontSize: 9,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                ),
+                pw.Expanded(
+                  flex: 2,
+                  child: pw.Text(
+                    'CANT',
+                    style: pw.TextStyle(
+                      fontSize: 9,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                ),
+                pw.Expanded(
+                  flex: 2,
+                  child: pw.Text(
+                    'P.UNIT',
+                    style: pw.TextStyle(
+                      fontSize: 9,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                ),
+                pw.Expanded(
+                  flex: 2,
+                  child: pw.Text(
+                    'TOTAL',
+                    style: pw.TextStyle(
+                      fontSize: 9,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                ),
               ],
             ),
             pw.Divider(thickness: 0.5),
             ...items.map((i) {
               return pw.Row(
                 children: [
-                  pw.Expanded(flex: 4, child: pw.Text(i.name, style: const pw.TextStyle(fontSize: 9))),
-                  pw.Expanded(flex: 2, child: pw.Text(i.quantity.toStringAsFixed(0), style: const pw.TextStyle(fontSize: 9))),
-                  pw.Expanded(flex: 2, child: pw.Text('\$${i.cost.toStringAsFixed(2)}', style: const pw.TextStyle(fontSize: 9))),
-                  pw.Expanded(flex: 2, child: pw.Text('\$${i.subtotal.toStringAsFixed(2)}', style: const pw.TextStyle(fontSize: 9))),
+                  pw.Expanded(
+                    flex: 4,
+                    child: pw.Text(
+                      i.name,
+                      style: const pw.TextStyle(fontSize: 9),
+                    ),
+                  ),
+                  pw.Expanded(
+                    flex: 2,
+                    child: pw.Text(
+                      i.quantity.toStringAsFixed(0),
+                      style: const pw.TextStyle(fontSize: 9),
+                    ),
+                  ),
+                  pw.Expanded(
+                    flex: 2,
+                    child: pw.Text(
+                      '\$${i.cost.toStringAsFixed(2)}',
+                      style: const pw.TextStyle(fontSize: 9),
+                    ),
+                  ),
+                  pw.Expanded(
+                    flex: 2,
+                    child: pw.Text(
+                      '\$${i.subtotal.toStringAsFixed(2)}',
+                      style: const pw.TextStyle(fontSize: 9),
+                    ),
+                  ),
                 ],
               );
             }),
@@ -1595,20 +2049,34 @@ Future<void> _showPurchasePdf({
             pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
-                pw.Text('TOTAL', style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold)),
-                pw.Text('\$${total.toStringAsFixed(2)}', style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold)),
+                pw.Text(
+                  'TOTAL',
+                  style: pw.TextStyle(
+                    fontSize: 11,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                pw.Text(
+                  '\$${total.toStringAsFixed(2)}',
+                  style: pw.TextStyle(
+                    fontSize: 11,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
               ],
             ),
             pw.SizedBox(height: 10),
             pw.Center(
-              child: pw.Text('Documento interno / control de inventario', style: const pw.TextStyle(fontSize: 7)),
+              child: pw.Text(
+                'Documento interno / control de inventario',
+                style: const pw.TextStyle(fontSize: 7),
+              ),
             ),
           ],
         );
       },
     ),
   );
-
 
   final bytes = await pdf.save();
   if (!context.mounted) return;
@@ -1617,49 +2085,73 @@ Future<void> _showPurchasePdf({
   showDialog(
     context: context,
     barrierColor: Colors.black54,
-    builder: (ctx) => Dialog(
-      backgroundColor: const Color(0xFF1A1A1A),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: SizedBox(
-        width: 420,
-        height: 560,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(
-                children: [
-                  const Text('COMPRA', style: TextStyle(color: Color(0xFFFB8C00), fontWeight: FontWeight.bold, fontSize: 14)),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.share, color: Colors.blue),
-                    onPressed: () => Printing.sharePdf(bytes: bytes, filename: fileName),
+    builder:
+        (ctx) => Dialog(
+          backgroundColor: const Color(0xFF1A1A1A),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: SizedBox(
+            width: 420,
+            height: 560,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.print, color: Color(0xFFFB8C00)),
-                    onPressed: () => Printing.layoutPdf(onLayout: (_) async => bytes, name: fileName),
+                  child: Row(
+                    children: [
+                      const Text(
+                        'COMPRA',
+                        style: TextStyle(
+                          color: Color(0xFFFB8C00),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.share, color: Colors.blue),
+                        onPressed:
+                            () => Printing.sharePdf(
+                              bytes: bytes,
+                              filename: fileName,
+                            ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.print, color: Color(0xFFFB8C00)),
+                        onPressed:
+                            () => Printing.layoutPdf(
+                              onLayout: (_) async => bytes,
+                              name: fileName,
+                            ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, color: Colors.white54),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white54),
-                    onPressed: () => Navigator.pop(ctx),
+                ),
+                Expanded(
+                  child: PdfPreview(
+                    padding: const EdgeInsets.all(12),
+                    build: (_) => Future.value(bytes),
+                    allowSharing: false,
+                    allowPrinting: false,
+                    initialPageFormat: const PdfPageFormat(
+                      80 * PdfPageFormat.mm,
+                      200 * PdfPageFormat.mm,
+                    ),
+                    pageFormats: const {},
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-            Expanded(
-              child: PdfPreview(
-                padding: const EdgeInsets.all(12),
-                build: (_) => Future.value(bytes),
-                allowSharing: false,
-                allowPrinting: false,
-                initialPageFormat: const PdfPageFormat(80 * PdfPageFormat.mm, 200 * PdfPageFormat.mm),
-                pageFormats: const {},
-              ),
-            ),
-          ],
+          ),
         ),
-      ),
-    ),
   );
 }
 
@@ -1685,7 +2177,10 @@ class _HistoryTab extends StatelessWidget {
       builder:
           (ctx) => AlertDialog(
             backgroundColor: const Color(0xFF1A1A1A),
-            title: const Text('DETALLE DE COMPRA', style: TextStyle(color: Color(0xFFFB8C00))),
+            title: const Text(
+              'DETALLE DE COMPRA',
+              style: TextStyle(color: Color(0xFFFB8C00)),
+            ),
             content: SizedBox(
               width: double.maxFinite,
               child: SingleChildScrollView(
@@ -1695,30 +2190,45 @@ class _HistoryTab extends StatelessWidget {
                   children: [
                     Text(
                       h['provider_name'] ?? 'Sin proveedor',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                     Text(
                       '${date.day}/${date.month}/${date.year}${(h['reference'] ?? '').toString().isNotEmpty ? ' | ${h['reference']}' : ''}',
-                      style: const TextStyle(color: Colors.white38, fontSize: 12),
+                      style: const TextStyle(
+                        color: Colors.white38,
+                        fontSize: 12,
+                      ),
                     ),
                     if ((h['created_by'] ?? '').toString().trim().isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: 4),
                         child: Text(
                           'Usuario: ${h['created_by']}',
-                          style: const TextStyle(color: Colors.white54, fontSize: 12),
+                          style: const TextStyle(
+                            color: Colors.white54,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
                       child: Text(
                         _purchasePaymentDescription(h),
-                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 12,
+                        ),
                       ),
                     ),
                     const Divider(color: Colors.white24, height: 24),
                     if (details.isEmpty)
-                      const Text('Sin detalle disponible', style: TextStyle(color: Colors.white38))
+                      const Text(
+                        'Sin detalle disponible',
+                        style: TextStyle(color: Colors.white38),
+                      )
                     else
                       ...details.map((d) {
                         final qty = (d['quantity'] as num).toDouble();
@@ -1730,15 +2240,22 @@ class _HistoryTab extends StatelessWidget {
                               Expanded(
                                 flex: 4,
                                 child: Text(
-                                  d['product_name']?.toString() ?? 'Producto eliminado',
-                                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                                  d['product_name']?.toString() ??
+                                      'Producto eliminado',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                  ),
                                 ),
                               ),
                               Expanded(
                                 flex: 2,
                                 child: Text(
                                   '${qty.toStringAsFixed(0)} x \$${cost.toStringAsFixed(2)}',
-                                  style: const TextStyle(color: Colors.white38, fontSize: 12),
+                                  style: const TextStyle(
+                                    color: Colors.white38,
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ),
                               Expanded(
@@ -1746,7 +2263,10 @@ class _HistoryTab extends StatelessWidget {
                                 child: Text(
                                   '\$${(qty * cost).toStringAsFixed(2)}',
                                   textAlign: TextAlign.right,
-                                  style: const TextStyle(color: Colors.greenAccent, fontSize: 13),
+                                  style: const TextStyle(
+                                    color: Colors.greenAccent,
+                                    fontSize: 13,
+                                  ),
                                 ),
                               ),
                             ],
@@ -1759,7 +2279,10 @@ class _HistoryTab extends StatelessWidget {
                       children: [
                         const Text(
                           'TOTAL',
-                          style: TextStyle(color: Colors.white38, fontWeight: FontWeight.bold),
+                          style: TextStyle(
+                            color: Colors.white38,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                         Text(
                           '\$${(h['total'] as num).toStringAsFixed(2)}',
@@ -1778,22 +2301,24 @@ class _HistoryTab extends StatelessWidget {
             actions: [
               TextButton.icon(
                 onPressed: () {
-                  final pdfItems = details.map((d) {
-                    final qty = (d['quantity'] as num).toDouble();
-                    final cost = (d['cost_per_unit'] as num).toDouble();
-                    return _PurchasePdfItem(
-                      name: d['product_name']?.toString() ?? 'Producto',
-                      quantity: qty,
-                      cost: cost,
-                      subtotal: qty * cost,
-                    );
-                  }).toList();
+                  final pdfItems =
+                      details.map((d) {
+                        final qty = (d['quantity'] as num).toDouble();
+                        final cost = (d['cost_per_unit'] as num).toDouble();
+                        return _PurchasePdfItem(
+                          name: d['product_name']?.toString() ?? 'Producto',
+                          quantity: qty,
+                          cost: cost,
+                          subtotal: qty * cost,
+                        );
+                      }).toList();
                   final total = (h['total'] as num).toDouble();
                   Navigator.pop(ctx);
                   _showPurchasePdf(
                     context: context,
                     purchaseId: h['id'] as int,
-                    providerName: h['provider_name']?.toString() ?? 'Sin proveedor',
+                    providerName:
+                        h['provider_name']?.toString() ?? 'Sin proveedor',
                     reference: (h['reference'] ?? '').toString(),
                     items: pdfItems,
                     total: total,
@@ -1802,7 +2327,9 @@ class _HistoryTab extends StatelessWidget {
                     paymentDescription: _purchasePaymentDescription(h),
                   );
                 },
-                style: TextButton.styleFrom(foregroundColor: const Color(0xFFFB8C00)),
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFFFB8C00),
+                ),
                 icon: const Icon(Icons.print, size: 18),
                 label: const Text('REIMPRIMIR PDF'),
               ),
@@ -1817,7 +2344,10 @@ class _HistoryTab extends StatelessWidget {
               ),
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('CERRAR', style: TextStyle(color: Colors.white38)),
+                child: const Text(
+                  'CERRAR',
+                  style: TextStyle(color: Colors.white38),
+                ),
               ),
             ],
           ),
@@ -1827,18 +2357,26 @@ class _HistoryTab extends StatelessWidget {
   /// Anulación de compra: misma autorización que ventas (Administrador sin
   /// PIN; otro usuario con PIN debe ingresarlo; sin PIN se permite con aviso).
   /// Descuenta el stock que la compra sumó y genera ticket de anulación.
-  Future<void> _cancelPurchase(BuildContext context, Map<String, dynamic> purchase) async {
+  Future<void> _cancelPurchase(
+    BuildContext context,
+    Map<String, dynamic> purchase,
+  ) async {
     final prefs = PreferencesService();
     final isAdmin = prefs.userName.trim().toLowerCase() == 'administrador';
 
     if (!isAdmin) {
       if (prefs.adminPin.isNotEmpty) {
-        final authorized = await AdminPinDialog.authorize(context, accion: 'ANULAR COMPRA');
+        final authorized = await AdminPinDialog.authorize(
+          context,
+          accion: 'ANULAR COMPRA',
+        );
         if (!authorized || !context.mounted) return;
       } else if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Anulando sin PIN. Configura un PIN en Configuración para proteger esta acción.'),
+            content: Text(
+              'Anulando sin PIN. Configura un PIN en Configuración para proteger esta acción.',
+            ),
             backgroundColor: Colors.orange,
             duration: Duration(seconds: 3),
           ),
@@ -1849,31 +2387,56 @@ class _HistoryTab extends StatelessWidget {
     if (!context.mounted) return;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1A1A1A),
-        title: const Text('ANULAR COMPRA', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 15)),
-        content: Text(
-          'Se anulará la compra de \$${(purchase['total'] as num).toStringAsFixed(2)}.\n\n'
-          'El stock que la compra sumó será descontado del inventario y la compra dejará de contar en informes y caja.\n\n¿Continuar?',
-          style: const TextStyle(color: Colors.white70, fontSize: 13),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar', style: TextStyle(color: Colors.white38))),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('ANULAR', style: TextStyle(color: Colors.white)),
+      builder:
+          (ctx) => AlertDialog(
+            backgroundColor: const Color(0xFF1A1A1A),
+            title: const Text(
+              'ANULAR COMPRA',
+              style: TextStyle(
+                color: Colors.redAccent,
+                fontWeight: FontWeight.bold,
+                fontSize: 15,
+              ),
+            ),
+            content: Text(
+              'Se anulará la compra de \$${(purchase['total'] as num).toStringAsFixed(2)}.\n\n'
+              'El stock que la compra sumó será descontado del inventario y la compra dejará de contar en informes y caja.\n\n¿Continuar?',
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text(
+                  'Cancelar',
+                  style: TextStyle(color: Colors.white38),
+                ),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.redAccent,
+                ),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text(
+                  'ANULAR',
+                  style: TextStyle(color: Colors.white),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
     );
     if (confirmed != true || !context.mounted) return;
 
-    final ok = await PurchasesRepository().cancelPurchase(purchase['id'] as int);
+    final ok = await PurchasesRepository().cancelPurchase(
+      purchase['id'] as int,
+    );
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(ok ? 'Compra anulada. Stock descontado del inventario.' : 'No se pudo anular la compra.'),
+        content: Text(
+          ok
+              ? 'Compra anulada. Stock descontado del inventario.'
+              : 'No se pudo anular la compra.',
+        ),
         backgroundColor: ok ? Colors.green : Colors.red,
       ),
     );
@@ -1888,9 +2451,15 @@ class _HistoryTab extends StatelessWidget {
   }
 
   /// Ticket de anulación de compra (mismo formato de tickets de caja).
-  Future<void> _showCancelPurchasePdf(BuildContext context, Map<String, dynamic> purchase) async {
+  Future<void> _showCancelPurchasePdf(
+    BuildContext context,
+    Map<String, dynamic> purchase,
+  ) async {
     final prefs = PreferencesService();
-    final businessName = prefs.businessName.trim().isEmpty ? 'MI NEGOCIO' : prefs.businessName.trim();
+    final businessName =
+        prefs.businessName.trim().isEmpty
+            ? 'MI NEGOCIO'
+            : prefs.businessName.trim();
     final primaryColor = PdfColor.fromInt(prefs.primaryColorValue);
 
     pw.MemoryImage? logoImage;
@@ -1908,32 +2477,84 @@ class _HistoryTab extends StatelessWidget {
     pdf.addPage(
       pw.Page(
         pageFormat: PdfPageFormat.roll80,
-        build: (pw.Context ctx) => pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.center,
-          children: [
-            pw.SizedBox(height: 4),
-            if (logoImage != null) ...[
-              pw.Center(child: pw.Image(logoImage, width: 56, height: 56)),
-              pw.SizedBox(height: 4),
-            ],
-            pw.Center(child: pw.Text(businessName.toUpperCase(), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, letterSpacing: 1))),
-            pw.SizedBox(height: 2),
-            pw.Center(child: pw.Text('COMPRA ANULADA', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10))),
-            pw.SizedBox(height: 2),
-            pw.Center(child: pw.Text(dateStr, style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700))),
-            pw.SizedBox(height: 2),
-            pw.Divider(color: primaryColor, thickness: 0.8),
-            pw.Text('Proveedor: ${purchase['provider_name'] ?? 'Sin proveedor'}', style: const pw.TextStyle(fontSize: 9.5)),
-            pw.Text('Fecha original: $saleDateStr', style: const pw.TextStyle(fontSize: 9.5)),
-            pw.Text('Anuló: ${prefs.userName}', style: const pw.TextStyle(fontSize: 9.5)),
-            pw.Divider(color: primaryColor, thickness: 0.8),
-            pw.Text('Monto anulado: \$${total.toStringAsFixed(2)}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10)),
-            pw.SizedBox(height: 2),
-            pw.Text('El stock de los productos fue descontado del inventario.', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
-            pw.SizedBox(height: 10),
-            pw.Center(child: pw.Text('Documento interno / control de caja', style: const pw.TextStyle(fontSize: 7))),
-          ],
-        ),
+        build:
+            (pw.Context ctx) => pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.center,
+              children: [
+                pw.SizedBox(height: 4),
+                if (logoImage != null) ...[
+                  pw.Center(child: pw.Image(logoImage, width: 56, height: 56)),
+                  pw.SizedBox(height: 4),
+                ],
+                pw.Center(
+                  child: pw.Text(
+                    businessName.toUpperCase(),
+                    style: pw.TextStyle(
+                      fontWeight: pw.FontWeight.bold,
+                      fontSize: 12,
+                      letterSpacing: 1,
+                    ),
+                  ),
+                ),
+                pw.SizedBox(height: 2),
+                pw.Center(
+                  child: pw.Text(
+                    'COMPRA ANULADA',
+                    style: pw.TextStyle(
+                      fontWeight: pw.FontWeight.bold,
+                      fontSize: 10,
+                    ),
+                  ),
+                ),
+                pw.SizedBox(height: 2),
+                pw.Center(
+                  child: pw.Text(
+                    dateStr,
+                    style: const pw.TextStyle(
+                      fontSize: 8,
+                      color: PdfColors.grey700,
+                    ),
+                  ),
+                ),
+                pw.SizedBox(height: 2),
+                pw.Divider(color: primaryColor, thickness: 0.8),
+                pw.Text(
+                  'Proveedor: ${purchase['provider_name'] ?? 'Sin proveedor'}',
+                  style: const pw.TextStyle(fontSize: 9.5),
+                ),
+                pw.Text(
+                  'Fecha original: $saleDateStr',
+                  style: const pw.TextStyle(fontSize: 9.5),
+                ),
+                pw.Text(
+                  'Anuló: ${prefs.userName}',
+                  style: const pw.TextStyle(fontSize: 9.5),
+                ),
+                pw.Divider(color: primaryColor, thickness: 0.8),
+                pw.Text(
+                  'Monto anulado: \$${total.toStringAsFixed(2)}',
+                  style: pw.TextStyle(
+                    fontWeight: pw.FontWeight.bold,
+                    fontSize: 10,
+                  ),
+                ),
+                pw.SizedBox(height: 2),
+                pw.Text(
+                  'El stock de los productos fue descontado del inventario.',
+                  style: const pw.TextStyle(
+                    fontSize: 8,
+                    color: PdfColors.grey700,
+                  ),
+                ),
+                pw.SizedBox(height: 10),
+                pw.Center(
+                  child: pw.Text(
+                    'Documento interno / control de caja',
+                    style: const pw.TextStyle(fontSize: 7),
+                  ),
+                ),
+              ],
+            ),
       ),
     );
 
@@ -1944,49 +2565,76 @@ class _HistoryTab extends StatelessWidget {
     showDialog(
       context: context,
       barrierColor: Colors.black54,
-      builder: (ctx) => Dialog(
-        backgroundColor: const Color(0xFF1A1A1A),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        child: SizedBox(
-          width: 420,
-          height: 560,
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                child: Row(
-                  children: [
-                    const Text('COMPRA ANULADA', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.share, color: Colors.blue),
-                      onPressed: () => Printing.sharePdf(bytes: bytes, filename: fileName),
+      builder:
+          (ctx) => Dialog(
+            backgroundColor: const Color(0xFF1A1A1A),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: SizedBox(
+              width: 420,
+              height: 560,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.print, color: Color(0xFFFB8C00)),
-                      onPressed: () => Printing.layoutPdf(onLayout: (_) async => bytes, name: fileName),
+                    child: Row(
+                      children: [
+                        const Text(
+                          'COMPRA ANULADA',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                          ),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          icon: const Icon(Icons.share, color: Colors.blue),
+                          onPressed:
+                              () => Printing.sharePdf(
+                                bytes: bytes,
+                                filename: fileName,
+                              ),
+                        ),
+                        IconButton(
+                          icon: const Icon(
+                            Icons.print,
+                            color: Color(0xFFFB8C00),
+                          ),
+                          onPressed:
+                              () => Printing.layoutPdf(
+                                onLayout: (_) async => bytes,
+                                name: fileName,
+                              ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, color: Colors.white54),
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
+                      ],
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.close, color: Colors.white54),
-                      onPressed: () => Navigator.pop(ctx),
+                  ),
+                  Expanded(
+                    child: PdfPreview(
+                      padding: const EdgeInsets.all(12),
+                      build: (_) => Future.value(bytes),
+                      allowSharing: false,
+                      allowPrinting: false,
+                      initialPageFormat: const PdfPageFormat(
+                        80 * PdfPageFormat.mm,
+                        200 * PdfPageFormat.mm,
+                      ),
+                      pageFormats: const {},
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              Expanded(
-                child: PdfPreview(
-                  padding: const EdgeInsets.all(12),
-                  build: (_) => Future.value(bytes),
-                  allowSharing: false,
-                  allowPrinting: false,
-                  initialPageFormat: const PdfPageFormat(80 * PdfPageFormat.mm, 200 * PdfPageFormat.mm),
-                  pageFormats: const {},
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
-      ),
     );
   }
 
@@ -1995,7 +2643,10 @@ class _HistoryTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (history.isEmpty) {
-      return const EmptyState(message: 'Sin historial de compras', icon: Icons.history);
+      return const EmptyState(
+        message: 'Sin historial de compras',
+        icon: Icons.history,
+      );
     }
     return ListView.builder(
       itemCount: history.length,
@@ -2005,8 +2656,13 @@ class _HistoryTab extends StatelessWidget {
         final cashSource = (h['cash_source'] ?? 'caja').toString();
         return ListTile(
           leading: Icon(
-            h['payment_condition'] == 'credito' ? Icons.schedule : _cashSourceIcon(cashSource),
-            color: h['payment_condition'] == 'credito' ? Colors.amber : _cashSourceColor(cashSource),
+            h['payment_condition'] == 'credito'
+                ? Icons.schedule
+                : _cashSourceIcon(cashSource),
+            color:
+                h['payment_condition'] == 'credito'
+                    ? Colors.amber
+                    : _cashSourceColor(cashSource),
           ),
           title: Text(
             h['provider_name'] ?? 'Sin proveedor',
@@ -2018,7 +2674,10 @@ class _HistoryTab extends StatelessWidget {
           ),
           trailing: Text(
             '\$${(h['total'] as num).toStringAsFixed(2)}',
-            style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold),
+            style: const TextStyle(
+              color: Colors.greenAccent,
+              fontWeight: FontWeight.bold,
+            ),
           ),
           onTap: canInspect ? () => _showDetail(context, h) : null,
         );
@@ -2036,7 +2695,9 @@ String _purchasePaymentDescription(Map<String, dynamic> purchase) {
   }
   if (purchase['payment_condition'] == 'contado') {
     final method = purchase['payment_method'] as String?;
-    return method == null ? 'Forma de pago no disponible' : 'Pago: ${PurchasePaymentOption.label(method)}';
+    return method == null
+        ? 'Forma de pago no disponible'
+        : 'Pago: ${PurchasePaymentOption.label(method)}';
   }
   return 'Origen: ${CashSource.label((purchase['cash_source'] ?? 'caja').toString())}';
 }

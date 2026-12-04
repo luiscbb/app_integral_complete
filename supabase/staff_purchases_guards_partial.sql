@@ -42,7 +42,7 @@ for all to authenticated using (true) with check (true);
 drop policy if exists "staff_purchases_select" on public.purchases;
 create policy "staff_purchases_select" on public.purchases
 as restrictive for select to authenticated using (
-    public.has_staff_module_access(billar_id, 'purchases')
+    public.has_staff_module_access(billar_id, 'purchases_history')
     or public.has_staff_module_access(billar_id, 'reports')
 );
 drop policy if exists "staff_purchases_insert" on public.purchases;
@@ -86,7 +86,7 @@ as restrictive for select to authenticated using (
         select 1 from public.purchases purchase
         where purchase.id = purchase_details.purchase_id
           and (
-              public.has_staff_module_access(purchase.billar_id, 'purchases')
+              public.has_staff_module_access(purchase.billar_id, 'purchases_history')
               or public.has_staff_module_access(purchase.billar_id, 'reports')
           )
     )
@@ -143,7 +143,10 @@ for all to authenticated using (true) with check (true);
 drop policy if exists "staff_providers_select" on public.providers;
 create policy "staff_providers_select" on public.providers
 as restrictive for select to authenticated using (
-    public.has_staff_module_access(billar_id, 'purchases')
+    public.has_staff_module_access(billar_id, 'purchases_record')
+    or public.has_staff_module_access(billar_id, 'purchases_history')
+    or public.has_staff_module_access(billar_id, 'purchases_manage_providers')
+    or public.has_staff_module_access(billar_id, 'purchases_archive_providers')
     or public.has_staff_module_access(billar_id, 'reports')
 );
 drop policy if exists "staff_providers_insert" on public.providers;
@@ -174,7 +177,7 @@ as restrictive for select to authenticated using (
         select 1 from public.providers provider
         where provider.id = provider_products.provider_id
           and (
-              public.has_staff_module_access(provider.billar_id, 'purchases')
+              public.has_staff_module_access(provider.billar_id, 'purchases_manage_providers')
               or public.has_staff_module_access(provider.billar_id, 'reports')
           )
     )

@@ -27,6 +27,26 @@ as $$
                   and (
                       requested_module = any (membership.allowed_modules)
                       or (
+                          'purchases' = any (membership.allowed_modules)
+                          and requested_module in (
+                              'purchases_record',
+                              'purchases_history',
+                              'purchases_manage_providers',
+                              'purchases_archive_providers',
+                              'purchases_payment_terms'
+                          )
+                      )
+                      or (
+                          requested_module = 'purchases'
+                          and membership.allowed_modules && array[
+                              'purchases_record',
+                              'purchases_history',
+                              'purchases_manage_providers',
+                              'purchases_archive_providers',
+                              'purchases_payment_terms'
+                          ]::text[]
+                      )
+                      or (
                           membership.username is null
                           and requested_module in ('players', 'personal_account')
                       )

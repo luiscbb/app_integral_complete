@@ -77,7 +77,10 @@ test('staff purchases atomically record stock, costs, movements and an idempoten
         ('00000000-0000-0000-0000-000000000008', 'B', 'manager', true, 'otra_sucursal', '{purchases}', false),
         ('00000000-0000-0000-0000-000000000009', 'A', 'manager', true, null, '{purchases}', false),
         ('00000000-0000-0000-0000-000000000010', 'A', 'manager', true, 'inventario', '{inventory}', false),
-        ('00000000-0000-0000-0000-000000000011', 'B', 'admin', true, null, '{}', false);
+        ('00000000-0000-0000-0000-000000000011', 'B', 'admin', true, null, '{}', false),
+        ('00000000-0000-0000-0000-000000000012', 'A', 'manager', true, 'solo_registro', '{purchases_record}', false),
+        ('00000000-0000-0000-0000-000000000013', 'A', 'manager', true, 'solo_historial', '{purchases_history}', false),
+        ('00000000-0000-0000-0000-000000000014', 'A', 'manager', true, 'solo_condiciones', '{purchases_payment_terms}', false);
       insert into public.products values
         (1, 'A', 'Unidad', 3.5, 10, 10, 0, null, 1, true),
         (2, 'B', 'Ajeno', 7, 12, 10, 0, null, 1, true),
@@ -249,16 +252,37 @@ test('staff purchases atomically record stock, costs, movements and an idempoten
       update public.business_memberships set allowed_modules = '{purchases}' where username = 'compras';
       set role authenticated`);
     await asUser(2);
-    const withPayment = async (id, payment, source, provider = 1) =>
+    const withPayment = async (id, payment, source, provider = 1, items = [unit, box]) =>
       (await db.query(
         'select public.record_staff_purchase($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb) as receipt',
-        [uuid(id), 'A', provider, 'FACT-1', source, JSON.stringify([unit, box]), JSON.stringify(payment)],
+        [uuid(id), 'A', provider, 'FACT-1', source, JSON.stringify(items), JSON.stringify(payment)],
       )).rows[0].receipt;
     const credit = { option: 'credito', cash_source: null, credit_days: 60 };
     await assert.rejects(withPayment(10, credit, null), /permission denied/i);
     await db.exec(`reset role;
       grant execute on function public.record_staff_purchase(uuid, text, bigint, text, text, jsonb, jsonb) to authenticated;
       set role authenticated`);
+    await db.exec(`reset role;
+      update public.business_memberships set allowed_modules = '{purchases_record}'
+      where user_id = '${actor(12)}';
+      set role authenticated`);
+    await asUser(12);
+    await assert.rejects(request(90), /condiciones de pago/i);
+    await assert.rejects(withPayment(91, credit, null), /condiciones de pago/i);
+    await assert.rejects(
+      withPayment(92, {
+        option: 'efectivo', cash_source: 'caja', credit_days: null,
+      }, 'caja', 1, [{ ...unit, product_id: 6 }]),
+      /producto no está activo/i,
+    );
+    await asUser(13);
+    await assert.rejects(withPayment(93, credit, null), /permiso para registrar compras/i);
+    await asUser(14);
+    await assert.rejects(withPayment(94, credit, null), /permiso para registrar compras/i);
+    await db.exec(`reset role;
+      update public.business_memberships set allowed_modules = '{purchases}' where username = 'compras';
+      set role authenticated`);
+    await asUser(2);
     const beforeCredit = await snapshot();
     for (const [payment, source, provider] of [
       [credit, 'caja', 1], [credit, null, null], [credit, null, 2],

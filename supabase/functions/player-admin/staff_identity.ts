@@ -17,7 +17,15 @@ const modules = new Set([
   'personal_account_view_all',
   'personal_account_transfer',
   'inventory',
+  'inventory_adjust_stock',
+  'inventory_change_price',
+  'inventory_toggle_products',
   'purchases',
+  'purchases_record',
+  'purchases_history',
+  'purchases_manage_providers',
+  'purchases_archive_providers',
+  'purchases_payment_terms',
   'reports_purchases',
   'reports_sales',
   'reports_cash_flow',
@@ -75,6 +83,27 @@ function parseStaffDetails(input: Record<string, unknown>) {
     if (hasModule !== hasPermission) {
       throw new TypeError(
         'El piloto requiere el módulo de servicio junto con sus permisos operativos.'
+      );
+    }
+    if (
+      normalizedModules.some((permission) =>
+        [
+          'inventory_adjust_stock',
+          'inventory_change_price',
+          'inventory_toggle_products',
+        ].includes(permission)
+      ) &&
+      !normalizedModules.includes('inventory')
+    ) {
+      throw new TypeError(
+        'Los permisos de operación requieren el módulo Inventario.'
+      );
+    }
+    if (normalizedModules.includes('purchases_payment_terms') &&
+        !normalizedModules.includes('purchases_record') &&
+        !normalizedModules.includes('purchases')) {
+      throw new TypeError(
+        'Elegir condiciones de pago requiere permiso para registrar compras.'
       );
     }
     if (normalizedModules.includes('players_create') &&

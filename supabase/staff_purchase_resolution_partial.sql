@@ -50,10 +50,20 @@ begin
       and membership.role = 'manager' and membership.is_active
       and not membership.must_change_password
       and membership.username is not null and btrim(membership.username) <> ''
-      and 'purchases' = any(membership.allowed_modules)
     for share;
     if not found then
         raise exception 'No tienes permiso para resolver compras y proveedores.' using errcode = '42501';
+    end if;
+    if p_kind = 'purchase' then
+        if not public.has_staff_module_access(p_billar_id, 'purchases_record') then
+            raise exception 'No tienes permiso para resolver el registro de compra.' using errcode = '42501';
+        end if;
+    elsif p_request_payload ->> 'operation' = 'archive' then
+        if not public.has_staff_module_access(p_billar_id, 'purchases_archive_providers') then
+            raise exception 'No tienes permiso para resolver el archivado del proveedor.' using errcode = '42501';
+        end if;
+    elsif not public.has_staff_module_access(p_billar_id, 'purchases_manage_providers') then
+        raise exception 'No tienes permiso para resolver los cambios del proveedor.' using errcode = '42501';
     end if;
 
     if p_kind = 'purchase' then

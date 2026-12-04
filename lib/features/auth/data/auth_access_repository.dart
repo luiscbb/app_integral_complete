@@ -36,6 +36,8 @@ class AccountAccess {
       return children.any(allowedModules.contains);
     }
     return allowedModules.contains(module) ||
+        (module.parent == StaffModule.purchases &&
+            allowedModules.contains(StaffModule.purchases)) ||
         children.any(allowedModules.contains);
   }
 }

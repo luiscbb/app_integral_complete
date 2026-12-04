@@ -9,7 +9,8 @@ required_tables(name) as (
            ('staff_account_audit'), ('staff_sale_requests'),
            ('staff_sale_stock_products'), ('staff_sale_audit'),
            ('staff_provider_requests'), ('staff_provider_audit'),
-           ('staff_purchase_requests'), ('staff_purchase_audit')
+           ('staff_purchase_requests'), ('staff_purchase_audit'),
+           ('staff_inventory_operations')
 ),
 required_payment_columns(table_name, name) as (
     values ('providers', 'credit_days'), ('providers', 'preferred_payment_method'),
@@ -28,7 +29,8 @@ payment_column_info as (
 ),
 required_functions(name) as (
     values ('has_staff_module_access'), ('has_staff_pos_module_access'),
-    ('can_access_inventory'), ('staff_sale_products'),
+    ('can_access_inventory'), ('apply_staff_inventory_operation'),
+    ('staff_sale_products'),
            ('record_staff_sale'), ('get_staff_sale_reconciliation'),
            ('reserve_staff_account'), ('find_staff_creation_auth_user'),
            ('finalize_staff_account'), ('stop_staff_password_recovery'),
@@ -47,7 +49,8 @@ allowed_modules(id) as (
            ('personal_account'), ('personal_account_open'),
            ('personal_account_consume'), ('personal_account_charge'),
            ('personal_account_view_all'), ('personal_account_transfer'),
-           ('inventory'), ('purchases'),
+           ('inventory'), ('inventory_adjust_stock'), ('inventory_change_price'),
+           ('inventory_toggle_products'), ('purchases'),
            ('reports'), ('reports_purchases'), ('reports_sales'), ('reports_cash_flow'),
            ('reports_kardex'), ('reports_profit'), ('players'),
            ('players_create'), ('settings')

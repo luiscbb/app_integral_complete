@@ -120,6 +120,68 @@ void main() {
   });
 
   test(
+    'purchase permissions stay separate while legacy access remains broad',
+    () {
+      final recordOnly = parseStaffModules(['purchases_record']);
+      final recordAccess = AccountAccess(
+        kind: AccountKind.staff,
+        billarId: 'A',
+        allowedModules: recordOnly,
+      );
+      expect(recordAccess.hasModule(StaffModule.purchases), isTrue);
+      expect(recordAccess.hasModule(StaffModule.purchasesRecord), isTrue);
+      expect(recordAccess.hasModule(StaffModule.purchasesHistory), isFalse);
+
+      final legacyAccess = AccountAccess(
+        kind: AccountKind.staff,
+        billarId: 'A',
+        allowedModules: parseStaffModules(['purchases']),
+      );
+      expect(legacyAccess.hasModule(StaffModule.purchasesRecord), isTrue);
+      expect(
+        legacyAccess.hasModule(StaffModule.purchasesArchiveProviders),
+        isTrue,
+      );
+      expect(
+        parseStaffModules(['purchases_record', 'purchases_payment_terms']),
+        containsAll({
+          StaffModule.purchasesRecord,
+          StaffModule.purchasesPaymentTerms,
+        }),
+      );
+      expect(
+        () => parseStaffModules(['purchases_payment_terms']),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test('inventory operations are independent from read-only legacy access', () {
+    final legacy = AccountAccess(
+      kind: AccountKind.staff,
+      billarId: 'A',
+      allowedModules: parseStaffModules(['inventory']),
+    );
+    expect(legacy.hasModule(StaffModule.inventory), isTrue);
+    expect(legacy.hasModule(StaffModule.inventoryAdjustStock), isFalse);
+    expect(legacy.hasModule(StaffModule.inventoryChangePrice), isFalse);
+    expect(legacy.hasModule(StaffModule.inventoryToggleProducts), isFalse);
+
+    final adjustment = parseStaffModules([
+      'inventory',
+      'inventory_adjust_stock',
+    ]);
+    expect(adjustment, {
+      StaffModule.inventory,
+      StaffModule.inventoryAdjustStock,
+    });
+    expect(
+      () => parseStaffModules(['inventory_adjust_stock']),
+      throwsFormatException,
+    );
+  });
+
+  test(
     'role recommendations keep service permissions within their pilot scope',
     () {
       final waiter = StaffRoleRecommendation.waiter.modules;

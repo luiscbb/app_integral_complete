@@ -13,16 +13,19 @@ class StaffProvidersRepository {
   final SupabaseClient client;
   final StaffProviderOutbox outbox;
 
-  Future<void> _authorize(SyncSession session) => requireStaffModuleAccess(
+  Future<void> _authorize(
+    SyncSession session, {
+    StaffModule module = StaffModule.purchases,
+  }) => requireStaffModuleAccess(
     client: client,
     session: session,
     requireSession: outbox.requireSession,
-    module: StaffModule.purchases,
+    module: module,
   );
 
   Future<List<int>> productIds(SyncSession session, int providerId) async {
     if (providerId <= 0) throw ArgumentError('El proveedor no es válido.');
-    await _authorize(session);
+    await _authorize(session, module: StaffModule.purchasesManageProviders);
     final ids = <int>{};
     var cursor = 0;
     while (true) {
@@ -66,7 +69,7 @@ class StaffProvidersRepository {
         cursor = id;
       }
     }
-    await _authorize(session);
+    await _authorize(session, module: StaffModule.purchasesManageProviders);
     return List.unmodifiable(ids);
   }
 
@@ -74,21 +77,21 @@ class StaffProvidersRepository {
     SyncSession session,
     StaffProviderDraft draft,
   ) async {
-    await _authorize(session);
+    await _authorizeDraft(session, draft);
     final request = await outbox.prepare(session, draft);
     return _send(session, request);
   }
 
   Future<StaffProviderReceipt?> recover(SyncSession session) async {
-    await _authorize(session);
     final request = await outbox.pending(session);
+    if (request != null) await _authorizeDraft(session, request.draft);
     return request == null ? null : _send(session, request);
   }
 
   Future<StaffProviderReceipt?> resolvePending(SyncSession session) async {
-    await _authorize(session);
     final request = await outbox.pending(session);
     if (request == null) return null;
+    await _authorizeDraft(session, request.draft);
     final Object? response = await client
         .rpc(
           'resolve_staff_purchase_request',
@@ -103,7 +106,7 @@ class StaffProvidersRepository {
         )
         .setHeader('Authorization', 'Bearer ${session.token}');
     outbox.requireSession(session);
-    await _authorize(session);
+    await _authorizeDraft(session, request.draft);
     return outbox.complete(session, request, response);
   }
 
@@ -114,7 +117,7 @@ class StaffProvidersRepository {
     outbox.requireSession(session);
     if (request.rejection != null) throw request.rejection!;
     if (request.receipt != null) {
-      await _authorize(session);
+      await _authorizeDraft(session, request.draft);
       return request.receipt!;
     }
     final Object? response = await client
@@ -128,7 +131,29 @@ class StaffProvidersRepository {
         )
         .setHeader('Authorization', 'Bearer ${session.token}');
     outbox.requireSession(session);
-    await _authorize(session);
+    await _authorizeDraft(session, request.draft);
     return outbox.complete(session, request, response);
+  }
+
+  Future<void> _authorizeDraft(
+    SyncSession session,
+    StaffProviderDraft draft,
+  ) async {
+    final operation = draft.operation;
+    await _authorize(
+      session,
+      module:
+          operation == 'archive'
+              ? StaffModule.purchasesArchiveProviders
+              : StaffModule.purchasesManageProviders,
+    );
+    if (operation != 'archive') {
+      final provider = draft.parameters['p_provider'];
+      if (provider is Map &&
+          (provider.containsKey('credit_days') ||
+              provider.containsKey('preferred_payment_method'))) {
+        await _authorize(session, module: StaffModule.purchasesPaymentTerms);
+      }
+    }
   }
 }
