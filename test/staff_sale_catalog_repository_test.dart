@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:app_integral_complete/core/services/sync_session.dart';
+import 'package:app_integral_complete/features/auth/domain/staff_access.dart';
 import 'package:app_integral_complete/features/quick_sale/data/staff_sale_catalog_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -20,6 +21,7 @@ void main() {
   var generation = 1;
   var changeScopeAt = '';
   var rejectCatalog = false;
+  var revokeDuringCatalog = false;
 
   setUp(() async {
     membership = {
@@ -53,6 +55,7 @@ void main() {
     generation = 1;
     changeScopeAt = '';
     rejectCatalog = false;
+    revokeDuringCatalog = false;
     transport = MockClient((request) async {
       Object? data;
       var status = 200;
@@ -91,6 +94,7 @@ void main() {
           expect(jsonDecode(request.body), {'p_billar_id': 'A'});
           catalogCalls++;
           if (changeScopeAt == 'catalog') generation++;
+          if (revokeDuringCatalog) membership['allowed_modules'] = ['quick_sale'];
           if (rejectCatalog) {
             status = 403;
             data = {'code': '42501', 'message': 'Sin permiso'};
@@ -159,6 +163,33 @@ void main() {
     response = [];
     expect(await repository.load(session), isEmpty);
     expect(catalogCalls, 2);
+  });
+
+  test('service consumption uses its own permission without quick sale', () async {
+    for (final (parent, permission) in [
+      ('billiard_tables', StaffModule.billiardTablesConsume),
+      ('dine_in', StaffModule.dineInConsume),
+    ]) {
+      membership['allowed_modules'] = [parent, permission.id];
+      final result = await repository.load(session, permission: permission);
+      expect(result.single.stock, 3.5);
+      await expectLater(repository.load(session), throwsStateError);
+      membership['allowed_modules'] = [parent, '${parent}_open'];
+      await expectLater(
+        repository.load(session, permission: permission),
+        throwsStateError,
+      );
+    }
+    expect(
+      () => repository.load(session, permission: StaffModule.inventory),
+      throwsArgumentError,
+    );
+    membership['allowed_modules'] = ['dine_in', 'dine_in_consume'];
+    revokeDuringCatalog = true;
+    await expectLater(
+      repository.load(session, permission: StaffModule.dineInConsume),
+      throwsStateError,
+    );
   });
 
   test('rejects foreign, duplicate or malformed product snapshots', () async {

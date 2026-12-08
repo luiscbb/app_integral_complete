@@ -10,10 +10,17 @@ import '../../domain/entities/staff_operation_rejection.dart';
 import 'staff_purchase_outbox.dart';
 
 class StaffPurchasesRepository {
-  const StaffPurchasesRepository(this.client, this.outbox);
+  const StaffPurchasesRepository(
+    this.client,
+    this.outbox, {
+    this.useProtectedCatalog = const bool.fromEnvironment(
+      'STAFF_PROTECTED_PRODUCT_CATALOG',
+    ),
+  });
 
   final SupabaseClient client;
   final StaffPurchaseOutbox outbox;
+  final bool useProtectedCatalog;
 
   Future<void> _authorize(
     SyncSession session, {
@@ -140,19 +147,32 @@ class StaffPurchasesRepository {
     var cursor = 0;
     while (true) {
       outbox.requireSession(session);
-      var query = client
-          .from(table)
-          .setHeader('Authorization', 'Bearer ${session.token}')
-          .select(columns)
-          .eq('billar_id', session.billarId)
-          .eq('is_active', true)
-          .gt('id', cursor);
-      if (table == 'products') query = query.eq('is_promo', 0);
-      final Object response = await query
-          .order('id', ascending: true)
-          .limit(500);
+      final Object response;
+      if (table == 'products' && useProtectedCatalog) {
+        response = await client
+            .rpc(
+              'read_staff_product_catalog',
+              params: {
+                'p_billar_id': session.billarId,
+                'p_purpose': 'purchase',
+                'p_after_id': cursor,
+                'p_include_inactive': false,
+              },
+            )
+            .setHeader('Authorization', 'Bearer ${session.token}');
+      } else {
+        var query = client
+            .from(table)
+            .setHeader('Authorization', 'Bearer ${session.token}')
+            .select(columns)
+            .eq('billar_id', session.billarId)
+            .eq('is_active', true)
+            .gt('id', cursor);
+        if (table == 'products') query = query.eq('is_promo', 0);
+        response = await query.order('id', ascending: true).limit(500);
+      }
       outbox.requireSession(session);
-      if (response is! List) {
+      if (response is! List || response.length > 500) {
         throw const FormatException('La respuesta de compras no es válida.');
       }
       if (response.isEmpty) return rows;

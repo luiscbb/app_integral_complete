@@ -46,7 +46,7 @@ begin
         'is_active', true
     ) order by p.name, p.id), '[]'::jsonb) into products
     from public.products p
-    where p.billar_id = requested_billar_id and p.is_active in (1, 2);
+    where p.billar_id = requested_billar_id and p.is_active;
 
     select coalesce(jsonb_agg(to_jsonb(c) order by c.name, c.client_id), '[]'::jsonb)
         into clients
@@ -274,7 +274,7 @@ begin
         from public.products p
         where p.id = (item ->> 'product_id')::bigint
           and p.billar_id = requested_billar_id
-          and p.is_active in (1, 2);
+          and p.is_active;
         if not found
            or item_product.price is distinct from
               (item ->> 'price')::double precision then

@@ -41,7 +41,10 @@ test('inventory access is isolated and sale products do not expose costs', async
         ('00000000-0000-0000-0000-000000000010', 'A', 'manager', true, false, 'informes', '{reports}'),
         ('00000000-0000-0000-0000-000000000011', 'A', 'manager', true, false, 'stock', '{inventory,inventory_adjust_stock}'),
         ('00000000-0000-0000-0000-000000000012', 'A', 'manager', true, false, 'precio', '{inventory,inventory_change_price}'),
-        ('00000000-0000-0000-0000-000000000013', 'A', 'manager', true, false, 'estado', '{inventory,inventory_toggle_products}');
+        ('00000000-0000-0000-0000-000000000013', 'A', 'manager', true, false, 'estado', '{inventory,inventory_toggle_products}'),
+        ('00000000-0000-0000-0000-000000000014', 'A', 'manager', true, false, 'costos', '{inventory,inventory_view_cost}'),
+        ('00000000-0000-0000-0000-000000000015', 'A', 'manager', true, false, 'registro', '{purchases_record}'),
+        ('00000000-0000-0000-0000-000000000016', 'A', 'manager', true, false, 'proveedores', '{purchases_manage_providers}');
       create table public.products (
         id bigint primary key, billar_id text not null, barcode text, name text not null,
         description text, price double precision, cost double precision, stock double precision,
@@ -78,9 +81,18 @@ test('inventory access is isolated and sale products do not expose costs', async
     );
     await db.exec(sql);
     await db.exec(sql);
+    for (const role of ['anon', 'authenticated']) {
+      const privilege = await db.query(
+        "select has_function_privilege($1, 'public.read_staff_product_catalog(text,text,bigint,boolean)', 'EXECUTE') as allowed",
+        [role],
+      );
+      assert.equal(privilege.rows[0].allowed, false);
+    }
     await db.exec(`grant execute on function public.apply_staff_inventory_operation(
       uuid, text, bigint, text, double precision, double precision, bigint
-    ) to authenticated`);
+    ) to authenticated;
+    grant execute on function public.read_staff_product_catalog(text, text, bigint, boolean)
+      to authenticated`);
     const asUser = id => db.query(
       "select set_config('request.jwt.claim.sub', $1, false)",
       [`00000000-0000-0000-0000-${id.toString().padStart(12, '0')}`],
@@ -88,6 +100,10 @@ test('inventory access is isolated and sale products do not expose costs', async
     const ids = async () => (await db.query('select id from public.products order by id'))
       .rows.map(row => Number(row.id));
     const saleProducts = billar => db.query('select * from public.staff_sale_products($1)', [billar]);
+    const catalogFor = (billar, purpose, after = 0, inactive = false) => db.query(
+      'select * from public.read_staff_product_catalog($1,$2,$3,$4)',
+      [billar, purpose, after, inactive],
+    );
     const inventoryOperation = (requestId, billarId, productId, operation, expected, next, revision = null) =>
       db.query(
         'select public.apply_staff_inventory_operation($1,$2,$3,$4,$5,$6,$7) as receipt',
@@ -96,6 +112,8 @@ test('inventory access is isolated and sale products do not expose costs', async
     await db.exec('set role authenticated');
     await asUser(3);
     assert.deepEqual(await ids(), []);
+    await assert.rejects(catalogFor('A', 'inventory'), /permiso/i);
+    await assert.rejects(catalogFor('A', 'purchase'), /permiso/i);
     const products = (await saleProducts('A')).rows;
     assert.equal(products.length, 1);
     assert.equal(Number(products[0].id), 1);
@@ -104,6 +122,35 @@ test('inventory access is isolated and sale products do not expose costs', async
     await assert.rejects(saleProducts('B'), /permiso/i);
     await assert.rejects(db.query("insert into public.products (id, billar_id, name, is_active) values (4, 'A', 'X', true)"), /row-level security/i);
     assert.equal((await db.query('update public.products set stock = 9 where id = 1 returning id')).rows.length, 0);
+
+    await asUser(4);
+    assert.equal((await catalogFor('A', 'inventory')).rows[0].cost, null);
+    await assert.rejects(catalogFor('A', 'inventory', 0, true), /permiso/i);
+    await assert.rejects(catalogFor('B', 'inventory'), /permiso/i);
+    await asUser(14);
+    assert.equal((await catalogFor('A', 'inventory')).rows[0].cost, 4);
+    assert.equal((await catalogFor('A', 'inventory', 1)).rows.length, 0);
+    await asUser(13);
+    assert.equal((await catalogFor('A', 'inventory', 0, true)).rows.length, 2);
+    await asUser(15);
+    const purchaseCatalog = (await catalogFor('A', 'purchase')).rows;
+    assert.equal(purchaseCatalog[0].cost, 4);
+    assert.equal(purchaseCatalog[0].stock, null);
+    assert.equal(purchaseCatalog[0].price, null);
+    await assert.rejects(catalogFor('A', 'inventory'), /permiso/i);
+    await asUser(16);
+    assert.equal((await catalogFor('A', 'purchase')).rows[0].cost, null);
+    await assert.rejects(catalogFor('A', 'inventory'), /permiso/i);
+    await assert.rejects(catalogFor('A', 'purchase', 0, true), /válida/i);
+    await asUser(9);
+    assert.equal((await catalogFor('A', 'purchase')).rows[0].cost, 4);
+    for (const id of [5, 6, 7]) {
+      await asUser(id);
+      await assert.rejects(catalogFor('A', 'inventory'), /permiso/i);
+    }
+    await db.exec("reset role; update public.business_memberships set allowed_modules = '{inventory}' where username = 'costos'; set role authenticated");
+    await asUser(14);
+    assert.equal((await catalogFor('A', 'inventory')).rows[0].cost, null);
 
     for (const id of [4, 9, 10]) {
       await asUser(id);
@@ -226,6 +273,38 @@ test('inventory access is isolated and sale products do not expose costs', async
     );
     await db.exec('set role anon');
     await assert.rejects(saleProducts('A'), /permission denied/i);
+
+    await db.exec("reset role; update public.products set is_active = true where id = 1");
+    const protection = fs.readFileSync(
+      path.join(__dirname, '..', 'supabase', 'staff_product_cost_protection_partial.sql'), 'utf8',
+    );
+    await db.exec(protection);
+    await db.exec(protection);
+    await db.exec('set role authenticated');
+    await asUser(4);
+    assert.deepEqual(await ids(), []);
+    assert.equal((await db.query('select cost from public.products')).rows.length, 0);
+    assert.equal((await catalogFor('A', 'inventory')).rows[0].cost, null);
+    await asUser(15);
+    assert.deepEqual(await ids(), []);
+    assert.equal((await catalogFor('A', 'purchase')).rows[0].cost, 4);
+    await asUser(16);
+    assert.deepEqual(await ids(), []);
+    assert.equal((await catalogFor('A', 'purchase')).rows[0].cost, null);
+    await asUser(11);
+    const protectedAdjustment = (await inventoryOperation(
+      '10000000-0000-0000-0000-000000000019', 'A', 1, 'adjust_stock', 8, 9, 1,
+    )).rows[0].receipt;
+    assert.equal(protectedAdjustment.new_value, 9);
+    await db.exec("reset role; update public.business_memberships set allowed_modules = '{quick_sale}' where username = 'caja'; set role authenticated");
+    await asUser(3);
+    assert.deepEqual(await ids(), []);
+    assert.equal((await saleProducts('A')).rows[0].stock, 9);
+    await asUser(1);
+    assert.deepEqual((await ids()).slice(0, 3), [1, 3, 11]);
+    assert.equal((await db.query('select cost from public.products where id = 1')).rows[0].cost, 4);
+    await db.exec('set role anon');
+    await assert.rejects(catalogFor('A', 'inventory'), /permission denied/i);
   } finally {
     await db.close();
   }

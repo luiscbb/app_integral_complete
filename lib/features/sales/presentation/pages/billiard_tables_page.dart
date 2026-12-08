@@ -210,6 +210,17 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
                         ),
                       ],
                     ),
+                  if (widget.staffAdapter?.catalogMessage case final message?)
+                    MaterialBanner(
+                      content: Text(message),
+                      leading: const Icon(Icons.warning_amber, color: Colors.orange),
+                      actions: [
+                        TextButton(
+                          onPressed: () => _load(refreshCloud: true),
+                          child: const Text('ACTUALIZAR'),
+                        ),
+                      ],
+                    ),
                   if (_loadError != null)
                     MaterialBanner(
                       content: Text(_loadError!),
@@ -1211,6 +1222,11 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                               flex: 3,
                               child: Column(
                                 children: [
+                                  if (widget.staffAdapter?.catalogMessage case final message?)
+                                    Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: Text(message),
+                                    ),
                                   Expanded(
                                     child: Builder(
                                       builder: (_) {
@@ -1254,6 +1270,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                                   }
                                                 },
                                                 showButtons: true,
+                                                stockIsSaleUnits: widget.staffAdapter != null,
                                                 allowOutOfStock: _prefs.allowNegativeStockSales,
                                               ),
                                             );

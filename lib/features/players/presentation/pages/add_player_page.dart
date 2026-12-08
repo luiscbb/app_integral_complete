@@ -4,8 +4,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/formatters/phone_mask_formatter.dart';
+import '../../../../core/services/sync_session.dart';
+import '../../../../core/storage/preferences_service.dart';
 import '../../../../core/utils/scoped_remote_image.dart';
 import '../../domain/entities/player_stats.dart';
 import '../providers/players_provider.dart';
@@ -14,11 +18,7 @@ class AddPlayerPage extends StatefulWidget {
   final PlayersProvider playersProvider;
   final PlayerEntity? player;
 
-  const AddPlayerPage({
-    super.key,
-    required this.playersProvider,
-    this.player,
-  });
+  const AddPlayerPage({super.key, required this.playersProvider, this.player});
 
   @override
   State<AddPlayerPage> createState() => _AddPlayerPageState();
@@ -41,7 +41,9 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
     super.initState();
     final player = widget.player;
     _nameCtrl = TextEditingController(text: player?.name.toUpperCase() ?? '');
-    _nickCtrl = TextEditingController(text: player?.nickname.toUpperCase() ?? '');
+    _nickCtrl = TextEditingController(
+      text: player?.nickname.toUpperCase() ?? '',
+    );
     _emailCtrl = TextEditingController(text: player?.email ?? '');
     _phoneCtrl = TextEditingController(text: player?.phone ?? '');
     _handicap = player?.handicap ?? 1;
@@ -62,7 +64,9 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
       String? pickedPath;
       if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
         if (source == ImageSource.camera) {
-          _showMessage('La cámara no está disponible en esta versión de escritorio.');
+          _showMessage(
+            'La cámara no está disponible en esta versión de escritorio.',
+          );
           return;
         }
         final result = await FilePicker.platform.pickFiles(
@@ -97,6 +101,11 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _isSaving = true);
     try {
+      final guard = SyncSessionGuard(
+        Supabase.instance.client,
+        PreferencesService(),
+      );
+      final session = guard.capture();
       if (_isEditing) {
         final updated = widget.player!.copyWith(
           name: _nameCtrl.text.trim().toUpperCase(),
@@ -105,11 +114,12 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
           phone: _phoneCtrl.text.trim(),
           handicap: _handicap,
         );
-        final temporaryPassword =
-            await widget.playersProvider.updateRegistration(
-          updated,
-          newAvatarPath: _avatarPath == widget.player!.avatar ? null : _avatarPath,
-        );
+        final temporaryPassword = await widget.playersProvider
+            .updateRegistration(
+              updated,
+              newAvatarPath:
+                  _avatarPath == widget.player!.avatar ? null : _avatarPath,
+            );
         if (temporaryPassword != null && mounted) {
           final linkedPlayer = widget.playersProvider.players.firstWhere(
             (item) => item.id == updated.id,
@@ -118,6 +128,8 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
           await _showCredentials(
             linkedPlayer,
             temporaryPassword,
+            guard,
+            session,
           );
         }
         if (mounted) Navigator.pop(context, true);
@@ -133,7 +145,12 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
         avatarPath: _avatarPath ?? '',
       );
       if (!mounted) return;
-      await _showCredentials(result.player, result.temporaryPassword);
+      await _showCredentials(
+        result.player,
+        result.temporaryPassword,
+        guard,
+        session,
+      );
       if (mounted) Navigator.pop(context, true);
     } catch (e, st) {
       debugPrint('[AddPlayerPage] Error guardando jugador: $e\n$st');
@@ -146,43 +163,173 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
   Future<void> _showCredentials(
     PlayerEntity player,
     String temporaryPassword,
+    SyncSessionGuard guard,
+    SyncSession session,
   ) async {
     var copied = false;
+    var invalidated = false;
+    bool currentSession() {
+      if (invalidated) return false;
+      try {
+        guard.require(session);
+        return true;
+      } on StateError {
+        invalidated = true;
+        return false;
+      }
+    }
+
+    final access = [
+      'Jugador: ${player.name}',
+      if (player.nickname.isNotEmpty) 'Apodo: ${player.nickname}',
+      'Código de jugador: ${player.playerCode}',
+      'Correo para iniciar sesión: ${player.email}',
+      if (player.phone.isNotEmpty) 'Teléfono: ${player.phone}',
+      'Handicap: ${player.handicap}',
+      'Contraseña temporal: $temporaryPassword',
+      'Cambia la contraseña al iniciar sesión.',
+    ].join('\n');
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('ACCESO PROVISIONAL'),
-          content: SelectableText(
-            'Jugador: ${player.name}\n'
-            'Código: ${player.playerCode}\n'
-            'Correo: ${player.email}\n'
-            'Contraseña temporal: $temporaryPassword\n\n'
-            'Entrégala al jugador. La app le pedirá cambiarla en su primer inicio.',
+      builder:
+          (context) => StreamBuilder<AuthState>(
+            stream: guard.client.auth.onAuthStateChange,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) invalidated = true;
+              return StatefulBuilder(
+                builder:
+                    (context, setDialogState) => AlertDialog(
+                      title: const Text('ACCESO PROVISIONAL'),
+                      content: SelectableText(
+                        snapshot.hasError || !currentSession()
+                            ? 'La sesión cambió. El acceso temporal ya no está disponible.'
+                            : '$access\n\nEntrégalo al jugador de forma segura.',
+                      ),
+                      actions: [
+                        TextButton.icon(
+                          onPressed:
+                              snapshot.hasError || !currentSession()
+                                  ? null
+                                  : () async {
+                                    if (!currentSession()) {
+                                      setDialogState(() {});
+                                      return;
+                                    }
+                                    try {
+                                      await Clipboard.setData(
+                                        ClipboardData(text: access),
+                                      );
+                                      if (context.mounted) {
+                                        setDialogState(() => copied = true);
+                                      }
+                                    } on PlatformException catch (
+                                      error,
+                                      stack
+                                    ) {
+                                      debugPrint(
+                                        '[AddPlayerPage] No se pudo copiar el acceso: $error\n$stack',
+                                      );
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                              'No se pudo copiar el acceso.',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    } on MissingPluginException catch (
+                                      error,
+                                      stack
+                                    ) {
+                                      debugPrint(
+                                        '[AddPlayerPage] Portapapeles no disponible: $error\n$stack',
+                                      );
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                              'No se pudo copiar el acceso.',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                          icon: Icon(copied ? Icons.check : Icons.copy),
+                          label: Text(copied ? 'COPIADO' : 'COPIAR ACCESO'),
+                        ),
+                        TextButton.icon(
+                          onPressed:
+                              snapshot.hasError || !currentSession()
+                                  ? null
+                                  : () async {
+                                    if (!currentSession()) {
+                                      setDialogState(() {});
+                                      return;
+                                    }
+                                    try {
+                                      await SharePlus.instance.share(
+                                        ShareParams(
+                                          text: access,
+                                          subject: 'Acceso temporal de jugador',
+                                        ),
+                                      );
+                                    } on PlatformException catch (
+                                      error,
+                                      stack
+                                    ) {
+                                      debugPrint(
+                                        '[AddPlayerPage] No se pudo compartir el acceso: $error\n$stack',
+                                      );
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                              'No se pudo abrir el menú para compartir.',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    } on MissingPluginException catch (
+                                      error,
+                                      stack
+                                    ) {
+                                      debugPrint(
+                                        '[AddPlayerPage] Compartir no disponible: $error\n$stack',
+                                      );
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                              'No se pudo abrir el menú para compartir.',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                          icon: const Icon(Icons.share),
+                          label: const Text('COMPARTIR'),
+                        ),
+                        ElevatedButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('CERRAR'),
+                        ),
+                      ],
+                    ),
+              );
+            },
           ),
-          actions: [
-            TextButton.icon(
-              onPressed: () async {
-                await Clipboard.setData(
-                  ClipboardData(
-                    text:
-                        'Código: ${player.playerCode}\nCorreo: ${player.email}\n'
-                        'Contraseña temporal: $temporaryPassword',
-                  ),
-                );
-                setDialogState(() => copied = true);
-              },
-              icon: Icon(copied ? Icons.check : Icons.copy),
-              label: Text(copied ? 'COPIADO' : 'COPIAR ACCESO'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('CERRAR'),
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -218,17 +365,19 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
           width: 92,
           height: 92,
           fit: BoxFit.cover,
-          errorBuilder: (_, _, _) =>
-              const Icon(Icons.person, size: 44, color: Colors.white54),
+          errorBuilder:
+              (_, _, _) =>
+                  const Icon(Icons.person, size: 44, color: Colors.white54),
         );
       }
     }
     return CircleAvatar(
       radius: 46,
       backgroundColor: Colors.white12,
-      child: image == null
-          ? const Icon(Icons.person, size: 44, color: Colors.white54)
-          : ClipOval(child: image),
+      child:
+          image == null
+              ? const Icon(Icons.person, size: 44, color: Colors.white54)
+              : ClipOval(child: image),
     );
   }
 
@@ -252,9 +401,8 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
                   child: OutlinedButton.icon(
                     icon: const Icon(Icons.camera_alt_outlined),
                     label: const Text('CÁMARA'),
-                    onPressed: _isSaving
-                        ? null
-                        : () => _pickImage(ImageSource.camera),
+                    onPressed:
+                        _isSaving ? null : () => _pickImage(ImageSource.camera),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -262,9 +410,10 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
                   child: OutlinedButton.icon(
                     icon: const Icon(Icons.photo_outlined),
                     label: const Text('GALERÍA'),
-                    onPressed: _isSaving
-                        ? null
-                        : () => _pickImage(ImageSource.gallery),
+                    onPressed:
+                        _isSaving
+                            ? null
+                            : () => _pickImage(ImageSource.gallery),
                   ),
                 ),
               ],
@@ -279,9 +428,11 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
                 ),
               ],
               decoration: const InputDecoration(labelText: 'Nombre completo'),
-              validator: (value) => value == null || value.trim().isEmpty
-                  ? 'Ingresa el nombre completo'
-                  : null,
+              validator:
+                  (value) =>
+                      value == null || value.trim().isEmpty
+                          ? 'Ingresa el nombre completo'
+                          : null,
             ),
             const SizedBox(height: 14),
             TextFormField(
@@ -353,9 +504,10 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
                     color: value <= _handicap ? Colors.amber : Colors.white24,
                     size: 32,
                   ),
-                  onPressed: _isSaving
-                      ? null
-                      : () => setState(() => _handicap = value),
+                  onPressed:
+                      _isSaving
+                          ? null
+                          : () => setState(() => _handicap = value),
                 );
               }),
             ),
@@ -368,16 +520,19 @@ class _AddPlayerPageState extends State<AddPlayerPage> {
                   padding: const EdgeInsets.symmetric(vertical: 16),
                 ),
                 onPressed: _isSaving ? null : _save,
-                child: _isSaving
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
+                child:
+                    _isSaving
+                        ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                        : Text(
+                          _isEditing ? 'GUARDAR CAMBIOS' : 'REGISTRAR JUGADOR',
                         ),
-                      )
-                    : Text(_isEditing ? 'GUARDAR CAMBIOS' : 'REGISTRAR JUGADOR'),
               ),
             ),
             const SizedBox(height: 24),

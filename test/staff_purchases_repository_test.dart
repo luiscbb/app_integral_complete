@@ -387,6 +387,16 @@ void main() {
           expect(request.url.queryParameters['billar_id'], 'eq.A');
           if (membershipOffline) throw http.ClientException('Sin conexión');
           data = membership;
+        } else if (request.url.path ==
+            '/rest/v1/rpc/read_staff_product_catalog') {
+          expect(request.method, 'POST');
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          expect(body['p_billar_id'], 'A');
+          expect(body['p_purpose'], 'purchase');
+          expect(body['p_include_inactive'], false);
+          reads.add('protected_products');
+          onRead?.call('protected_products');
+          data = readPages['products']![body['p_after_id']] ?? [];
         } else if (readPages.containsKey(request.url.path.split('/').last)) {
           expect(request.method, 'GET');
           final table = request.url.path.split('/').last;
@@ -497,6 +507,36 @@ void main() {
     await client.dispose();
     transport.close();
   });
+
+  test(
+    'protected purchase catalog preserves costs and rejects session changes',
+    () async {
+      repository = StaffPurchasesRepository(
+        client,
+        outbox,
+        useProtectedCatalog: true,
+      );
+      readPages['products']![0]!.first['cost'] = null;
+      final data = await repository.load(
+        session,
+        loadProviders: false,
+        loadHistory: false,
+      );
+      expect(data.products.map((product) => product.id), [1, 3]);
+      expect(data.products.first.cost, isNull);
+      expect(data.products.last.cost, 24);
+      expect(
+        reads.where((table) => table == 'protected_products'),
+        hasLength(3),
+      );
+      expect(reads, isNot(contains('products')));
+      onRead = (_) => generation++;
+      await expectLater(
+        repository.load(session, loadProviders: false, loadHistory: false),
+        throwsStateError,
+      );
+    },
+  );
 
   test(
     'loads scoped purchase catalog, full provider terms and history through short pages without touching owner data',

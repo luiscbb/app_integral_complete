@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/storage/preferences_service.dart';
 import '../../../../core/services/business_logo_loader.dart';
 import '../../../../core/services/sync_service.dart';
+import '../../../../core/services/sync_session.dart';
 import '../../../reports/data/repositories/reports_repository.dart';
 import '../../../reports/presentation/services/report_receipt_service.dart';
 import '../../data/repositories/shared_cash_repository.dart';
@@ -835,6 +836,25 @@ class _CashOperationsPageState extends State<CashOperationsPage>
 
   Future<void> _openTurn() async {
     final prefs = PreferencesService();
+    final shared = _reportsRepo is SharedCashRepository;
+    final user = shared ? Supabase.instance.client.auth.currentUser : null;
+    if (shared && user == null) {
+      _showError(StateError('Se requiere una sesión para abrir el turno.'));
+      return;
+    }
+    final guard =
+        shared ? SyncSessionGuard(Supabase.instance.client, prefs) : null;
+    late final SyncSession? openingSession;
+    try {
+      openingSession = guard?.capture();
+    } on StateError catch (error) {
+      _showError(error);
+      return;
+    }
+    final accountName =
+        user?.userMetadata?['full_name']?.toString().trim().isNotEmpty == true
+            ? user!.userMetadata!['full_name'].toString().trim()
+            : user?.email ?? user?.id ?? prefs.userName;
     final nameCtrl = TextEditingController(text: prefs.userName);
     final amountCtrl = TextEditingController();
     await showDialog(
@@ -853,14 +873,20 @@ class _CashOperationsPageState extends State<CashOperationsPage>
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(
-                  controller: nameCtrl,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    labelText: 'Cajero (quien abre)',
-                    labelStyle: TextStyle(color: Colors.white38),
+                if (shared)
+                  Text(
+                    'Abre la cuenta actual: $accountName',
+                    style: const TextStyle(color: Colors.white),
+                  )
+                else
+                  TextField(
+                    controller: nameCtrl,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'Cajero (quien abre)',
+                      labelStyle: TextStyle(color: Colors.white38),
+                    ),
                   ),
-                ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: amountCtrl,
@@ -888,14 +914,18 @@ class _CashOperationsPageState extends State<CashOperationsPage>
                   final amount = _readAmount(amountCtrl.text);
                   if (amount != null) {
                     await _perform(() async {
+                      if (guard != null) guard.require(openingSession!);
                       final cashier =
-                          nameCtrl.text.trim().isEmpty
+                          shared
+                              ? accountName
+                              : nameCtrl.text.trim().isEmpty
                               ? prefs.userName
                               : nameCtrl.text.trim();
                       await _reportsRepo.openSession(
                         openingAmount: amount,
                         createdBy: cashier,
                       );
+                      if (guard != null) guard.require(openingSession!);
                       if (ctx.mounted) Navigator.pop(ctx);
                       await _load();
                       if (mounted) {

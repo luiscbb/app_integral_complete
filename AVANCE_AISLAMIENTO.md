@@ -1,6 +1,386 @@
 # Avance: aislamiento por cuenta y sincronización
 
-Actualizado: 3 de diciembre de 2026, 22:22 CST.
+Actualizado: 7 de diciembre de 2026, 22:44 CST.
+
+## Reanudación para mañana: observaciones y roles
+
+El usuario revisará los teléfonos y enviará sus observaciones. Este corte
+prevalece sobre las indicaciones y estados históricos de entrega inferiores.
+
+1. Revisar sus observaciones de las pruebas físicas sin repetir las pruebas
+   automáticas aprobadas por rutina. Comprobar como mesero el catálogo y las
+   existencias en billar y en la comanda que ya abrió; verificar también que
+   Cuenta personal cargue después de la corrección del servidor. No generar
+   consumos, compras o cobros ficticios en producción.
+2. Implementar la identificación de **quién inició** mesas, comandas y cuentas
+   personales para administrador, encargado y cajero autorizados. Distinguir
+   iniciador de responsable actual cuando haya traspasos y no inventar autor
+   en registros anteriores. Revisar sincronización, servicios offline y datos
+   disponibles antes de cambiar servidor o cliente.
+3. Continuar los pendientes de roles: completar la protección efectiva de
+   costos y su migración compatible, después creación/edición y controles
+   granulares de Inventario, Jugadores y Configuración; verificar Caja y turnos.
+   Cajero, Encargado y Mesero son roles separados y configurables; conservar
+   las pantallas administrativas. El detalle técnico está en la sección
+   «Punto exacto de integración».
+4. Revisar las reservas cruzadas de producto base, presentación y promoción,
+   incluyendo consumos de otras mesas, sin suponer que la existencia mostrada
+   es una reserva global. Después de roles continuar Kardex del administrador
+   y restablecimiento seguro de contraseñas; Retas, Training y torneos siguen
+   después.
+
+**Estado de este corte:** APK debug actualizada en ambos teléfonos y verificada por hash;
+pendiente validación visual y funcional del usuario. La corrección puntual SQL
+de Cuenta personal se desplegó con autorización y sus permisos se verificaron;
+no se desplegó la protección de costos. El usuario autorizó guardar este corte
+en un commit de avance parcial y enviarlo a Git; consultar `git status` y
+`git log` para el estado efectivo. `956b151` es el commit anterior y estaba
+pendiente de push. Preservar los cambios ajenos `.vscode/settings.json` y
+`supabase/.temp/cli-latest`. No publicar cambios adicionales sin autorización.
+
+## Corte posterior: catálogo y comandas del mesero
+
+Este corte complementa la reanudación siguiente. El usuario informó que el
+mesero no veía existencias al agregar consumos en billar y comandas. Después
+aclaró que la comanda estaba ocupada por él; ver detalles más abajo.
+
+- Se identificó y corrigió localmente una causa del catálogo vacío: el
+  personal sin Venta rápida buscaba productos en la base local administrativa
+  en lugar del catálogo autorizado de ventas. Ahora se consulta el catálogo
+  sin costos con el permiso de consumo correspondiente, sin otorgar Venta
+  rápida; se valida el acceso nuevamente después de la consulta.
+- La lista de mesas permanece visible si falla el catálogo y se muestra un
+  aviso. Sin conexión se advierte si se usa catálogo guardado o si no existe.
+  El personal ve existencias calculadas de presentaciones y promociones;
+  Venta rápida filtra productos inactivos de la caché compartida.
+- Pasaron 9 pruebas Flutter dirigidas del catálogo, el flujo del personal y
+  visibilidad; incluyen un mesero sin Venta rápida, existencia de presentación,
+  comanda libre cuando falla el catálogo y ausencia del botón de cobro. También
+  pasó la prueba PGlite de servicios y visibilidad, con dependencia aislada.
+  `dart analyze` de los siete archivos modificados y sus pruebas no reportó
+  problemas. `flutter analyze` quedó detenido tras exceder tres minutos; no
+  confundir ese intento con un análisis aprobado.
+- Que una comanda libre aparezca en la prueba no confirma el comportamiento
+  físico de la comanda ocupada. El servidor solo muestra al
+  mesero mesas libres o propias, salvo permiso explícito para ver todas.
+- La existencia mostrada no constituye reserva global: debe revisarse la
+  interacción entre consumos de una misma base, presentaciones y promociones,
+  así como consumos de otras mesas, sin inventar disponibilidad ni debilitar
+  la validación al cobrar. Mantener el comportamiento seguro offline.
+- En este primer corte no hubo despliegue SQL, instalación, commit ni push.
+  La privacidad efectiva de costos sigue sin terminar ni activar; continuar la
+  integración descrita abajo después de verificar el reporte de comandas. No repetir pruebas
+  aprobadas salvo cambios relacionados o validación final.
+
+### Aclaración del usuario y corrección de Cuenta personal
+
+- El administrador ve la única comanda, que aparece ocupada porque la abrió
+  un mesero; al mesero le faltaban los productos tanto en billar como en esa
+  comanda. El administrador sí ve los productos del inventario. La corrección
+  local del catálogo aún requiere validación física con la cuenta del mesero.
+- La captura de Cuenta personal mostró `boolean = integer` en PostgreSQL.
+  Los filtros de dos funciones trataban `products.is_active` como entero; la
+  consulta de metadatos confirmó que en producción es booleano y ambas funciones
+  tenían ese filtro incorrecto.
+- Con autorización explícita se aplicó en producción únicamente
+  `staff_personal_active_fix.sql`, que actualiza los filtros de las dos funciones
+  sin reemplazar otros cambios de sus definiciones. Se verificó después que
+  desapareció el filtro anterior, `authenticated` conserva EXECUTE y `anon`
+  no lo tiene. En PGlite pasó la migración repetida, productos inactivos,
+  permisos y flujo de Cuenta personal. También se corrigió el SQL base para
+  evitar reinstalar el defecto. Falta prueba física; no se crearon consumos
+  ni otros datos de prueba en producción.
+- El usuario solicita que administrador, encargado y cajero puedan identificar
+  quién inició cada mesa, comanda o cuenta personal. **Pendiente de implementar**:
+  no confundir iniciador con responsable actual cuando haya traspasos. Revisar
+  fuentes de datos de administrador y personal, visibilidad autorizada, inicio
+  offline, sincronización y cuentas anteriores; no inventar autor si no hay
+  evidencia. Mantener las pantallas administrativas originales.
+- La APK con el catálogo corregido se compiló de forma aislada y se instaló
+  con `adb install -r` en ambos teléfonos, conservando sus datos. Los hashes
+  instalados coinciden con la APK compilada. El primer build falló al descargar
+  SQLite y el segundo usó la caché local. Falta prueba visual y funcional;
+  no se abrieron apps ni se crearon operaciones de prueba. La autorización del
+  SQL fue exclusiva de Cuenta personal, no de la política de costos ni del
+  instalador agrupado.
+
+## Reanudación: integración de roles y pruebas en teléfonos
+
+Este apartado complementa el corte más reciente y prevalece sobre los planes
+y estados históricos de más abajo.
+El usuario confirmó que **la aplicación funciona visualmente en ambos
+teléfonos** y pidió documentar lo necesario para continuar mañana, sin repetir
+lo ya realizado o validado.
+
+### Punto exacto de integración
+
+1. Retomar la separación de costos de Inventario, no rehacer las consultas
+   protegidas ya preparadas. Integrar `inventory_view_cost` en el catálogo de
+   permisos, formulario, alta/edición, plantillas, validaciones de Edge y
+   restricciones/RPC SQL; comprobar dependencia de `inventory` y que las
+   cuentas existentes no reciban permisos automáticamente. Mostrar el costo
+   únicamente cuando se autorice. Registrar compras permite ver el costo
+   anterior en Compras; gestionar proveedores por sí solo no.
+2. Terminar la migración coordinada del cliente y servidor: ambas lecturas
+   protegidas ya existen detrás de `STAFF_PROTECTED_PRODUCT_CATALOG`, apagado
+   por defecto. Revisar todas las dependencias de `products`, los informes,
+   ventas, proveedores y las demás políticas antes de cerrar lecturas
+   directas. Verificar autorizados/no autorizados, cambios de sesión,
+   revocación, cuentas antiguas, aislamiento por billar, paginación y
+   operaciones con las políticas reales. No presentar el ocultamiento visual
+   como seguridad mientras la tabla siga accesible.
+3. Preparar una migración **incremental**, compatible con cuentas y clientes
+   existentes, y un plan de transición/rollback; el instalador agrupado no es
+   para negocios con personal existente. No aplicar solo
+   `staff_product_cost_protection_partial.sql`: rompería clientes anteriores.
+   Tampoco activar el flag del cliente sin el servidor compatible. No volver
+   a aplicar el SQL parcial anterior después del cierre porque volvería a abrir
+   la política de lectura.
+4. Después completar creación/edición de productos para personal con permiso
+   propio, controles de existencia/precio/costo independientes y auditoría;
+   seguir con Jugadores y Configuración y verificar Caja y turnos. Mantener
+   Cajero, Encargado y Mesero como roles separados y configurables, con las
+   pantallas administrativas existentes.
+5. Después de roles continuar Kardex del administrador y restablecimiento
+   seguro de contraseñas; Retas, Training y torneos siguen después de roles.
+   Atender también las anotaciones de las pruebas físicas del usuario.
+
+**Ya realizado, no repetir por rutina:** SDK compartido reparado y análisis
+dirigido aprobado; catálogos y borrador de política probados en PGlite;
+repositorios y flujo de compras probados con 31 casos Flutter y un flujo
+integrado; sin costo anterior se exige ingresar un costo válido, sin inventar
+cero. La conciliación de stock con movimiento transaccional tiene su prueba
+aislada; **no** completa el Kardex normal. Repetir pruebas solo al cambiar el
+comportamiento relacionado o para la validación final de la integración.
+
+**Estado de entrega histórico:** en ese momento el trabajo posterior a
+`956b151`, incluido `staff_product_cost_protection_partial.sql`, seguía local
+y sin commit ni push.
+La APK anterior no incluía los últimos cambios de costos y Compras; la
+instalación posterior y el SQL puntual desplegado se describen en el corte más
+reciente. Preservar `.vscode/settings.json` y
+`supabase/.temp/cli-latest`, que son cambios ajenos. No instalar, desplegar,
+hacer commit ni push sin solicitud o autorización correspondiente.
+
+### Pruebas físicas posibles (lista anterior al corte más reciente)
+
+- En ambos equipos, con cada cuenta disponible, iniciar sesión y comprobar el
+  nombre, puesto, módulos visibles y acceso permitido/denegado. El personal
+  entra con usuario y contraseña; el jugador con correo y contraseña. Anotar
+  si alguna cuenta no entra, sin compartir contraseñas ni datos sensibles.
+- Como administrador y, si existe cuenta autorizada, como personal, abrir
+  Inventario y Compras, buscar productos y revisar filtros, navegación y que
+  no se corten controles. En Compras probar el carrito lleno y pestañas en
+  ambas pantallas; se puede salir sin guardar para no alterar datos.
+- En Informes > Caja revisar el ajuste horizontal; en Kardex revisar nombre,
+  tipo y signo de movimientos ya existentes. La entrada inicial y los ajustes
+  normales del administrador aún están pendientes y no deben darse por
+  implementados.
+- En Caja y turnos comprobar qué cuenta aparece al abrir el diálogo. Abrir o
+  cerrar un turno modifica la caja real: hacerlo solo si corresponde a una
+  operación real o se dispone de un entorno de prueba autorizado.
+- El PDF y sus acentos se verifican al finalizar una compra real o controlada;
+  revisar vista previa e impresión si hay impresora. Guardar una compra modifica
+  inventario y puede afectar caja: no crear compras ficticias en producción.
+  Cuando la compra sea fuera de caja, comprobar que no reduzca el efectivo de
+  caja y sí se refleje en el flujo general según corresponda.
+- Al crear una cuenta real/autorizada de jugador o personal, comprobar el
+  diálogo de acceso temporal y el botón copiar/compartir sin enviar credenciales
+  aquí. Crear cuentas modifica Auth y datos reales; no crear cuentas ficticias
+  sin entorno de prueba autorizado.
+- No dar por implementados el nuevo permiso de costo ni la seguridad de la
+  nueva política: la integración y el despliegue de protección siguen
+  pendientes, aunque el código local fue incluido en la APK posterior.
+  Tampoco simular desconexiones con operaciones reales
+  pendientes. Registrar dispositivo, rol, pasos, resultado esperado/obtenido y
+  captura sin datos sensibles para cada problema.
+
+## Prioridad confirmada: continuar roles antes de Retas y Training
+
+- El usuario pidió no perder el punto anterior: terminar primero los roles de
+  personal. El commit `3307c0f` es del 30/11 y deja como prioridad Mesero,
+  Cajero y Encargado; `956b151` es del 3/12 y adelanta Compras e Inventario.
+  No atribuir un commit al 2/12 sin evidencia.
+- Continuar por Inventario: permiso propio de creación/edición y separación de
+  consulta de costos, con protección real en servidor, auditoría y pruebas.
+  Después, permisos granulares de Jugadores y Configuración; verificar también
+  Caja y turnos por separado de Informes y las pruebas físicas de cada rol.
+  Compras y las tres acciones de Inventario ya implementadas localmente no
+  deben repetirse sin motivo.
+- Revisión inicial de costos: la política local actual permite a perfiles de
+  Inventario/Compras/Informes consultar filas de `products`; esa consulta
+  incluye `cost`. Ocultar el costo solo en la pantalla no lo protegería.
+  Hay que sustituir las lecturas necesarias por respuestas autorizadas y
+  revisar las dependencias de Compras antes de restringir la tabla; preservar
+  compatibilidad y no habilitar el nuevo permiso sin guards y pruebas.
+- El usuario confirmó el orden **roles primero**. También confirmó que quien
+  tenga permiso para registrar compras puede consultar el costo anterior en
+  Compras, aunque no tenga el permiso de ver costos de Inventario. No extender
+  esa excepción a otros permisos de Compras sin comprobar su necesidad.
+- **Avance de costos, todavía no funcional ni activado:** se preparó
+  `read_staff_product_catalog` en el SQL parcial. La prueba PGlite ejercita
+  permisos y revocación, cuentas inactivas, cambio obligatorio de contraseña,
+  aislamiento por billar, paginación y separación de costos entre Inventario,
+  registro de Compras y gestión de proveedores. La función permanece sin
+  `EXECUTE` para `anon` y `authenticated`; la prueba lo concede únicamente en
+  su base aislada. El cliente instalado aún no la usa y la tabla sigue permitiendo la
+  lectura directa de costos: **no se ha conseguido aún la privacidad de costos**.
+  Falta integrar el permiso en cliente y servidor, migrar
+  todas las lecturas dependientes, restringir la tabla y probar compatibilidad
+  y accesos directos antes de activar o desplegar. El permiso antiguo
+  `purchases` conserva acceso de registro por compatibilidad. Se regeneró el
+  instalador agrupado; pasaron las pruebas PGlite de inventario y de rollback
+  y preservación de datos del instalador. El instalador sigue siendo exclusivo
+  para proyectos sin cuentas de personal y no se aplicó al servidor.
+- **Preparación del cliente:** los repositorios de Inventario y Compras tienen
+  una ruta de catálogo protegido detrás de `STAFF_PROTECTED_PRODUCT_CATALOG`,
+  desactivada por defecto; no habilitarla hasta completar la transición.
+  Los costos no disponibles se conservan como ausentes, no como cero; intentar
+  usarlos como costo numérico o guardar ese producto produce error explícito.
+  En Compras, si no hay costo anterior, se pide capturar uno válido antes de
+  confirmar y no se presenta un total falso. El catálogo del personal ya no
+  muestra como existencia el cero usado internamente por el adaptador.
+  Pasaron 31 casos Flutter de repositorios y un flujo integrado, incluyendo
+  paginación, revocación, cambio de sesión y compra sin costo anterior.
+  El análisis dirigido de Inventario y Compras pasó sin diagnósticos.
+  La ruta normal sigue usando la tabla existente: la protección no está activada.
+- **Borrador de cierre de tabla:** `staff_product_cost_protection_partial.sql`
+  restringe la lectura directa a administradores y habilita el catálogo para
+  personal. Se probó únicamente en PGlite: aislamiento, costo según permisos,
+  venta, ajuste y acceso del administrador. **No desplegarlo solo:** rompería
+  clientes anteriores. Falta integrar `inventory_view_cost` en alta, edición,
+  plantillas, validaciones y UI; verificar dependencias y acceso directo con
+  todas las políticas reales; preparar migración incremental y coordinación
+  con versiones instaladas. Reaplicar `staff_inventory_guards_partial.sql`
+  después del cierre reabriría la política: la migración final debe evitarlo.
+- Después de los pendientes de roles, continuar el Kardex de inventario inicial
+  y ajustes y el restablecimiento seguro de contraseñas; no marcarlos completos
+  ni aplazarlos automáticamente al día siguiente. Retas, Training y torneos
+  siguen después de roles. Los cambios de SQL/Edge requieren revisión y
+  autorización antes de tocar el servidor real.
+
+## Continuación del 4/12/2026: pruebas y diagnóstico
+
+- **Acceso de personal:** cada encargado, cajero o mesero usa el nombre de
+  usuario asignado y su contraseña en «Correo o usuario». No necesita correo:
+  la app transforma el usuario en una dirección interna de autenticación.
+  La contraseña temporal se entrega manualmente y exige cambio al iniciar.
+  El ingreso del jugador sigue siendo con correo.
+- **Pruebas previas:** pasaron 10 casos Flutter de administración de personal,
+  inicio de sesión, cambio de contraseña, creación y sincronización de stock;
+  13 casos Node del cambio de contraseña y alta recuperable; y dos suites
+  PGlite de guard y conciliación. Se utilizó la copia PGlite aislada, sin
+  modificar el `node_modules` incompleto del proyecto. El primer intento Node
+  falló por omitir `--experimental-strip-types` y por ese paquete incompleto;
+  se corrigió el comando y se repitió como se indica.
+- **Análisis:** la instalación compartida de Flutter tenía archivos ausentes
+  en `bin/cache/pkg/sky_engine/lib`, incluidos partes de `dart:ui` y
+  `dart:async`; por eso el analizador no resolvía símbolos básicos. Se descargó
+  el `sky_engine.zip` oficial de la misma revisión de motor a la carpeta de
+  sesión y se generó una configuración de paquetes aislada, sin modificar el
+  SDK compartido. Con ella, los cinco archivos Flutter de este corte pasaron
+  `dart analyze` sin diagnósticos; se corrigieron una advertencia y un lint.
+  Después se restauraron 17 archivos faltantes de la misma revisión oficial,
+  sin reemplazar archivos existentes, y `flutter analyze --no-pub` normal
+  pasó para esos cinco archivos sin diagnósticos. No implica que se haya
+  analizado todo el proyecto.
+- **Kardex, avance parcial:** la preparación SQL de conciliación registra ahora
+  un ajuste con signo y costo/precio en la misma transacción del cambio de
+  stock y su auditoría; no genera movimiento cuando el stock no cambia. La
+  prueba PGlite verificó autorización, conflicto de revisión, ausencia de
+  duplicación al reintentar y rollback si falla el movimiento. **No se ha
+  desplegado**. Todavía faltan inventario inicial y ajustes normales del
+  administrador, especialmente las escrituras offline y conflictos.
+- **PDF de compras:** se cambiaron las fuentes estándar por las fuentes Lato
+  incluidas en la app para que el comprobante pueda representar acentos; la
+  fuente regular se usa también en textos que solicitaban cursiva porque el
+  proyecto no incluye una variante Lato cursiva. Queda por comprobar el
+  aspecto y la impresión en teléfono. La prueba integrada de personal pasó de
+  nuevo sin los avisos de Helvetica y el archivo volvió a pasar el análisis.
+- **Teléfonos:** el usuario autorizó actualizar ambos sin borrar datos ni crear
+  cuentas o modificar datos reales. El primer build falló porque un recurso
+  preexistente de `build` era de solo lectura; el build aislado con
+  `STAFF_PILOT_ENABLED=true` pasó sin modificar ni borrar el build compartido.
+  `adb install -r` devolvió Success en M2004J19C y A60L; Android confirmó la
+  actualización en ambos. No se desinstalaron ni borraron datos. Después, el
+  usuario autorizó abrirlas con sincronización normal; Android confirmó la
+  actividad principal y los procesos activos en ambos teléfonos, sin crear
+  operaciones de prueba. El usuario confirmó después que ambas aplicaciones
+  funcionan visualmente. Siguen pendientes las pruebas físicas de PDF y del
+  ingreso y permisos de cada rol. No se desplegó SQL ni Edge.
+
+## Pruebas físicas: observaciones y corte local del 4/12/2026
+
+Este corte parte del commit local `956b151`. Los cambios están **sin commit ni
+push**. La compilación Flutter anterior a los últimos cambios de costos se
+instaló en ambos teléfonos; el SQL sigue sin desplegar. Preservar los cambios
+ajenos de `.vscode/settings.json` y `supabase/.temp/cli-latest`.
+
+1. **Existencia de promociones:** confirmado con el usuario: 12 Coca y 12
+   Adobadas, usando una de cada producto por promoción, permiten 12
+   promociones, no 6. El cálculo existente usa el componente limitante y la
+   cantidad requerida; una prueba reproduce el ejemplo. No modificarlo para
+   dividir entre la cantidad de productos distintos.
+2. **Compra y overflow:** se hicieron desplazables las pestañas y flexible la
+   barra del carrito en pantallas estrechas. La prueba de personal usa 320 px;
+   falta comprobar en teléfono, especialmente con el carrito lleno.
+3. **PDF de compra:** se espera al cierre de la vista previa antes de recargar
+   la pantalla; la ruta de personal también presenta el comprobante validado.
+   Prueba widget de personal aprobada con plugin de impresión simulado. Falta
+   comprobar administrador y visualización/impresión reales, incluidos acentos
+   después del cambio de fuente descrito en la continuación anterior.
+4. **Responsable de apertura:** en caja compartida se muestra la cuenta
+   autenticada y se comprueba la sesión antes y después de abrir; el servidor
+   registra el UUID autenticado. No se selecciona otra persona. El flujo local
+   antiguo aún permite escribir el nombre y debe revisarse por separado.
+5. **Overflow en Informes/Caja:** se ajustaron las tarjetas horizontalmente;
+   prueba de pantalla estrecha aprobada. Falta validación física.
+6. **Compras pagadas fuera de caja:** una compra pagada cuenta en el flujo
+   general, pero solo el efectivo cuyo origen es caja reduce el efectivo de
+   caja; el crédito no es pago. Prueba de cálculo existente aprobada. El
+   informe de personal ahora distingue las cifras de efectivo y no muestra
+   desgloses que su RPC no proporciona.
+7. **Kardex:** el informe de personal muestra el producto, tipo real de
+   movimiento y signo; prueba widget de ajuste negativo y compra positiva
+   aprobada. **Pendiente:** creación de producto con existencia inicial y
+   edición de stock por administrador todavía no generan esos movimientos.
+   Diseñar y probar registro transaccional local y sincronización compatible
+   con conflictos antes de marcarlo completo; no inventar historial anterior
+   ni confirmar remotamente movimientos de ajustes rechazados.
+8. **Acceso de jugador:** el diálogo de alta muestra los datos registrados y
+   contraseña temporal, con copiar o compartir manualmente mediante el menú
+   nativo. No se envían automáticamente por teléfono ni correo. El diálogo se
+   cierra si cambia la sesión; prueba widget aprobada.
+9. **Ingreso de jugador:** usar correo y contraseña; el código sigue como
+   identificador. El inicio de sesión existente ya distingue el correo del
+   identificador interno de personal.
+10. **Contraseñas:** no se pueden consultar las contraseñas personales
+    actuales. Queda pendiente implementar y validar restablecimiento seguro de
+    personal real, con cambio obligatorio y manejo de respuesta perdida.
+    La acción existente `reset_player_password` requiere gestión de jugadores,
+    no exclusivamente administración, y cambia primero Auth y después el
+    indicador en `players`: revisar autorización y fallo entre ambas
+    operaciones antes de considerarla satisfactoria. No se desplegó ninguna
+    modificación de seguridad.
+
+**Validación histórica:** pasaron 18 casos combinados de `cash_operations_test.dart`,
+`player_portal_access_test.dart`, `staff_access_flow_test.dart`,
+`reports_business_scope_test.dart` y `staff_purchase_report_repository_test.dart`;
+después pasó de nuevo el flujo integrado de personal ampliado para Kardex.
+Las pruebas registran errores esperados de Supabase sin inicializar en
+escenarios locales; no son una prueba de integración contra servidor. El
+análisis de cinco archivos con `flutter analyze --no-pub` falló con 224
+diagnósticos, incluidos tipos básicos de Dart/Flutter no resueltos, pese a que
+las pruebas compilan; investigar el entorno antes de despliegue. No dar el
+análisis por aprobado. El SDK se reparó posteriormente y el análisis
+dirigido pasó, como se indica en el apartado de reanudación.
+
+**Orden histórico, reemplazado por la prioridad de reanudación:** completar Kardex de administrador y seguridad de
+restablecimientos con pruebas de conflictos, autorización y fallos; realizar
+las comprobaciones físicas de compras/PDF e Informes; resolver el análisis
+estático. Después retomar los permisos pendientes de Inventario, Jugadores y
+Configuración detallados más abajo, manteniendo cajero y encargado como roles
+distintos. No instalar, desplegar, hacer commit ni push sin solicitud.
 
 ## Esperar pruebas físicas y anotaciones del usuario
 

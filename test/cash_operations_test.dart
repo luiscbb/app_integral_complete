@@ -5,6 +5,7 @@ import 'package:app_integral_complete/core/database/database_helper.dart';
 import 'package:app_integral_complete/core/storage/preferences_service.dart';
 import 'package:app_integral_complete/core/theme/theme_provider.dart';
 import 'package:app_integral_complete/features/cash/presentation/pages/cash_operations_page.dart';
+import 'package:app_integral_complete/features/cash/data/repositories/shared_cash_repository.dart';
 import 'package:app_integral_complete/features/reports/data/repositories/reports_repository.dart';
 import 'package:app_integral_complete/features/reports/presentation/pages/reports_page.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +14,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:provider/provider.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 class CashPageRepository extends ReportsRepository {
   CashPageRepository({this.open = false});
@@ -51,6 +55,36 @@ class FailingCashReportRepository extends ReportsRepository {
     DateTime end,
   ) async {
     throw const FormatException('Forma de pago inválida.');
+  }
+}
+
+class _SharedCashPageRepository extends SharedCashRepository {
+  int openings = 0;
+  @override
+  Future<Map<String, Object?>?> pending() async => null;
+  @override
+  Future<Map<String, dynamic>> state(
+    DateTime start,
+    DateTime end, {
+    int? beforeSession,
+    int? beforeMovement,
+  }) async => {
+    'session': null,
+    'summary': <String, double>{},
+    'movements': <Map<String, dynamic>>[],
+    'sessions': <Map<String, dynamic>>[],
+    'more_sessions': false,
+    'more_movements': false,
+  };
+  @override
+  Future<List<String>> getConcepts() async => [];
+  @override
+  Future<int> openSession({
+    required double openingAmount,
+    String createdBy = '',
+  }) async {
+    openings++;
+    return 1;
   }
 }
 
@@ -332,6 +366,53 @@ void main() {
     },
   );
 
+  testWidgets('cash report fits a narrow phone screen', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => ThemeProvider(),
+        child: const MaterialApp(
+          home: Scaffold(
+            body: CashFlowReport(
+              summary: {'totalPurchases': 12345, 'netFlow': -12345},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.drag(
+      find.byType(SingleChildScrollView),
+      const Offset(0, -600),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('staff cash breakdown does not label cash-only data as totals', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => ThemeProvider(),
+        child: const MaterialApp(
+          home: Scaffold(
+            body: CashFlowReport(
+              summary: {'totalPurchases': 45, 'netFlow': 299},
+              cashOnlyBreakdown: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Compras pagadas de caja'), findsOneWidget);
+    expect(find.text('Pagos de compras (todos los orígenes)'), findsNothing);
+    expect(find.text('Cobros con tarjeta'), findsNothing);
+    expect(find.text(r'$299.00'), findsOneWidget);
+  });
+
   testWidgets('operations without a shift do not allow withdrawals', (
     tester,
   ) async {
@@ -361,6 +442,92 @@ void main() {
     expect(find.text('ABRIR'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'shared shift identifies signed-in actor and rejects a changed session',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'billar_id': 'A',
+        'user_name': 'Otro',
+      });
+      await PreferencesService().init();
+      final transport = MockClient((request) async {
+        if (request.url.path == '/auth/v1/logout')
+          return http.Response('', 204);
+        final payload = base64Url
+            .encode(
+              utf8.encode(
+                jsonEncode({
+                  'sub': '00000000-0000-4000-8000-000000000001',
+                  'exp': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+                }),
+              ),
+            )
+            .replaceAll('=', '');
+        return http.Response(
+          jsonEncode({
+            'access_token': 'eyJhbGciOiJub25lIn0.$payload.signature',
+            'token_type': 'bearer',
+            'expires_in': 3600,
+            'refresh_token': 'test',
+            'user': {
+              'id': '00000000-0000-4000-8000-000000000001',
+              'aud': 'authenticated',
+              'email': 'caja@example.test',
+              'created_at': '2025-01-01T00:00:00Z',
+              'app_metadata': <String, dynamic>{},
+              'user_metadata': {'full_name': 'Cajera Ana'},
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final repo = _SharedCashPageRepository();
+      try {
+        await tester.runAsync(
+          () => Supabase.initialize(
+            url: 'https://example.supabase.co',
+            publishableKey: 'test-key',
+            httpClient: transport,
+            authOptions: const FlutterAuthClientOptions(
+              autoRefreshToken: false,
+              detectSessionInUri: false,
+            ),
+          ),
+        );
+        await tester.runAsync(
+          () => Supabase.instance.client.auth.signInWithPassword(
+            email: 'caja@example.test',
+            password: 'test',
+          ),
+        );
+        await tester.pumpWidget(
+          MaterialApp(home: CashOperationsPage(repository: repo)),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('ABRIR TURNO'));
+        await tester.pumpAndSettle();
+        expect(find.text('Abre la cuenta actual: Cajera Ana'), findsOneWidget);
+        expect(
+          find.widgetWithText(TextField, 'Cajero (quien abre)'),
+          findsNothing,
+        );
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Monto inicial en caja'),
+          '10',
+        );
+        await tester.runAsync(() => Supabase.instance.client.auth.signOut());
+        await tester.tap(find.text('ABRIR'));
+        await tester.pump();
+        expect(repo.openings, 0);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() => Supabase.instance.dispose());
+        transport.close();
+      }
+    },
+  );
 
   testWidgets(
     'total cut asks explicitly whether to reopen and shows the counted difference',

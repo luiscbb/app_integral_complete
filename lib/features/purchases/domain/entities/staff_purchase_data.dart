@@ -33,6 +33,7 @@ class StaffPurchaseProduct {
         id <= 0 ||
         name is! String ||
         name.trim().isEmpty ||
+        !row.containsKey('cost') ||
         cost != null &&
             (cost is! num || !cost.toDouble().isFinite || cost < 0) ||
         parent != null && (parent is! int || parent <= 0 || parent == id) ||

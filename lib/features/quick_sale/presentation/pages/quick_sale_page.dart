@@ -315,6 +315,7 @@ class _QuickSalePageState extends State<QuickSalePage> {
     setState(() {
       _filtered =
           _all.where((p) {
+            if (widget.staffIntegration && !p.isActive) return false;
             final matchesSearch = q.isEmpty || p.name.toLowerCase().contains(q);
             final hasStock = _allowNegativeStock || _availableStock(p) > 0;
             return matchesSearch && hasStock;

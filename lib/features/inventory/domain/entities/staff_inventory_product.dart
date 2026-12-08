@@ -17,7 +17,7 @@ class StaffInventoryProduct {
   final int id;
   final String name;
   final double price;
-  final double cost;
+  final double? cost;
   final double stock;
   final String category;
   final String presentation;
@@ -51,9 +51,9 @@ class StaffInventoryProduct {
         price is! num ||
         !price.toDouble().isFinite ||
         price < 0 ||
-        cost is! num ||
-        !cost.toDouble().isFinite ||
-        cost < 0 ||
+        !row.containsKey('cost') ||
+        cost != null &&
+            (cost is! num || !cost.toDouble().isFinite || cost < 0) ||
         stock is! num ||
         !stock.toDouble().isFinite ||
         category != null && category is! String ||
@@ -73,7 +73,7 @@ class StaffInventoryProduct {
       id: id,
       name: name,
       price: price.toDouble(),
-      cost: cost.toDouble(),
+      cost: (cost as num?)?.toDouble(),
       stock: stock.toDouble(),
       category: category as String? ?? '',
       presentation: presentation as String? ?? '',

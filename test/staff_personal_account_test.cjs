@@ -29,7 +29,7 @@ test('personal account is scoped, validates prices and never charges or changes 
         pieces_per_unit integer not null default 1,
         category text default '',
         presentation text default '',
-        is_active integer not null default 1
+        is_active boolean not null default true
       );
       create table public.business_memberships (
         user_id uuid,
@@ -93,15 +93,31 @@ test('personal account is scoped, validates prices and never charges or changes 
       insert into public.products (
         id,billar_id,name,price,stock,is_promo,parent_id,pieces_per_unit,is_active
       ) values
-        (1,'A','Agua',12,10,0,null,1,1),
-        (2,'B','Ajeno',20,10,0,null,1,1);
+        (1,'A','Agua',12,10,0,null,1,true),
+        (2,'B','Ajeno',20,10,0,null,1,true),
+        (3,'A','Inactivo',15,10,0,null,1,false);
     `);
     const sql = fs.readFileSync(
       path.join(__dirname, '..', 'supabase', 'staff_personal_account_partial.sql'),
       'utf8',
     );
-    await db.exec(sql);
-    await db.exec(sql);
+    const oldSql = sql.replaceAll('p.is_active;', 'p.is_active in (1, 2);');
+    assert.equal((oldSql.match(/p\.is_active in \(1, 2\);/g) || []).length, 2);
+    await db.exec(oldSql);
+    const fix = fs.readFileSync(
+      path.join(__dirname, '..', 'supabase', 'staff_personal_active_fix.sql'),
+      'utf8',
+    );
+    await db.exec(fix);
+    await db.exec(fix);
+    assert.equal(
+      (await db.query("select has_function_privilege('anon', 'public.staff_personal_account_read(text)', 'EXECUTE') as allowed")).rows[0].allowed,
+      false,
+    );
+    assert.equal(
+      (await db.query("select has_function_privilege('authenticated', 'public.staff_personal_account_read(text)', 'EXECUTE') as allowed")).rows[0].allowed,
+      true,
+    );
     await db.exec(`set role authenticated;
       select set_config(
         'request.jwt.claim.sub',
@@ -133,6 +149,18 @@ test('personal account is scoped, validates prices and never charges or changes 
       ['00000000-0000-4000-8000-000000000002'],
     );
 
+    await assert.rejects(
+      db.query(
+        'select public.staff_personal_save_account($1,$2,$3,$4::jsonb)',
+        [
+          'A',
+          accountKey,
+          'Juan',
+          JSON.stringify([{ product_id: 3, product_name: 'Inactivo', price: 15, quantity: 1 }]),
+        ],
+      ),
+      /producto o precio cambió/i,
+    );
     await assert.rejects(
       db.query(
         'select public.staff_personal_save_account($1,$2,$3,$4::jsonb)',

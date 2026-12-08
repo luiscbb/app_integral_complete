@@ -1,6 +1,7 @@
 -- Partial preparation only. Do not deploy until the clients, stock guard,
 -- membership permissions and the remaining staff workflows are ready.
--- Requires add_player_registration.sql and product_stock_conflict_guard_partial.sql.
+-- Requires add_player_registration.sql, add_reports_and_cashflow.sql and
+-- product_stock_conflict_guard_partial.sql.
 begin;
 
 create table if not exists public.product_stock_reconciliation_audit (
@@ -40,6 +41,8 @@ declare
     previous_stock double precision;
     previous_revision bigint;
     result_revision bigint;
+    product_cost double precision;
+    product_price double precision;
 begin
     if actor is null or p_billar_id is null or btrim(p_billar_id) = ''
        or p_product_id is null or p_expected_revision is null
@@ -58,7 +61,8 @@ begin
             using errcode = '42501';
     end if;
 
-    select stock, stock_revision into previous_stock, previous_revision
+    select stock, stock_revision, cost, price
+    into previous_stock, previous_revision, product_cost, product_price
     from public.products
     where id = p_product_id and billar_id = p_billar_id
     for update;
@@ -80,6 +84,16 @@ begin
     ) values (
         p_billar_id, p_product_id, actor, previous_stock, p_stock, previous_revision
     );
+    if p_stock is distinct from previous_stock then
+        insert into public.inventory_movements (
+            billar_id, product_id, movement_type, quantity, unit_cost,
+            unit_price, reference_type, notes
+        ) values (
+            p_billar_id, p_product_id, 'adjustment', p_stock - previous_stock,
+            coalesce(product_cost, 0), coalesce(product_price, 0),
+            'stock_reconciliation', 'Conciliación de inventario'
+        );
+    end if;
     return result_revision;
 end;
 $$;

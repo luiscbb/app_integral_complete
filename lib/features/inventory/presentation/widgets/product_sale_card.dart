@@ -10,6 +10,7 @@ class ProductSaleCard extends StatelessWidget {
   final bool showButtons;
   final bool showOutOfStock;
   final bool allowOutOfStock;
+  final bool stockIsSaleUnits;
 
   const ProductSaleCard({
     super.key,
@@ -20,6 +21,7 @@ class ProductSaleCard extends StatelessWidget {
     this.showButtons = false,
     this.showOutOfStock = true,
     this.allowOutOfStock = false,
+    this.stockIsSaleUnits = false,
   });
 
   Color _stockColor() {
@@ -30,6 +32,10 @@ class ProductSaleCard extends StatelessWidget {
 
   String get _stockLabel {
     if (product.stock <= 0) return 'AGOTADO';
+    if (stockIsSaleUnits) {
+      final stock = product.stock;
+      return '${stock == stock.truncateToDouble() ? stock.toInt() : stock.toStringAsFixed(2)} DISP.';
+    }
     final pieces = product.piecesPerUnit;
     if (pieces > 1) {
       final boxes = product.stock ~/ pieces;

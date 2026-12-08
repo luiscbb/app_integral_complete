@@ -11,13 +11,24 @@ class StaffSaleCatalogRepository {
   final SupabaseClient client;
   final void Function(SyncSession) requireSession;
 
-  Future<List<StaffSaleProduct>> load(SyncSession session) async {
-    await requireStaffModuleAccess(
+  Future<List<StaffSaleProduct>> load(
+    SyncSession session, {
+    StaffModule permission = StaffModule.quickSale,
+  }) async {
+    if (!const {
+      StaffModule.quickSale,
+      StaffModule.billiardTablesConsume,
+      StaffModule.dineInConsume,
+    }.contains(permission)) {
+      throw ArgumentError.value(permission, 'permission');
+    }
+    Future<void> authorize() => requireStaffModuleAccess(
       client: client,
       session: session,
       requireSession: requireSession,
-      module: StaffModule.quickSale,
+      module: permission,
     );
+    await authorize();
     final response = await client
         .rpc('staff_sale_products', params: {'p_billar_id': session.billarId})
         .setHeader('Authorization', 'Bearer ${session.token}');
@@ -39,6 +50,7 @@ class StaffSaleCatalogRepository {
       }
       products.add(product);
     }
+    await authorize();
     return List.unmodifiable(products);
   }
 }

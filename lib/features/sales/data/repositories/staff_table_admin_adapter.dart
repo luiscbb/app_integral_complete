@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -11,7 +12,6 @@ import '../../../../core/storage/account_storage.dart';
 import '../../../../core/storage/preferences_service.dart';
 import '../../../../core/utils/uuid_v4.dart';
 import '../../../auth/domain/staff_access.dart';
-import '../../../inventory/data/repositories/product_repository.dart';
 import '../../../inventory/domain/entities/product_entity.dart';
 import '../../../quick_sale/data/staff_sale_cache.dart';
 import '../../../quick_sale/data/staff_sale_catalog_repository.dart';
@@ -34,6 +34,7 @@ class StaffTableAdminAdapter {
   List<ProductEntity> _products = const [];
   DateTime? cachedAt;
   bool usingCache = false;
+  String? catalogMessage;
 
   StaffModule get openPermission =>
       tableType == 'Comanda' ? StaffModule.dineInOpen : StaffModule.billiardTablesOpen;
@@ -110,21 +111,39 @@ class StaffTableAdminAdapter {
       }
     }
     if (canConsume) {
-      if (allowedModules.contains(StaffModule.quickSale)) {
-        try {
-          final catalog = await StaffSaleCatalogRepository(
-            Supabase.instance.client,
-            _saleCache!.requireSession,
-          ).load(session);
-          await _saleCache!.replaceCatalog(session, catalog);
-        } on SocketException {
-          // Use the previously validated staff catalog below.
-        } on TimeoutException {
-          // Use the previously validated staff catalog below.
-        } on http.ClientException {
-          // Use the previously validated staff catalog below.
-        }
+      _products = const [];
+      catalogMessage = null;
+      var offline = false;
+      var catalogFailed = false;
+      try {
+        final catalog = await StaffSaleCatalogRepository(
+          Supabase.instance.client,
+          _saleCache!.requireSession,
+        ).load(session, permission: consumePermission);
+        await _saleCache!.replaceCatalog(session, catalog);
+      } on SocketException {
+        offline = true;
+      } on TimeoutException {
+        offline = true;
+      } on http.ClientException {
+        offline = true;
+      } on PostgrestException catch (error, stack) {
+        log('No se pudo cargar el catálogo de consumo', error: error, stackTrace: stack);
+        catalogFailed = true;
+      } on FormatException catch (error, stack) {
+        log('El catálogo de consumo no es válido', error: error, stackTrace: stack);
+        catalogFailed = true;
+      }
+      if (catalogFailed) {
+        catalogMessage = 'No se pudo cargar el catálogo de productos. Intenta actualizar.';
+      } else {
         final catalog = await _saleCache!.catalog(session);
+        if (offline) {
+          catalogMessage = catalog.isEmpty
+              ? 'Sin conexión y sin catálogo guardado. Conéctate y actualiza para cargar productos.'
+              : 'Sin conexión. Mostrando el catálogo guardado; las existencias pueden haber cambiado.';
+        }
+        final byId = {for (final item in catalog) item.id: item};
         _products = catalog
             .map(
               (item) => ProductEntity(
@@ -133,7 +152,7 @@ class StaffTableAdminAdapter {
                 name: item.name,
                 description: item.description,
                 price: item.price,
-                stock: item.inventoryStock,
+                stock: item.availableStock(byId, const {}),
                 imagePath: item.imagePath,
                 isPromo: item.isPromo ? 1 : 0,
                 parentId: item.parentId,
@@ -152,18 +171,10 @@ class StaffTableAdminAdapter {
                   item.price >= 0,
             )
             .toList(growable: false);
-      } else {
-        _products = (await ProductRepository().getAll(syncRemote: false))
-            .where(
-              (item) =>
-                  item.id != null &&
-                  item.id! > 0 &&
-                  item.isActive &&
-                  item.price.isFinite &&
-                  item.price >= 0,
-            )
-            .toList(growable: false);
       }
+    } else {
+      _products = const [];
+      catalogMessage = null;
     }
     final drafts = await _outbox!.drafts(session);
     if (!usingCache) {

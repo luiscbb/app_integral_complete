@@ -35,8 +35,18 @@ void main() {
     (tester) async {
       const actor = '00000000-0000-4000-8000-000000000001';
       const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+      const printingChannel = MethodChannel('net.nfet.printing');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(printingChannel, (call) async {
+        if (call.method == 'printingInfo') {
+          return <String, bool>{'canRaster': true};
+        }
+        if (call.method == 'rasterPdf') return null;
+        throw MissingPluginException(
+          'Unexpected printing method: ${call.method}',
+        );
+      });
       messenger.setMockStreamHandler(
         const EventChannel('dev.fluttercommunity.plus/connectivity_status'),
         MockStreamHandler.inline(onListen: (_, _) {}),
@@ -62,11 +72,14 @@ void main() {
       var enableIntegration = true;
       var edgeCalls = 0;
       var catalogCalls = 0;
+      var catalogRejected = false;
+      var catalogProducts = <Map<String, dynamic>>[];
       var membershipCalls = 0;
       var purchaseReads = 0;
       var personalAccountReads = 0;
       var denyInventory = false;
       var invalidInventoryResponse = false;
+      var missingPurchaseCost = false;
       var brandingBillar = 'A';
       var reportCalls = 0;
       var serviceOpenCalls = 0;
@@ -157,32 +170,73 @@ void main() {
             'items': [],
             'has_more': false,
           };
+        } else if (request.url.path == '/rest/v1/rpc/staff_read_report') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          expectSync(body['requested_report'], 'reports_kardex');
+          final date =
+              DateTime.parse(
+                body['start_at'] as String,
+              ).add(const Duration(hours: 1)).toIso8601String();
+          data = {
+            'billar_id': 'A',
+            'report': 'reports_kardex',
+            'count': 2,
+            'metrics': <String, num>{},
+            'items': [
+              {
+                'id': 2,
+                'billar_id': 'A',
+                'date': date,
+                'label': 'Coca',
+                'details': 'adjustment',
+                'amount': -2,
+              },
+              {
+                'id': 1,
+                'billar_id': 'A',
+                'date': date,
+                'label': 'Adobadas',
+                'details': 'purchase',
+                'amount': 5,
+              },
+            ],
+            'has_more': false,
+            'incomplete_expenses': false,
+          };
         } else if (request.url.path == '/rest/v1/rpc/staff_sale_products') {
           catalogCalls++;
-          data = [];
+          if (catalogRejected) {
+            return http.Response(
+              jsonEncode({'code': '42501', 'message': 'Catálogo denegado'}),
+              403,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          data = catalogProducts;
         } else if (request.url.path ==
             '/rest/v1/rpc/staff_table_visible_tables') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           expectSync(body['requested_billar_id'], 'A');
-          expectSync(body['requested_table_type'], 'Billar');
+          final type = body['requested_table_type'] as String;
           data = {
             'billar_id': 'A',
-            'table_type': 'Billar',
+            'table_type': type,
             'items': [
               {
-                'id': 17,
+                'id': type == 'Billar' ? 17 : 18,
                 'billar_id': 'A',
-                'name': 'Mesa de personal',
-                'table_type': 'Billar',
-                'is_occupied': activeServiceId.isEmpty ? 0 : 1,
+                'name': type == 'Billar' ? 'Mesa de personal' : 'Comanda libre',
+                'table_type': type,
+                'is_occupied': type == 'Comanda' || activeServiceId.isEmpty ? 0 : 1,
                 'start_time':
-                    activeServiceId.isEmpty ? null : activeServiceOpenedAt,
-                'orders': jsonEncode(serviceItems),
+                    type == 'Comanda' || activeServiceId.isEmpty ? null : activeServiceOpenedAt,
+                'orders': jsonEncode(type == 'Comanda' ? [] : serviceItems),
                 'is_deleted': 0,
-                'service_id': activeServiceId.isEmpty ? null : activeServiceId,
-                'service_actor_id': activeServiceId.isEmpty ? null : actor,
-                'service_state': activeServiceId.isEmpty ? null : 'active',
-                'service_items': serviceItems,
+                'service_id': type == 'Comanda' || activeServiceId.isEmpty ? null : activeServiceId,
+                'service_actor_id': type == 'Comanda' || activeServiceId.isEmpty ? null : actor,
+                'service_state': type == 'Comanda' || activeServiceId.isEmpty ? null : 'active',
+                'service_items': type == 'Comanda' ? [] : serviceItems,
               },
             ],
           };
@@ -304,6 +358,60 @@ void main() {
             'reviewed_at': '2026-11-19T20:00:00Z',
             'reviewed_by': actor,
           };
+        } else if (request.url.path == '/rest/v1/rpc/record_staff_purchase') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final item = (body['p_items'] as List).single as Map<String, dynamic>;
+          final payment = body['p_payment'] as Map<String, dynamic>;
+          final quantity = (item['quantity'] as num).toDouble();
+          final cost = (item['cost_per_unit'] as num).toDouble();
+          final total = quantity * cost;
+          data = {
+            'request_id': body['p_request_id'],
+            'actor_id': actor,
+            'billar_id': 'A',
+            'purchase': {
+              'id': 42,
+              'billar_id': 'A',
+              'provider_id': body['p_provider_id'],
+              'reference': body['p_reference'],
+              'cash_source': body['p_cash_source'],
+              'date': '2026-12-04T20:00:00Z',
+              'created_by': 'caja',
+              'total': total,
+              'cancelled': false,
+              'payment_condition': 'contado',
+              'payment_method': payment['option'],
+              'credit_days': null,
+              'due_date': null,
+              'paid_amount': total,
+              'balance_due': 0,
+            },
+            'items': [
+              {
+                ...item,
+                'product_name': 'Agua',
+                'stock_product_id': item['product_id'],
+                'stock_quantity': quantity,
+                'cost_per_piece': cost,
+              },
+            ],
+            'stock_before': [
+              {
+                'product_id': item['product_id'],
+                'stock': 8,
+                'cost': 7,
+                'stock_revision': 2,
+              },
+            ],
+            'stock_after': [
+              {
+                'product_id': item['product_id'],
+                'stock': 8 + quantity,
+                'cost': cost,
+                'stock_revision': 3,
+              },
+            ],
+          };
         } else if (request.url.path == '/rest/v1/products') {
           expectSync(request.method, 'GET');
           expectSync(request.url.queryParameters['billar_id'], 'eq.A');
@@ -331,7 +439,7 @@ void main() {
                       'category': 'Bebidas',
                       'presentation': null,
                       'price': 12,
-                      'cost': 7,
+                      'cost': missingPurchaseCost ? null : 7,
                       'stock': 8,
                       'stock_revision': 2,
                       'is_active': true,
@@ -514,6 +622,44 @@ void main() {
         modules = ['quick_sale', 'reports'];
         await tester.tap(find.byTooltip('Actualizar permisos'));
         await waitFor(() => find.byType(ModuleCard).evaluate().length == 1);
+        catalogProducts = [
+          {
+            'id': 42,
+            'billar_id': 'A',
+            'name': 'Agua catálogo',
+            'barcode': null,
+            'description': null,
+            'price': 10,
+            'stock': 8,
+            'inventory_stock': 8,
+            'stock_revision': 1,
+            'image_path': null,
+            'is_promo': 0,
+            'parent_id': null,
+            'pieces_per_unit': 1,
+            'category': 'Bebidas',
+            'presentation': null,
+            'components': [],
+          },
+          {
+            'id': 43,
+            'billar_id': 'A',
+            'name': 'Caja agua',
+            'barcode': null,
+            'description': null,
+            'price': 35,
+            'stock': 2,
+            'inventory_stock': 99,
+            'stock_revision': 1,
+            'image_path': null,
+            'is_promo': 0,
+            'parent_id': 42,
+            'pieces_per_unit': 4,
+            'category': 'Bebidas',
+            'presentation': 'Caja',
+            'components': [],
+          },
+        ];
         modules = [
           'billiard_tables',
           'billiard_tables_open',
@@ -534,8 +680,49 @@ void main() {
         expect(find.byType(GridView), findsOneWidget);
         expect(serviceOpenCalls, 0);
         expect(serviceConsumptionCalls, 0);
+        await tester.tap(find.text('Mesa de personal'));
+        await waitFor(() => find.text('INICIAR TIEMPO').evaluate().isNotEmpty);
+        await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
+        expect(find.text('8 DISP.'), findsOneWidget);
+        expect(find.text('2 DISP.'), findsOneWidget);
+        await tester.tap(find.text('CANCELAR'));
+        await tester.pumpAndSettle();
+        await waitFor(() => find.text('Mesa de personal').evaluate().isNotEmpty);
+        navigator.currentState!.pop();
+        await tester.pumpAndSettle();
+        await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
+        modules = ['dine_in', 'dine_in_open', 'dine_in_consume'];
+        catalogRejected = true;
+        await tester.tap(find.byTooltip('Actualizar permisos'));
+        await waitFor(() => find.text('COMANDAS').evaluate().isNotEmpty);
+        await tester.tap(find.text('COMANDAS'));
+        await waitFor(() => find.text('Comanda libre').evaluate().isNotEmpty);
+        expect(find.textContaining('No se pudo cargar el catálogo'), findsOneWidget);
+        catalogRejected = false;
+        await tester.tap(find.text('ACTUALIZAR').last);
+        await waitFor(() => find.textContaining('No se pudo cargar el catálogo').evaluate().isEmpty);
+        await tester.tap(find.text('Comanda libre'));
+        await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
+        expect(find.text('8 DISP.'), findsOneWidget);
+        expect(find.text('2 DISP.'), findsOneWidget);
+        expect(find.text('COBRAR'), findsNothing);
+        navigator.currentState!.pop();
+        await tester.pumpAndSettle();
+        await waitFor(() => find.text('Comanda libre').evaluate().isNotEmpty);
+        navigator.currentState!.pop();
+        await tester.pumpAndSettle();
+        await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
+        modules = [
+          'billiard_tables',
+          'billiard_tables_open',
+          'billiard_tables_consume',
+        ];
+        await tester.tap(find.byTooltip('Actualizar permisos'));
+        await waitFor(() => find.text('MESAS\nBILLAR').evaluate().isNotEmpty);
+        await tester.tap(find.text('MESAS\nBILLAR'));
+        await waitFor(() => find.text('Mesa de personal').evaluate().isNotEmpty);
         activeServiceId = '10000000-0000-4000-8000-000000000017';
-        activeServiceOpenedAt = '2026-11-22T12:00:00.000Z';
+        activeServiceOpenedAt = DateTime.now().toUtc().toIso8601String();
         serviceItems = [
           {
             'request_id': '20000000-0000-4000-8000-000000000017',
@@ -548,7 +735,9 @@ void main() {
         ];
         expect(find.byTooltip('Revisar conflictos'), findsNothing);
         navigator.currentState!.pop();
+        await tester.pumpAndSettle();
         await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
+        catalogProducts = [];
         await tester.runAsync(
           () => database!.delete('products', where: 'id = ?', whereArgs: [12]),
         );
@@ -725,6 +914,7 @@ void main() {
         navigator.currentState!.pop();
         await tester.pumpAndSettle();
         modules = ['quick_sale', 'reports', 'purchases'];
+        missingPurchaseCost = true;
         await tester.tap(find.byTooltip('Actualizar permisos'));
         await waitFor(() => find.text('COMPRAS').evaluate().isNotEmpty);
         await tester.tap(find.text('COMPRAS'));
@@ -733,6 +923,49 @@ void main() {
         expect(find.text('COMPRAS'), findsWidgets);
         expect(find.text('ANULAR'), findsNothing);
         expect(purchaseReads, greaterThan(beforePurchases));
+        await tester.binding.setSurfaceSize(const Size(320, 640));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        await tester.binding.setSurfaceSize(null);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('AGREGAR PRODUCTO'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Agregar').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('REGISTRAR COMPRA'));
+        await tester.pump();
+        expect(find.text('Ingresa un costo válido para cada producto.'), findsOneWidget);
+        expect(find.text('CONFIRMAR Y REGISTRAR'), findsNothing);
+        ScaffoldMessenger.of(tester.element(find.byType(PurchasesPage)))
+            .hideCurrentSnackBar();
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('purchase-cost-1')),
+          '-1',
+        );
+        await tester.tap(find.text('REGISTRAR COMPRA'));
+        await tester.pump();
+        expect(find.text('Ingresa un costo válido para cada producto.'), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(PurchasesPage)))
+            .hideCurrentSnackBar();
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('purchase-cost-1')),
+          '0',
+        );
+        await tester.pump();
+        expect(find.text('\$0.00'), findsWidgets);
+        await tester.enterText(find.byKey(const ValueKey('purchase-cost-1')), '7');
+        await tester.pump();
+        await tester.tap(find.text('REGISTRAR COMPRA'));
+        await waitFor(
+          () => find.text('CONFIRMAR Y REGISTRAR').evaluate().isNotEmpty,
+        );
+        await tester.tap(find.text('CONFIRMAR Y REGISTRAR'));
+        await waitFor(() => find.text('COMPRA').evaluate().isNotEmpty);
+        expect(find.text('COMPRA'), findsOneWidget);
+        await tester.tap(find.byIcon(Icons.close).last);
+        await waitFor(() => find.text('NUEVA COMPRA').evaluate().isNotEmpty);
         expect(
           await tester.runAsync(
             () => database!.rawQuery('select count(*) as total from providers'),
@@ -818,8 +1051,24 @@ void main() {
         expect(find.text('Sin compras registradas'), findsNothing);
         navigator.currentState!.pop();
         await tester.pumpAndSettle();
+        modules = ['reports_kardex'];
+        await tester.tap(find.byTooltip('Actualizar permisos'));
+        await waitFor(() => find.text('INFORMES').evaluate().isNotEmpty);
+        await tester.tap(find.text('INFORMES'));
+        await waitFor(
+          () => find.text('AJUSTE DE INVENTARIO').evaluate().isNotEmpty,
+        );
+        expect(find.text('ENTRADA POR COMPRA'), findsOneWidget);
+        expect(find.textContaining('Coca'), findsOneWidget);
+        expect(find.textContaining('Adobadas'), findsOneWidget);
+        expect(find.text('-2.00'), findsOneWidget);
+        expect(find.text('+5.00'), findsOneWidget);
+        navigator.currentState!.pop();
+        await tester.pumpAndSettle();
+        modules = ['quick_sale'];
         await tester.tap(find.byTooltip('Actualizar permisos'));
         await waitFor(() => find.text('VENTA\nRÁPIDA').evaluate().isNotEmpty);
+        final beforeQuickSaleCatalog = catalogCalls;
         await tester.tap(find.text('VENTA\nRÁPIDA'));
         await waitFor(
           () => find.text('No hay productos').evaluate().isNotEmpty,
@@ -830,7 +1079,7 @@ void main() {
               .staffIntegration,
           isTrue,
         );
-        expect(catalogCalls, 1);
+        expect(catalogCalls, beforeQuickSaleCatalog + 1);
 
         modules = ['reports'];
         tester.binding.handleAppLifecycleStateChanged(
@@ -847,7 +1096,7 @@ void main() {
                   .isNotEmpty,
         );
         expect(find.byType(QuickSalePage), findsNothing);
-        expect(catalogCalls, 1);
+        expect(catalogCalls, beforeQuickSaleCatalog + 1);
         navigator.currentState!.pop();
         await tester.pumpAndSettle();
         await tester.tap(find.byTooltip('Actualizar permisos'));
@@ -891,6 +1140,7 @@ void main() {
         await tester.runAsync(Supabase.instance.dispose);
         transport.close();
         messenger.setMockMethodCallHandler(pathChannel, null);
+        messenger.setMockMethodCallHandler(printingChannel, null);
         await tester.runAsync(() => directory.delete(recursive: true));
       }
     },

@@ -238,8 +238,9 @@ class _StaffInventoryPageState extends State<StaffInventoryPage>
                                         if (product.parentId != null)
                                           'Presentación de producto base',
                                         'Stock registrado: ${product.stock.toStringAsFixed(2)}',
-                                        'Precio: \$${product.price.toStringAsFixed(2)} · '
-                                            'Costo: \$${product.cost.toStringAsFixed(2)}',
+                                        'Precio: \$${product.price.toStringAsFixed(2)}',
+                                        if (product.cost != null)
+                                          'Costo: \$${product.cost!.toStringAsFixed(2)}',
                                       ].join('\n'),
                                     ),
                                   ),

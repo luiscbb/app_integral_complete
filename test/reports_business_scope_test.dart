@@ -5,6 +5,7 @@ import 'package:app_integral_complete/core/database/database_helper.dart';
 import 'package:app_integral_complete/core/services/sync_service.dart';
 import 'package:app_integral_complete/core/storage/preferences_service.dart';
 import 'package:app_integral_complete/features/reports/data/repositories/reports_repository.dart';
+import 'package:app_integral_complete/features/inventory/data/repositories/product_repository.dart';
 import 'package:app_integral_complete/features/sales/data/repositories/billiard_table_repository.dart';
 import 'package:app_integral_complete/features/sales/data/repositories/sales_repository.dart';
 import 'package:app_integral_complete/features/sales/data/repositories/stock_reservation_service.dart';
@@ -546,6 +547,20 @@ void main() {
           'child_id': 52,
           'quantity': 3,
         });
+        await db.update('products', {'stock': 12}, where: 'id IN (51, 52)');
+        await db.update('promo_items', {
+          'quantity': 1,
+        }, where: 'parent_id = 54');
+        final available = await ProductRepository().getAll(syncRemote: false);
+        expect(available.singleWhere((product) => product.id == 54).stock, 12);
+        await db.update('products', {'stock': 10}, where: 'id = 51');
+        await db.update('products', {'stock': 20}, where: 'id = 52');
+        await db.update('promo_items', {
+          'quantity': 2,
+        }, where: 'parent_id = 54 AND child_id = 51');
+        await db.update('promo_items', {
+          'quantity': 3,
+        }, where: 'parent_id = 54 AND child_id = 52');
         Future<int> saleWithItems(List<(int, double)> items) async {
           final id = await db!.insert('sales_history', {
             'billar_id': 'A',

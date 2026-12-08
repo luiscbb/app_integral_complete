@@ -17,6 +17,7 @@ import '../../data/repositories/staff_purchases_admin_adapter.dart';
 import '../../domain/entities/provider_entity.dart';
 import '../../domain/entities/purchase_entity.dart';
 import '../../domain/entities/purchase_payment_terms.dart';
+import '../../domain/entities/staff_purchase.dart';
 import '../widgets/purchase_payment_dialog.dart';
 import '../../../../core/widgets/app_text_field.dart';
 import '../../../../core/widgets/empty_state.dart';
@@ -176,6 +177,8 @@ class _PurchasesPageState extends State<PurchasesPage>
         ),
         bottom: TabBar(
           controller: _tabs,
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
           labelColor: _headerColor,
           unselectedLabelColor: Colors.white38,
           indicatorColor: _headerColor,
@@ -264,7 +267,7 @@ class _NewPurchaseTab extends StatefulWidget {
   final List<ProviderEntity> providers;
   final List<ProductEntity> products;
   final VoidCallback onSaved;
-  final Future<void> Function(PurchaseEntity)? onRecord;
+  final Future<StaffPurchaseReceipt> Function(PurchaseEntity)? onRecord;
   final bool canChoosePaymentTerms;
   const _NewPurchaseTab({
     required this.providers,
@@ -281,13 +284,13 @@ class _NewPurchaseTab extends StatefulWidget {
 class _CartItem {
   final ProductEntity product;
   double quantity;
-  double cost;
+  double? cost;
   _CartItem({
     required this.product,
     required this.quantity,
     required this.cost,
   });
-  double get subtotal => quantity * cost;
+  double? get subtotal => cost == null ? null : quantity * cost!;
 }
 
 class _NewPurchaseTabState extends State<_NewPurchaseTab>
@@ -324,7 +327,10 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
     super.dispose();
   }
 
-  double _calcTotal() => _cart.fold(0, (a, c) => a + c.subtotal);
+  double? _calcTotal() =>
+      _cart.any((item) => item.cost == null)
+          ? null
+          : _cart.fold<double>(0, (a, c) => a + c.subtotal!);
 
   Future<void> _save() async {
     if (_saving) return;
@@ -332,6 +338,15 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Agrega al menos un producto'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+    if (_cart.any((item) => item.cost == null)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Ingresa un costo válido para cada producto.'),
           backgroundColor: Colors.orange,
         ),
       );
@@ -361,7 +376,7 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
             productId: c.product.id!,
             productName: c.product.name,
             quantity: c.quantity,
-            costPerUnit: c.cost,
+            costPerUnit: c.cost!,
           ),
         ),
       );
@@ -384,13 +399,14 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
         paymentTerms: payment,
         items: items,
       );
+      final StaffPurchaseReceipt? receipt =
+          widget.onRecord == null ? null : await widget.onRecord!(purchase);
       final purchaseId =
-          widget.onRecord != null
-              ? await widget.onRecord!(purchase).then((_) => 0)
-              : await _repo.savePurchase(
-                purchase: purchase,
-                expectedSession: session!,
-              );
+          receipt?.purchaseId ??
+          await _repo.savePurchase(
+            purchase: purchase,
+            expectedSession: session!,
+          );
       if (!mounted) return;
 
       final itemsForPdf =
@@ -404,42 +420,34 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                 ),
               )
               .toList();
+      final oldControllers = [..._qtyControllers, ..._costControllers];
       setState(() {
         _refCtrl.clear();
         _provider = null;
-        for (final c in _qtyControllers) {
-          c.dispose();
-        }
-        for (final c in _costControllers) {
-          c.dispose();
-        }
         _qtyControllers.clear();
         _costControllers.clear();
         _cart.clear();
       });
-      widget.onSaved();
-      if (widget.onRecord != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Compra confirmada con el servidor.'),
-            backgroundColor: Colors.green,
-          ),
-        );
-        return;
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final controller in oldControllers) {
+          controller.dispose();
+        }
+      });
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Compra guardada localmente y stock actualizado. La sincronización queda pendiente.',
+            receipt == null
+                ? 'Compra guardada localmente y stock actualizado. La sincronización queda pendiente.'
+                : 'Compra confirmada con el servidor.',
           ),
           backgroundColor: Colors.green,
         ),
       );
       try {
-        final header = await _repo.getPurchaseHeader(
-          purchaseId,
-          session: session!,
-        );
+        final header =
+            receipt == null
+                ? await _repo.getPurchaseHeader(purchaseId, session: session!)
+                : Map<String, dynamic>.from(receipt.json['purchase'] as Map);
         if (!mounted) return;
         await _showPurchasePdf(
           context: context,
@@ -448,6 +456,7 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
           reference: reference,
           items: itemsForPdf,
           total: total,
+          createdBy: (header['created_by'] ?? '').toString(),
           paymentDescription: _purchasePaymentDescription(header),
         );
       } catch (error, stackTrace) {
@@ -463,6 +472,7 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
             ),
           );
         }
+        if (mounted) widget.onSaved();
       }
     } catch (error, stackTrace) {
       debugPrint(
@@ -491,25 +501,29 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
       );
       return;
     }
-    final item = _CartItem(product: p, quantity: 1, cost: p.cost);
+    final item = _CartItem(product: p, quantity: 1, cost: p.costOrNull);
     setState(() {
       _cart.add(item);
       _qtyControllers.add(
         TextEditingController(text: item.quantity.toStringAsFixed(0)),
       );
       _costControllers.add(
-        TextEditingController(text: item.cost.toStringAsFixed(2)),
+        TextEditingController(text: item.cost?.toStringAsFixed(2) ?? ''),
       );
     });
   }
 
   void _removeFromCart(int index) {
-    _qtyControllers[index].dispose();
-    _costControllers[index].dispose();
+    final quantityController = _qtyControllers[index];
+    final costController = _costControllers[index];
     setState(() {
       _qtyControllers.removeAt(index);
       _costControllers.removeAt(index);
       _cart.removeAt(index);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      quantityController.dispose();
+      costController.dispose();
     });
   }
 
@@ -517,8 +531,12 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
     setState(() => _cart[index].quantity = v > 0 ? v : 1);
   }
 
-  void _updateCost(int index, double v) {
-    setState(() => _cart[index].cost = v >= 0 ? v : 0);
+  void _updateCost(int index, String value) {
+    final parsed = double.tryParse(value);
+    setState(
+      () => _cart[index].cost =
+          parsed != null && parsed.isFinite && parsed >= 0 ? parsed : null,
+    );
   }
 
   void _selectAll(TextEditingController controller) {
@@ -694,7 +712,8 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                                           ),
                                         ),
                                         subtitle: Text(
-                                          'Stock: ${p.stock.toStringAsFixed(0)}  |  Costo: \$${p.cost.toStringAsFixed(2)}',
+                                          '${widget.onRecord == null ? 'Stock: ${p.stock.toStringAsFixed(0)}  |  ' : ''}'
+                                          '${p.costOrNull == null ? 'Costo anterior no disponible' : 'Costo: \$${p.cost.toStringAsFixed(2)}'}',
                                           style: const TextStyle(
                                             color: Colors.white38,
                                             fontSize: 11,
@@ -850,16 +869,19 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                 size: 18,
               ),
               const SizedBox(width: 8),
-              Text(
+              Flexible(
+                child: Text(
                 'CARRITO (${_cart.length})',
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: Colors.white38,
                   fontSize: 12,
                   letterSpacing: 1,
                   fontWeight: FontWeight.bold,
                 ),
+                ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: primary,
@@ -1016,6 +1038,7 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                                   (v) => _updateQty(i, double.tryParse(v) ?? 1),
                             );
                             final costField = TextField(
+                              key: ValueKey('purchase-cost-${item.product.id}'),
                               keyboardType:
                                   const TextInputType.numberWithOptions(
                                     decimal: true,
@@ -1043,12 +1066,12 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                               ),
                               controller: _costControllers[i],
                               onTap: () => _selectAll(_costControllers[i]),
-                              onChanged:
-                                  (v) =>
-                                      _updateCost(i, double.tryParse(v) ?? 0),
+                              onChanged: (v) => _updateCost(i, v),
                             );
                             final subtotal = Text(
-                              '\$${item.subtotal.toStringAsFixed(2)}',
+                              item.subtotal == null
+                                  ? '--'
+                                  : '\$${item.subtotal!.toStringAsFixed(2)}',
                               textAlign: TextAlign.right,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -1231,7 +1254,9 @@ class _NewPurchaseTabState extends State<_NewPurchaseTab>
                     ),
                   ),
                   Text(
-                    '\$${_calcTotal().toStringAsFixed(2)}',
+                    _calcTotal() == null
+                        ? '--'
+                        : '\$${_calcTotal()!.toStringAsFixed(2)}',
                     style: TextStyle(
                       color: primary,
                       fontSize: 24,
@@ -1846,7 +1871,20 @@ Future<void> _showPurchasePdf({
     logoImage = pw.MemoryImage(logoBytes);
   }
 
-  final pdf = pw.Document();
+  final regularFont = pw.Font.ttf(
+    await rootBundle.load('assets/fonts/Lato-Regular.ttf'),
+  );
+  final boldFont = pw.Font.ttf(
+    await rootBundle.load('assets/fonts/Lato-Bold.ttf'),
+  );
+  final pdf = pw.Document(
+    theme: pw.ThemeData.withFont(
+      base: regularFont,
+      bold: boldFont,
+      italic: regularFont,
+      boldItalic: boldFont,
+    ),
+  );
   final now = DateTime.now();
   final dateStr =
       '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}  ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
@@ -2082,7 +2120,7 @@ Future<void> _showPurchasePdf({
   if (!context.mounted) return;
 
   final fileName = 'compra_$purchaseId.pdf';
-  showDialog(
+  await showDialog(
     context: context,
     barrierColor: Colors.black54,
     builder:

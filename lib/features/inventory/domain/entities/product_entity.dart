@@ -5,7 +5,10 @@ class ProductEntity {
   final String name;
   final String description;
   final double price;
-  final double cost;
+  final double? _cost;
+  double? get costOrNull => _cost;
+  double get cost =>
+      _cost ?? (throw StateError('El costo del producto no está disponible.'));
   final double stock;
   final String? imagePath;
   final int isPromo;
@@ -22,7 +25,7 @@ class ProductEntity {
     required this.name,
     this.description = '',
     required this.price,
-    this.cost = 0.0,
+    double? cost = 0.0,
     required this.stock,
     this.imagePath,
     this.isPromo = 0,
@@ -31,7 +34,7 @@ class ProductEntity {
     this.category = '',
     this.presentation = '',
     this.isActive = true,
-  });
+  }) : _cost = cost;
 
   ProductEntity copyWith({
     int? id,
@@ -57,7 +60,7 @@ class ProductEntity {
       name: name ?? this.name,
       description: description ?? this.description,
       price: price ?? this.price,
-      cost: cost ?? this.cost,
+      cost: cost ?? _cost,
       stock: stock ?? this.stock,
       imagePath: imagePath ?? this.imagePath,
       isPromo: isPromo ?? this.isPromo,

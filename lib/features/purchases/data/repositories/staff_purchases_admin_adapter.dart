@@ -64,7 +64,7 @@ class StaffPurchasesAdminAdapter {
     final legacyAccess =
         staffModules == null || staffModules.contains(StaffModule.purchases);
     bool granted(StaffModule module) =>
-        legacyAccess || staffModules!.contains(module);
+        legacyAccess || staffModules.contains(module);
     final canRecord = granted(StaffModule.purchasesRecord);
     final canHistory = granted(StaffModule.purchasesHistory);
     final canManageProviders = granted(StaffModule.purchasesManageProviders);
@@ -95,7 +95,7 @@ class StaffPurchasesAdminAdapter {
             id: product.id,
             name: product.name,
             price: 0,
-            cost: product.cost ?? 0,
+            cost: product.cost,
             stock: 0,
             parentId: product.parentId,
             piecesPerUnit: product.piecesPerUnit,
@@ -131,13 +131,13 @@ class StaffPurchasesAdminAdapter {
     );
   }
 
-  Future<void> record(PurchaseEntity purchase) async {
+  Future<StaffPurchaseReceipt> record(PurchaseEntity purchase) async {
     await _initialize();
     final payment = purchase.paymentTerms;
     if (payment == null) {
       throw StateError('Selecciona la forma de pago de la compra.');
     }
-    await _purchases!.record(
+    return _purchases!.record(
       _session,
       StaffPurchaseDraft(
         providerId: purchase.providerId,

@@ -171,7 +171,8 @@ class _ReportsPageState extends State<ReportsPage> with SingleTickerProviderStat
             'type': item.label,
             'provider_name': item.label,
             'reference': item.details,
-            'movement_type': item.amount < 0 ? 'sale' : 'purchase',
+            'movement_type': item.details,
+            'product_name': item.label,
             'quantity': item.amount,
             'created_at': item.date.toIso8601String(),
           },
@@ -1373,6 +1374,7 @@ class _ReportsPageState extends State<ReportsPage> with SingleTickerProviderStat
   Widget _buildCashFlowTab(Color primary) {
     return CashFlowReport(
       summary: _cashFlow,
+      cashOnlyBreakdown: widget.staffReports.isNotEmpty,
       dateFilter: Column(
         children: [
           _buildDateFilter(),
@@ -1442,22 +1444,35 @@ class _ReportsPageState extends State<ReportsPage> with SingleTickerProviderStat
                       final type = m['movement_type'] as String;
                       final qty = (m['quantity'] as num).toDouble();
                       final isNegative = qty < 0;
+                      final label = switch (type) {
+                        'initial' => 'Inventario inicial',
+                        'adjustment' => 'Ajuste de inventario',
+                        'purchase' => 'Entrada por compra',
+                        'sale' => 'Salida por venta',
+                        'return' => 'Devolución',
+                        'cancel' => 'Anulación',
+                        _ => type,
+                      };
                       return Card(
                         margin: const EdgeInsets.only(bottom: 8),
                         child: ListTile(
                           leading: Icon(
-                            type == 'sale' ? Icons.arrow_downward : Icons.arrow_upward,
-                            color: type == 'sale' ? Colors.redAccent : Colors.greenAccent,
+                            isNegative ? Icons.arrow_downward : Icons.arrow_upward,
+                            color: isNegative ? Colors.redAccent : Colors.greenAccent,
                           ),
                           title: Text(
-                            type.toUpperCase(),
+                            label.toUpperCase(),
                             style: const TextStyle(
                               color: Colors.white,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
                           subtitle: Text(
-                            '${m['created_at']}',
+                            [
+                              if (m['product_name'] is String)
+                                m['product_name'] as String,
+                              '${m['created_at']}',
+                            ].join('\n'),
                             style: const TextStyle(color: Colors.white38, fontSize: 12),
                           ),
                           trailing: Text(
@@ -1482,10 +1497,12 @@ class CashFlowReport extends StatelessWidget {
     super.key,
     required this.summary,
     this.dateFilter = const SizedBox.shrink(),
+    this.cashOnlyBreakdown = false,
   });
 
   final Map<String, double> summary;
   final Widget dateFilter;
+  final bool cashOnlyBreakdown;
 
   @override
   Widget build(BuildContext context) {
@@ -1499,15 +1516,15 @@ class CashFlowReport extends StatelessWidget {
           const Text('FLUJO DE CAJA · SOLO CONSULTA'),
           const Text('Los movimientos y turnos se operan desde Caja y turnos.'),
           for (final (label, key) in [
-            ('Cobros (todos los medios)', 'totalSales'),
-            ('Pagos de compras (todos los orígenes)', 'totalPurchases'),
-            ('Retiros/Gastos (todos los medios)', 'totalOutflows'),
+            (cashOnlyBreakdown ? 'Cobros en efectivo' : 'Cobros (todos los medios)', 'totalSales'),
+            (cashOnlyBreakdown ? 'Compras pagadas de caja' : 'Pagos de compras (todos los orígenes)', 'totalPurchases'),
+            (cashOnlyBreakdown ? 'Salidas en efectivo' : 'Retiros/Gastos (todos los medios)', 'totalOutflows'),
             ('Aportes manuales (no son ventas)', 'inflows'),
             ('Flujo neto total', 'netFlow'),
             ('Movimiento neto de efectivo', 'netCash'),
-            ('Cobros con tarjeta', 'cardSales'),
-            ('Cobros por transferencia', 'transferSales'),
-            ('Compras a crédito (no son pagos)', 'creditPurchases'),
+            if (!cashOnlyBreakdown) ('Cobros con tarjeta', 'cardSales'),
+            if (!cashOnlyBreakdown) ('Cobros por transferencia', 'transferSales'),
+            if (!cashOnlyBreakdown) ('Compras a crédito (no son pagos)', 'creditPurchases'),
           ]) ...[
             const SizedBox(height: 12),
             _StatsCard(
@@ -1566,22 +1583,24 @@ class _StatsCard extends StatelessWidget {
         children: [
           Icon(icon, color: contentColor, size: 48),
           const SizedBox(width: 20),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  color: solid ? Colors.white.withValues(alpha: 0.75) : Colors.white38,
-                  fontSize: 13,
-                  letterSpacing: 1,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: solid ? Colors.white.withValues(alpha: 0.75) : Colors.white38,
+                    fontSize: 13,
+                    letterSpacing: 1,
+                  ),
                 ),
-              ),
-              Text(
-                value,
-                style: TextStyle(color: contentColor, fontSize: 28, fontWeight: FontWeight.bold),
-              ),
-            ],
+                Text(
+                  value,
+                  style: TextStyle(color: contentColor, fontSize: 28, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
           ),
         ],
       ),

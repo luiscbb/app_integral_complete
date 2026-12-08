@@ -7,10 +7,17 @@ import '../../../auth/domain/staff_access.dart';
 import '../../domain/entities/staff_inventory_product.dart';
 
 class StaffInventoryRepository {
-  const StaffInventoryRepository(this.client, this.requireSession);
+  const StaffInventoryRepository(
+    this.client,
+    this.requireSession, {
+    this.useProtectedCatalog = const bool.fromEnvironment(
+      'STAFF_PROTECTED_PRODUCT_CATALOG',
+    ),
+  });
 
   final SupabaseClient client;
   final void Function(SyncSession) requireSession;
+  final bool useProtectedCatalog;
 
   Future<List<StaffInventoryProduct>> load(
     SyncSession session, {
@@ -34,18 +41,34 @@ class StaffInventoryRepository {
     final products = <StaffInventoryProduct>[];
     var lastId = 0;
     while (true) {
-      var query = client
-          .from('products')
-          .setHeader('Authorization', 'Bearer ${session.token}')
-          .select(
-            'id,billar_id,name,barcode,category,presentation,price,cost,stock,stock_revision,is_active,is_promo,parent_id',
-          )
-          .eq('billar_id', session.billarId)
-          .gt('id', lastId);
-      if (!includeInactive) query = query.eq('is_active', true);
-      final Object rows = await query.order('id', ascending: true).limit(500);
       requireSession(session);
-      if (rows is! List) {
+      final Object rows;
+      if (useProtectedCatalog) {
+        rows = await client
+            .rpc(
+              'read_staff_product_catalog',
+              params: {
+                'p_billar_id': session.billarId,
+                'p_purpose': 'inventory',
+                'p_after_id': lastId,
+                'p_include_inactive': includeInactive,
+              },
+            )
+            .setHeader('Authorization', 'Bearer ${session.token}');
+      } else {
+        var query = client
+            .from('products')
+            .setHeader('Authorization', 'Bearer ${session.token}')
+            .select(
+              'id,billar_id,name,barcode,category,presentation,price,cost,stock,stock_revision,is_active,is_promo,parent_id',
+            )
+            .eq('billar_id', session.billarId)
+            .gt('id', lastId);
+        if (!includeInactive) query = query.eq('is_active', true);
+        rows = await query.order('id', ascending: true).limit(500);
+      }
+      requireSession(session);
+      if (rows is! List || rows.length > 500) {
         throw const FormatException(
           'La respuesta del inventario no es válida.',
         );
@@ -61,7 +84,7 @@ class StaffInventoryRepository {
           row,
           billarId: session.billarId,
         );
-        if (product.id <= lastId) {
+        if (product.id <= lastId || (!includeInactive && !product.isActive)) {
           throw const FormatException(
             'El inventario contiene productos repetidos o desordenados.',
           );

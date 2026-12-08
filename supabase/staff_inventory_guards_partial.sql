@@ -84,6 +84,77 @@ create policy staff_products_delete on public.products
 as restrictive for delete to authenticated
 using (public.can_access_inventory(billar_id, true));
 
+-- Preparation only: direct table reads must be replaced and restricted before
+-- this endpoint can enforce cost privacy.
+create or replace function public.read_staff_product_catalog(
+    p_billar_id text,
+    p_purpose text,
+    p_after_id bigint,
+    p_include_inactive boolean
+)
+returns table (
+    id bigint, billar_id text, name text, barcode text, category text,
+    presentation text, price double precision, cost double precision,
+    stock double precision, stock_revision bigint, is_active boolean,
+    is_promo integer, parent_id bigint, pieces_per_unit integer
+)
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+declare
+    permissions text[];
+    can_view_cost boolean;
+begin
+    if p_billar_id is null or btrim(p_billar_id) = ''
+       or p_purpose is null or p_purpose not in ('inventory', 'purchase')
+       or p_after_id is null or p_after_id < 0
+       or p_include_inactive is null
+       or (p_purpose = 'purchase' and p_include_inactive) then
+        raise exception 'La solicitud del catálogo no es válida.' using errcode = '22023';
+    end if;
+    select coalesce(membership.allowed_modules, '{}'::text[]) into permissions
+    from public.business_memberships membership
+    where membership.user_id = auth.uid() and membership.billar_id = p_billar_id
+      and membership.role = 'manager' and membership.username is not null
+      and membership.is_active and not membership.must_change_password;
+    if not found or (
+        p_purpose = 'inventory' and not ('inventory' = any(permissions))
+    ) or (
+        p_purpose = 'inventory' and p_include_inactive
+        and not ('inventory_toggle_products' = any(permissions))
+    ) or (
+        p_purpose = 'purchase' and not (
+            permissions && array['purchases', 'purchases_record', 'purchases_manage_providers']::text[]
+        )
+    ) then
+        raise exception 'No tienes permiso para consultar este catálogo.' using errcode = '42501';
+    end if;
+
+    can_view_cost := case p_purpose
+        when 'inventory' then 'inventory_view_cost' = any(permissions)
+        else permissions && array['purchases', 'purchases_record']::text[]
+    end;
+    return query
+    select p.id, p.billar_id, p.name, p.barcode, p.category, p.presentation,
+           case when p_purpose = 'inventory' then p.price::double precision else null end,
+           case when can_view_cost then p.cost::double precision else null end,
+           case when p_purpose = 'inventory' then p.stock::double precision else null end,
+           case when p_purpose = 'inventory' then p.stock_revision else null end,
+           p.is_active, p.is_promo,
+           p.parent_id, p.pieces_per_unit
+    from public.products p
+    where p.billar_id = p_billar_id and p.id > p_after_id
+      and (p_include_inactive or p.is_active)
+      and (p_purpose <> 'purchase' or p.is_promo = 0)
+    order by p.id
+    limit 500;
+end;
+$$;
+revoke all on function public.read_staff_product_catalog(text, text, bigint, boolean)
+    from public, anon, authenticated;
+
 create table if not exists public.staff_inventory_operations (
     request_id uuid primary key,
     billar_id text not null,
