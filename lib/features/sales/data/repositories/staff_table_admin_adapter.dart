@@ -115,6 +115,7 @@ class StaffTableAdminAdapter {
       catalogMessage = null;
       var offline = false;
       var catalogFailed = false;
+      String? catalogFailureCode;
       try {
         final catalog = await StaffSaleCatalogRepository(
           Supabase.instance.client,
@@ -130,12 +131,17 @@ class StaffTableAdminAdapter {
       } on PostgrestException catch (error, stack) {
         log('No se pudo cargar el catálogo de consumo', error: error, stackTrace: stack);
         catalogFailed = true;
+        catalogFailureCode = error.code;
       } on FormatException catch (error, stack) {
         log('El catálogo de consumo no es válido', error: error, stackTrace: stack);
         catalogFailed = true;
+        catalogFailureCode = 'FORMATO';
       }
       if (catalogFailed) {
-        catalogMessage = 'No se pudo cargar el catálogo de productos. Intenta actualizar.';
+        catalogMessage =
+            'No se pudo cargar el catálogo de productos '
+            '(código ${catalogFailureCode ?? 'sin código'}). '
+            'Actualiza o comparte ese código.';
       } else {
         final catalog = await _saleCache!.catalog(session);
         if (offline) {

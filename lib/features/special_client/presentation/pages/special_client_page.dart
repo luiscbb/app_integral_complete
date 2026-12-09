@@ -67,6 +67,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   String? _selectedKey;
   String? _selectedName;
   bool _isLoading = true;
+  bool _hasLoaded = false;
   bool _isSaving = false;
   String _search = '';
 
@@ -137,17 +138,25 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       if (staffAdapter != null && _canCharge) {
         pendingCheckout = await _staffCheckout!.pending(staffAdapter.capture());
       }
-      _openAccounts.clear();
+      final loadedAccounts = <String, PersonalCustomerAccount>{};
       for (final account in accounts) {
-        _openAccounts[account.clientKey] = account;
-        await _reservations.setCustomerReservation(
-          account.clientKey,
-          _itemsFromMap(account.items, products),
-        );
+        loadedAccounts[account.clientKey] = account;
+        if (staffAdapter == null) {
+          await _reservations.setCustomerReservation(
+            account.clientKey,
+            _itemsFromMap(account.items, products),
+          );
+        }
       }
-      final reserved = await _reservations.getReservedQuantities();
+      final reserved =
+          staffAdapter == null
+              ? await _reservations.getReservedQuantities()
+              : _staffReservedQuantities(loadedAccounts.values, products);
       if (!mounted) return;
       setState(() {
+        _openAccounts
+          ..clear()
+          ..addAll(loadedAccounts);
         _products = products;
         _players = players;
         _clients = clients;
@@ -164,6 +173,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                   ?.name ??
               _selectedName;
         }
+        _hasLoaded = true;
         _isLoading = false;
       });
     } catch (error, stackTrace) {
@@ -180,6 +190,22 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     }
   }
 
+  Map<int, double> _staffReservedQuantities(
+    Iterable<PersonalCustomerAccount> accounts,
+    List<ProductEntity> products,
+  ) {
+    final reserved = <int, double>{};
+    for (final account in accounts) {
+      for (final item in _itemsFromMap(account.items, products)) {
+        final id = item.productId;
+        if (id != null) {
+          reserved[id] = (reserved[id] ?? 0) + item.quantity;
+        }
+      }
+    }
+    return reserved;
+  }
+
   Future<void> _recoverPendingCheckout() async {
     if (_isSaving || !_canCharge || _staffAdapter == null) return;
     final session = _staffAdapter!.capture();
@@ -192,7 +218,6 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
         return;
       }
       if (pending != null) {
-        await _reservations.setCustomerReservation(pending.clientKey, const []);
         _openAccounts.remove(pending.clientKey);
       }
       if (!mounted) return;
@@ -379,144 +404,140 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     final email = TextEditingController(text: client?.email ?? '');
     final notes = TextEditingController(text: client?.notes ?? '');
     var error = '';
-    try {
-      return await showDialog<PersonalClient>(
-        context: context,
-        builder:
-            (context) => StatefulBuilder(
-              builder:
-                  (context, setDialogState) => AlertDialog(
-                    title: Text(
-                      client == null ? 'AGREGAR CLIENTE' : 'EDITAR CLIENTE',
-                    ),
-                    content: SingleChildScrollView(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          TextField(
-                            controller: name,
-                            textCapitalization: TextCapitalization.characters,
-                            inputFormatters: [
-                              TextInputFormatter.withFunction(
-                                (_, value) => value.copyWith(
-                                  text: value.text.toUpperCase(),
-                                ),
-                              ),
-                            ],
-                            decoration: const InputDecoration(
-                              labelText: 'Nombre *',
-                            ),
-                          ),
-                          TextField(
-                            controller: phone,
-                            keyboardType: TextInputType.phone,
-                            inputFormatters: [
-                              FilteringTextInputFormatter.digitsOnly,
-                              LengthLimitingTextInputFormatter(10),
-                              TextInputFormatter.withFunction((_, value) {
-                                if (value.text.isEmpty) return value;
-                                final text = value.text;
-                                if (text.length <= 3) {
-                                  return value.copyWith(text: text);
-                                } else if (text.length <= 6) {
-                                  return value.copyWith(
-                                    text:
-                                        '${text.substring(0, 3)}-${text.substring(3)}',
-                                    selection: TextSelection.fromPosition(
-                                      TextPosition(
-                                        offset: value.text.length + 1,
-                                      ),
-                                    ),
-                                  );
-                                } else {
-                                  return value.copyWith(
-                                    text:
-                                        '${text.substring(0, 3)}-${text.substring(3, 6)}-${text.substring(6)}',
-                                    selection: TextSelection.fromPosition(
-                                      TextPosition(
-                                        offset: value.text.length + 2,
-                                      ),
-                                    ),
-                                  );
-                                }
-                              }),
-                            ],
-                            decoration: const InputDecoration(
-                              labelText: 'Teléfono (10 dígitos)',
-                              hintText: 'XXX-XXX-XXXX',
-                            ),
-                          ),
-                          TextField(
-                            controller: email,
-                            keyboardType: TextInputType.emailAddress,
-                            inputFormatters: [
-                              TextInputFormatter.withFunction(
-                                (_, value) => value.copyWith(
-                                  text: value.text.toLowerCase(),
-                                ),
-                              ),
-                            ],
-                            decoration: const InputDecoration(
-                              labelText: 'Correo',
-                            ),
-                          ),
-                          TextField(
-                            controller: notes,
-                            maxLines: 2,
-                            decoration: const InputDecoration(
-                              labelText: 'Notas',
-                            ),
-                          ),
-                          if (error.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 8),
-                              child: Text(
-                                error,
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('CANCELAR'),
-                      ),
-                      ElevatedButton(
-                        onPressed: () {
-                          if (name.text.trim().isEmpty) {
-                            setDialogState(
-                              () => error = 'Escribe el nombre del cliente.',
-                            );
-                            return;
-                          }
-                          // Remover caracteres de la máscara del teléfono
-                          final phoneCleaned = phone.text.replaceAll(
-                            RegExp(r'[^\d]'),
-                            '',
-                          );
-                          Navigator.pop(
-                            context,
-                            PersonalClient(
-                              id: client?.id,
-                              clientId: client?.clientId ?? '',
-                              name: name.text.trim().toUpperCase(),
-                              phone: phoneCleaned,
-                              email: email.text.trim().toLowerCase(),
-                              notes: notes.text.trim(),
-                            ),
-                          );
-                        },
-                        child: const Text('GUARDAR'),
-                      ),
-                    ],
+    final route = DialogRoute<PersonalClient>(
+      context: context,
+      builder:
+          (context) => StatefulBuilder(
+            builder:
+                (context, setDialogState) => AlertDialog(
+                  title: Text(
+                    client == null ? 'AGREGAR CLIENTE' : 'EDITAR CLIENTE',
                   ),
-            ),
-      );
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextField(
+                          controller: name,
+                          textCapitalization: TextCapitalization.characters,
+                          inputFormatters: [
+                            TextInputFormatter.withFunction(
+                              (_, value) => value.copyWith(
+                                text: value.text.toUpperCase(),
+                              ),
+                            ),
+                          ],
+                          decoration: const InputDecoration(
+                            labelText: 'Nombre *',
+                          ),
+                        ),
+                        TextField(
+                          controller: phone,
+                          keyboardType: TextInputType.phone,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                            LengthLimitingTextInputFormatter(10),
+                            TextInputFormatter.withFunction((_, value) {
+                              if (value.text.isEmpty) return value;
+                              final text = value.text;
+                              if (text.length <= 3) {
+                                return value.copyWith(text: text);
+                              } else if (text.length <= 6) {
+                                return value.copyWith(
+                                  text:
+                                      '${text.substring(0, 3)}-${text.substring(3)}',
+                                  selection: TextSelection.fromPosition(
+                                    TextPosition(offset: value.text.length + 1),
+                                  ),
+                                );
+                              } else {
+                                return value.copyWith(
+                                  text:
+                                      '${text.substring(0, 3)}-${text.substring(3, 6)}-${text.substring(6)}',
+                                  selection: TextSelection.fromPosition(
+                                    TextPosition(offset: value.text.length + 2),
+                                  ),
+                                );
+                              }
+                            }),
+                          ],
+                          decoration: const InputDecoration(
+                            labelText: 'Teléfono (10 dígitos)',
+                            hintText: 'XXX-XXX-XXXX',
+                          ),
+                        ),
+                        TextField(
+                          controller: email,
+                          keyboardType: TextInputType.emailAddress,
+                          inputFormatters: [
+                            TextInputFormatter.withFunction(
+                              (_, value) => value.copyWith(
+                                text: value.text.toLowerCase(),
+                              ),
+                            ),
+                          ],
+                          decoration: const InputDecoration(
+                            labelText: 'Correo',
+                          ),
+                        ),
+                        TextField(
+                          controller: notes,
+                          maxLines: 2,
+                          decoration: const InputDecoration(labelText: 'Notas'),
+                        ),
+                        if (error.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(
+                              error,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('CANCELAR'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        if (name.text.trim().isEmpty) {
+                          setDialogState(
+                            () => error = 'Escribe el nombre del cliente.',
+                          );
+                          return;
+                        }
+                        // Remover caracteres de la máscara del teléfono
+                        final phoneCleaned = phone.text.replaceAll(
+                          RegExp(r'[^\d]'),
+                          '',
+                        );
+                        Navigator.pop(
+                          context,
+                          PersonalClient(
+                            id: client?.id,
+                            clientId: client?.clientId ?? '',
+                            name: name.text.trim().toUpperCase(),
+                            phone: phoneCleaned,
+                            email: email.text.trim().toLowerCase(),
+                            notes: notes.text.trim(),
+                          ),
+                        );
+                      },
+                      child: const Text('GUARDAR'),
+                    ),
+                  ],
+                ),
+          ),
+    );
+    try {
+      return await Navigator.of(context, rootNavigator: true).push(route);
     } finally {
+      await route.completed;
       name.dispose();
       phone.dispose();
       email.dispose();
@@ -601,9 +622,11 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                                                     .getClients(
                                                       includeInactive: true,
                                                     );
-                                        if (mounted) {
+                                        if (mounted && context.mounted) {
                                           await _load();
-                                          setDialogState(() {});
+                                          if (context.mounted) {
+                                            setDialogState(() {});
+                                          }
                                         }
                                       } catch (error, stackTrace) {
                                         debugPrint(
@@ -660,9 +683,11 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                               includeInactive: true,
                             );
                           }
-                          if (mounted) {
+                          if (mounted && context.mounted) {
                             await _load();
-                            setDialogState(() {});
+                            if (context.mounted) {
+                              setDialogState(() {});
+                            }
                           }
                         } catch (error, stackTrace) {
                           debugPrint(
@@ -686,6 +711,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   }
 
   Future<void> _addProduct(ProductEntity product) async {
+    if (_isSaving) return;
     if (!_canConsume) {
       _showMessage('No tienes permiso para anotar consumos.', isError: true);
       return;
@@ -724,6 +750,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   }
 
   Future<void> _changeQuantity(int index, int delta) async {
+    if (_isSaving) return;
     if (!_canConsume) {
       _showMessage('No tienes permiso para anotar consumos.', isError: true);
       return;
@@ -780,8 +807,13 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
           items: _itemsToMap(_items),
         );
       }
-      await _reservations.setCustomerReservation(key, _items);
-      final reserved = await _reservations.getReservedQuantities();
+      final Map<int, double> reserved;
+      if (staffAdapter == null) {
+        await _reservations.setCustomerReservation(key, _items);
+        reserved = await _reservations.getReservedQuantities();
+      } else {
+        reserved = _staffReservedQuantities(_openAccounts.values, _products);
+      }
       if (mounted) {
         setState(() {
           _reservedStock = reserved;
@@ -793,8 +825,14 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
         '[SpecialClientPage] Could not save open account: $error\n$stackTrace',
       );
       if (mounted) {
+        await _load();
+        if (!mounted) return;
         setState(() => _isSaving = false);
-        _showMessage('No se pudo guardar el consumo: $error', isError: true);
+        _showMessage(
+          'No se pudo confirmar el consumo: $error. '
+          'Revisa la cuenta antes de reintentar.',
+          isError: true,
+        );
       }
     }
   }
@@ -937,102 +975,104 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     var method = 'Efectivo';
     var paid = total;
     final controller = TextEditingController(text: total.toStringAsFixed(2));
-    try {
-      return await showDialog<(double, String)>(
-        context: context,
-        builder:
-            (context) => StatefulBuilder(
-              builder:
-                  (context, setDialogState) => AlertDialog(
-                    title: const Text('CERRAR CUENTA'),
-                    content: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text('Total: \$${total.toStringAsFixed(2)}'),
-                        const SizedBox(height: 12),
-                        DropdownButton<String>(
-                          value: method,
-                          isExpanded: true,
-                          items: const [
-                            DropdownMenuItem(
-                              value: 'Efectivo',
-                              child: Text('Efectivo'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'Tarjeta',
-                              child: Text('Tarjeta'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'Transferencia',
-                              child: Text('Transferencia'),
-                            ),
-                          ],
-                          onChanged: (value) {
-                            if (value == null) return;
-                            setDialogState(() {
-                              method = value;
-                              paid = total;
-                              controller.text = total.toStringAsFixed(2);
-                            });
+    final route = DialogRoute<(double, String)>(
+      context: context,
+      builder:
+          (context) => StatefulBuilder(
+            builder:
+                (context, setDialogState) => AlertDialog(
+                  title: const Text('CERRAR CUENTA'),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('Total: \$${total.toStringAsFixed(2)}'),
+                      const SizedBox(height: 12),
+                      DropdownButton<String>(
+                        value: method,
+                        isExpanded: true,
+                        items: const [
+                          DropdownMenuItem(
+                            value: 'Efectivo',
+                            child: Text('Efectivo'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'Tarjeta',
+                            child: Text('Tarjeta'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'Transferencia',
+                            child: Text('Transferencia'),
+                          ),
+                        ],
+                        onChanged: (value) {
+                          if (value == null) return;
+                          setDialogState(() {
+                            method = value;
+                            paid = total;
+                            controller.text = total.toStringAsFixed(2);
+                          });
+                        },
+                      ),
+                      if (method == 'Efectivo')
+                        TextField(
+                          controller: controller,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Recibido',
+                          ),
+                          onTap: () {
+                            controller.clear();
+                            setDialogState(() => paid = 0);
                           },
+                          onChanged:
+                              (value) => setDialogState(() {
+                                final amount = double.tryParse(value);
+                                paid =
+                                    amount != null && amount.isFinite
+                                        ? amount
+                                        : 0;
+                              }),
                         ),
-                        if (method == 'Efectivo')
-                          TextField(
-                            controller: controller,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            decoration: const InputDecoration(
-                              labelText: 'Recibido',
-                            ),
-                            onTap: () {
-                              controller.clear();
-                              setDialogState(() => paid = 0);
-                            },
-                            onChanged:
-                                (value) => setDialogState(() {
-                                  final amount = double.tryParse(value);
-                                  paid =
-                                      amount != null && amount.isFinite
-                                          ? amount
-                                          : 0;
-                                }),
+                      if (paid < total)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8),
+                          child: Text(
+                            'El monto recibido no cubre el total.',
+                            style: TextStyle(color: Colors.redAccent),
                           ),
-                        if (paid < total)
-                          const Padding(
-                            padding: EdgeInsets.only(top: 8),
-                            child: Text(
-                              'El monto recibido no cubre el total.',
-                              style: TextStyle(color: Colors.redAccent),
-                            ),
+                        ),
+                      if (method == 'Efectivo' && paid >= total)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            'Cambio: \$${(paid - total).toStringAsFixed(2)}',
+                            style: const TextStyle(color: Colors.greenAccent),
                           ),
-                        if (method == 'Efectivo' && paid >= total)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Text(
-                              'Cambio: \$${(paid - total).toStringAsFixed(2)}',
-                              style: const TextStyle(color: Colors.greenAccent),
-                            ),
-                          ),
-                      ],
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('CANCELAR'),
-                      ),
-                      ElevatedButton(
-                        onPressed:
-                            paid < total
-                                ? null
-                                : () => Navigator.pop(context, (paid, method)),
-                        child: const Text('COBRAR'),
-                      ),
+                        ),
                     ],
                   ),
-            ),
-      );
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('CANCELAR'),
+                    ),
+                    ElevatedButton(
+                      onPressed:
+                          paid < total
+                              ? null
+                              : () => Navigator.pop(context, (paid, method)),
+                      child: const Text('COBRAR'),
+                    ),
+                  ],
+                ),
+          ),
+    );
+    try {
+      return await Navigator.of(context, rootNavigator: true).push(route);
     } finally {
+      await route.completed;
       controller.dispose();
     }
   }
@@ -1080,7 +1120,6 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
           total: total,
           paid: payment.$1,
         );
-        await _reservations.setCustomerReservation(customerKey, const []);
         if (!mounted) return;
         setState(() {
           _items = [];
@@ -1199,14 +1238,21 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
             ),
           IconButton(
             tooltip: 'Actualizar',
-            onPressed: _isLoading ? null : _load,
+            onPressed: _isLoading || _isSaving ? null : _load,
             icon: const Icon(Icons.refresh),
           ),
         ],
       ),
       body:
-          _isLoading
+          _isLoading && !_hasLoaded
               ? Center(child: CircularProgressIndicator(color: primary))
+              : !_hasLoaded
+              ? Center(
+                child: TextButton(
+                  onPressed: _load,
+                  child: const Text('No se pudo cargar. Intentar de nuevo'),
+                ),
+              )
               : Column(
                 children: [
                   Padding(
@@ -1215,7 +1261,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                       children: [
                         Expanded(
                           child: OutlinedButton.icon(
-                            onPressed: _chooseCustomer,
+                            onPressed: _isSaving ? null : _chooseCustomer,
                             icon: Icon(
                               selected?.key.startsWith('player:') == true
                                   ? Icons.sports_esports
@@ -1332,6 +1378,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                                     product: product.copyWith(
                                       stock: shownStock,
                                     ),
+                                    stockIsSaleUnits: widget.staffIntegration,
                                     quantity: quantity,
                                     onAdd:
                                         _canConsume
@@ -1361,9 +1408,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                 ],
               ),
       bottomNavigationBar:
-          selected == null ||
-                  _items.isEmpty ||
-                  (widget.staffIntegration && !_canTransfer && !_canCharge)
+          selected == null || _items.isEmpty
               ? null
               : SafeArea(
                 child: Padding(

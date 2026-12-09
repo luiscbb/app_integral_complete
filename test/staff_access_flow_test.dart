@@ -77,6 +77,16 @@ void main() {
       var membershipCalls = 0;
       var purchaseReads = 0;
       var personalAccountReads = 0;
+      var personalAccountSaves = 0;
+      var rejectPersonalAccountSave = false;
+      var personalAccounts = <Map<String, dynamic>>[];
+      var personalClients = <Map<String, dynamic>>[
+        {
+          'client_id': '00000000-0000-4000-8000-000000000033',
+          'name': 'CLIENTE PRUEBA',
+          'is_active': true,
+        },
+      ];
       var denyInventory = false;
       var invalidInventoryResponse = false;
       var missingPurchaseCost = false;
@@ -245,10 +255,65 @@ void main() {
           personalAccountReads++;
           data = {
             'billar_id': 'A',
-            'products': <Object>[],
-            'clients': <Object>[],
-            'accounts': <Object>[],
+            'products': [
+              {
+                'id': 901,
+                'cloud_id': '901',
+                'name': 'PROMO PRUEBA',
+                'price': 55,
+                'stock': 10,
+                'is_promo': 1,
+                'is_active': true,
+              },
+              {
+                'id': 902,
+                'cloud_id': '902',
+                'name': 'PRODUCTO PRUEBA',
+                'price': 35,
+                'stock': 10,
+                'is_promo': 0,
+                'is_active': true,
+              },
+            ],
+            'clients': personalClients,
+            'accounts': personalAccounts,
           };
+        } else if (request.url.path ==
+            '/rest/v1/rpc/staff_personal_save_account') {
+          personalAccountSaves++;
+          if (rejectPersonalAccountSave) {
+            return http.Response(
+              jsonEncode({'code': 'PCA01', 'message': 'Producto actualizado'}),
+              400,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final key = body['requested_client_key'];
+          final items = body['requested_items'] as List;
+          personalAccounts = [
+            ...personalAccounts.where((account) => account['client_key'] != key),
+            if (items.isNotEmpty)
+              {
+                'client_key': key,
+                'client_name': body['requested_client_name'],
+                'items': items,
+              },
+          ];
+          data = {'client_key': key, 'items': items};
+        } else if (request.url.path ==
+            '/rest/v1/rpc/staff_personal_save_client') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          personalClients = [
+            ...personalClients,
+            {
+              'client_id': '00000000-0000-4000-8000-000000000034',
+              'name': body['requested_name'],
+              'is_active': true,
+            },
+          ];
+          data = personalClients.last;
         } else if (request.url.path == '/rest/v1/rpc/staff_table_open') {
           serviceOpenCalls++;
           final body = jsonDecode(request.body) as Map<String, dynamic>;
@@ -698,9 +763,12 @@ void main() {
         await tester.tap(find.text('COMANDAS'));
         await waitFor(() => find.text('Comanda libre').evaluate().isNotEmpty);
         expect(find.textContaining('No se pudo cargar el catálogo'), findsOneWidget);
+        expect(find.textContaining('(código 42501)'), findsOneWidget);
         catalogRejected = false;
+        final catalogCallsBeforeRetry = catalogCalls;
         await tester.tap(find.text('ACTUALIZAR').last);
         await waitFor(() => find.textContaining('No se pudo cargar el catálogo').evaluate().isEmpty);
+        expect(catalogCalls, catalogCallsBeforeRetry + 1);
         await tester.tap(find.text('Comanda libre'));
         await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
         expect(find.text('8 DISP.'), findsOneWidget);
@@ -783,6 +851,21 @@ void main() {
           'personal_account_open',
           'personal_account_consume',
         ];
+        personalAccounts = [
+          {
+            'client_key': 'client:00000000-0000-4000-8000-000000000033',
+            'client_name': 'CLIENTE PRUEBA',
+            'items': [
+              {
+                'product_id': 901,
+                'product_cloud_id': '901',
+                'product_name': 'PROMO PRUEBA',
+                'price': 55,
+                'quantity': 1,
+              },
+            ],
+          },
+        ];
         await tester.tap(find.byTooltip('Actualizar permisos'));
         await waitFor(
           () => find.text('CUENTA\nPERSONAL').evaluate().isNotEmpty,
@@ -798,6 +881,65 @@ void main() {
           find.textContaining('SELECCIONAR JUGADOR O CLIENTE'),
           findsOneWidget,
         );
+        await tester.tap(find.text('SELECCIONAR JUGADOR O CLIENTE'));
+        await tester.pumpAndSettle();
+        expect(find.text('CLIENTE PRUEBA'), findsOneWidget);
+        await tester.tap(find.text('CLIENTE PRUEBA'));
+        await tester.pumpAndSettle();
+        expect(find.text('PROMO PRUEBA'), findsOneWidget);
+        expect(find.textContaining('\$55.00'), findsWidgets);
+        await tester.tap(find.text('PROMO PRUEBA'));
+        await waitFor(() => personalAccountSaves == 1);
+        expect(
+          (personalAccounts.single['items'] as List).single['quantity'],
+          2,
+        );
+        expect(find.textContaining('No se pudo guardar'), findsNothing);
+        await tester.tap(find.byTooltip('Actualizar'));
+        await waitFor(() => personalAccountReads >= 2);
+        expect(find.text('CLIENTE PRUEBA'), findsOneWidget);
+        expect(find.textContaining('\$110.00'), findsWidgets);
+        rejectPersonalAccountSave = true;
+        await tester.tap(find.text('PROMO PRUEBA'));
+        await waitFor(() => personalAccountSaves == 2);
+        await waitFor(() => find.textContaining('No se pudo confirmar').evaluate().isNotEmpty);
+        expect(find.textContaining('\$110.00'), findsWidgets);
+        expect((personalAccounts.single['items'] as List).single['quantity'], 2);
+        rejectPersonalAccountSave = false;
+        await tester.tap(find.byTooltip('Administrar clientes'));
+        await waitFor(() => find.text('CLIENTES FRECUENTES').evaluate().isNotEmpty);
+        expect(find.text('CLIENTE PRUEBA'), findsWidgets);
+        await tester.tap(find.text('AGREGAR'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Nombre *'),
+          'CLIENTE NUEVO',
+        );
+        await tester.tap(find.text('GUARDAR'));
+        await waitFor(() => personalClients.length == 2);
+        await waitFor(() => find.text('CLIENTE NUEVO').evaluate().isNotEmpty);
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.text('CERRAR'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.text('CLIENTE PRUEBA'));
+        await tester.pumpAndSettle();
+        expect(find.text('CLIENTE NUEVO'), findsOneWidget);
+        await tester.tap(find.text('CLIENTE NUEVO'));
+        await tester.pumpAndSettle();
+        expect(find.text('PROMO PRUEBA'), findsOneWidget);
+        await tester.tap(find.text('PRODUCTO PRUEBA'));
+        await waitFor(() => personalAccountSaves == 3);
+        expect((personalAccounts.last['items'] as List).single['product_id'], 902);
+        await waitFor(() => find.textContaining('\$35.00').evaluate().isNotEmpty);
+        await tester.tap(find.text('CONSUMO (1)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.remove_circle_outline));
+        await waitFor(() => personalAccountSaves == 4);
+        expect(personalAccounts.length, 1);
+        expect(personalAccounts.single['client_name'], 'CLIENTE PRUEBA');
+        navigator.currentState!.pop();
+        await tester.pumpAndSettle();
         navigator.currentState!.pop();
         await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
         modules = ['quick_sale', 'reports'];

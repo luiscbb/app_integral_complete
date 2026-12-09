@@ -1,6 +1,134 @@
 # Avance: aislamiento por cuenta y sincronización
 
-Actualizado: 7 de diciembre de 2026, 22:44 CST.
+Actualizado: 8 de diciembre de 2026, 21:50 CST.
+
+## Continuidad para mañana: revisión física del usuario
+
+- A petición del usuario, se abrió la app actualizada en M2004J19C y A60L.
+  Android confirmó proceso activo y actividad principal en primer plano en
+  ambos; falta que el usuario revise visualmente el funcionamiento y comparta
+  sus resultados mañana. No se realizaron consumos de prueba desde herramientas.
+- Empezar por sus observaciones: Cuenta personal (clientes, promoción, agregar
+  y quitar consumo, formulario y ausencia de pantalla roja) y catálogo de Mesas
+  y Comandas. Si aparece el aviso de catálogo, anotar el código mostrado. Revisar
+  primero las cuentas abiertas: un consumo anterior pudo guardarse pese al error.
+- Las pruebas y el despliegue ya efectuados están en los cortes siguientes; no
+  repetirlos por rutina. Luego abordar las reservas cruzadas reales entre
+  cuentas, mesas y componentes de promociones, y continuar identificación del
+  iniciador y privacidad de costos dentro de la integración de roles. Kardex
+  y restablecimiento seguro de contraseñas siguen después de roles.
+- La base anterior a este corte es `d9081c6`. Se prepara commit y push de las
+  correcciones y este avance; consultar Git para confirmar su resultado. La
+  corrección SQL de stock virtual ya está desplegada; no volver a desplegarla
+  por rutina.
+
+## Seguimiento: Cuenta personal del mesero
+
+- Las capturas muestran promoción visible pero error al guardar consumo, el
+  selector sin clientes y una pantalla roja. El log del teléfono confirmó que
+  `_load` falló al buscar en SQLite un producto del catálogo remoto; por eso
+  no publicaba en pantalla los clientes que sí llegaban del servidor. El guardado
+  remoto ocurría antes del fallo de la reserva local: **un mensaje de error no
+  demuestra que el consumo no se haya guardado**. Revisar la cuenta antes de
+  repetir consumos; no se borraron cuentas ni clientes.
+- Corrección local: el flujo staff calcula reservas con las cuentas visibles
+  recibidas del servidor y no trata sus identificadores como productos SQLite.
+  La carga publica el resultado completo, un error inicial ofrece reintento y un
+  error de guardado vuelve a consultar antes de pedir revisar la cuenta. Las
+  reservas entre distintas cuentas ocultas, mesas, promociones y componentes
+  siguen sin estar garantizadas globalmente; no afirmar lo contrario.
+- La prueba de UI reprodujo `_dependents.isEmpty`: antes aparece el error de
+  `TextEditingController` eliminado durante la transición de cierre del
+  formulario. Se espera a que termine el cierre antes de liberar controladores;
+  se aplicó el mismo ciclo de vida al diálogo de cobro de esta pantalla.
+- El mesero puede abrir el consumo y reducir cantidades sin permiso de cobro;
+  el botón de cobro continúa oculto. Se usan unidades vendibles en el indicador
+  de stock del catálogo staff.
+- `flutter test --no-pub test\staff_access_flow_test.dart` pasó: cliente con
+  cuenta remota y producto inexistente en SQLite, selección, promoción y
+  producto normal, actualización, fallo simulado y recuperación, alta de
+  cliente, cierre del diálogo y reducción de consumo. `flutter analyze --no-pub`
+  sobre la pantalla y la prueba terminó sin diagnósticos.
+- Con autorización, se compiló una APK debug aislada con
+  `STAFF_PILOT_ENABLED=true` y se instaló con `adb install -r` en M2004J19C y
+  A60L, conservando datos. Ambos dispositivos reportan el mismo SHA-256 que la
+  APK compilada y actualización a las 21:46. Posteriormente se abrió la app a
+  petición del usuario; no se crearon consumos desde estas herramientas. Falta
+  la prueba física del flujo completo,
+  sin repetir consumos guardados. El SQL de promociones se había desplegado
+  previamente; Mesas/Comandas y reservas cruzadas permanecen pendientes.
+
+## Corte anterior del 8 de diciembre: catálogo de consumo no se recupera al actualizar
+
+Los estados de instalación, apertura y diagnóstico de este corte son históricos;
+prevalecen las secciones de seguimiento y continuidad anteriores.
+
+El usuario informa que, después de la actualización de ayer, Mesas de billar
+y Comandas siguen mostrando que no se pudo cargar el catálogo; pulsar
+«ACTUALIZAR» parece no cambiar el resultado. También señala que Cuenta personal
+muestra un error con una captura adjunta.
+
+- Git estaba en `d9081c6` (`master` al día con `origin/master`); solo
+  `.vscode/settings.json` y `supabase/.temp/cli-latest` estaban modificados
+  antes de este corte. Son cambios ajenos y se preservan.
+- La instalación del 7 de diciembre quedó verificada por hash en ambos
+  teléfonos; la versión instalada reporta `2.0.0`, actualizada el 7/12 a
+  las 22:38. Hoy no se lanzó ni se reinstaló la aplicación para no interrumpir
+  las pruebas del usuario. La captura se recibió en el chat, pero no quedó como
+  archivo accesible en el workspace/Descargas inspeccionados.
+- Se consultaron metadatos y definiciones de producción en modo solo lectura:
+  `staff_personal_account_read` y `staff_personal_save_account` ya usan el
+  booleano de activación y mantienen EXECUTE para `authenticated`, denegado a
+  `anon`. El error `boolean = integer` del corte previo ya está corregido en
+  esa base. Falta comparar con el error de la captura actual; no afirmar que
+  Cuenta personal ya esté validada en pantalla.
+- La RPC de catálogo `staff_sale_products(text)` existe, está concedida a
+  `authenticated` (no a `anon`) y el cliente envía `p_billar_id`. Su guardia
+  comprueba membresía activa, cambio obligatorio de contraseña y módulo padre.
+  Los logs recientes disponibles en el dispositivo no contienen una falla
+  reproducible; todavía se desconoce el código exacto que recibe ese mesero.
+- Cambio local dirigido: ahora la pantalla mostrará el código PostgREST o
+  `FORMATO` en vez del aviso genérico. «ACTUALIZAR» muestra
+  «ACTUALIZANDO...» y bloquea toques repetidos durante la nueva consulta. La
+  prueba integrada verifica tanto el código 42501 como que reintentar realiza
+  otra consulta y recupera el catálogo. `flutter test --no-pub
+  test\staff_access_flow_test.dart` pasó; `dart analyze` sobre los tres archivos
+  modificados terminó con «No issues found».
+- No se ha compilado ni instalado el cambio de diagnóstico; no se modificaron
+  datos del negocio ni se desplegó SQL. Para el catálogo falta obtener el código
+  que mostrará el cambio local; comprobar si Cuenta personal se probó tras el SQL
+  del 7/12. La solicitud de autorización para instalar se canceló; no reintentar
+  instalación sin una nueva autorización.
+- El usuario compartió después una captura del assert de Flutter
+  `InheritedElement.debugDeactivated` (`framework.dart:6281`,
+  `_dependents.isEmpty`). La captura no incluye stack trace; el logcat disponible
+  en ambos dispositivos no conservó la excepción, por lo que aún no se atribuye
+  a un widget o flujo concreto. Investigar reproducción al abrir/guardar cliente
+  y al seleccionar cliente, obteniendo pasos exactos o stack trace antes de
+  cambiar ciclos de vida a ciegas.
+- El usuario también reportó que Cuenta personal carga productos pero no
+  promociones. Causa identificada: `staff_personal_account_read` enviaba el
+  stock físico de cada fila; promociones y presentaciones guardan su
+  disponibilidad de forma virtual, y `_visibleProducts` oculta productos con
+  stock cero. El cambio calcula promociones desde componentes activos y
+  presentaciones desde su producto base. Se añadió una migración incremental
+  que reconoce la definición heredada, preserva permisos y falla explícitamente
+  si no encuentra la expresión esperada. La prueba PGlite pasó aplicando dos
+  veces la corrección del booleano y dos veces la migración de stock; confirmó
+  promo con stock virtual 5, presentación con 5 unidades vendibles y promo con
+  componente inactivo en 0.
+- Con autorización del usuario, se enlazó el proyecto `app_integral_complete`
+  (`lxsikbxeuktwufhmsucs`) y se aplicó únicamente
+  `staff_personal_promo_stock_fix.sql` en producción. Verificación posterior de
+  solo lectura: la función existe, contiene la expresión de stock virtual y ya
+  no contiene la expresión antigua; `authenticated` conserva EXECUTE y `anon`
+  sigue sin EXECUTE. No se instaló una nueva app ni se alteraron datos de negocio.
+  Sigue pendiente comprobar las promociones en Cuenta personal desde un teléfono
+  y revisar reservas cruzadas entre una promoción/presentación y sus productos
+  base.
+- Después del diagnóstico, continuar lo ya pendiente: identificar quién inició
+  mesas/comandas/cuentas personales con datos confiables; seguir integración de
+  privacidad de costos, sin repetir validaciones ya aprobadas.
 
 ## Reanudación para mañana: observaciones y roles
 

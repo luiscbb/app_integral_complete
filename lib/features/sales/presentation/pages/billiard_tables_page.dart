@@ -39,6 +39,7 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
   Set<int> _conflictingTableIds = {};
   bool _isLoading = true;
   bool _isRefreshingCloud = false;
+  bool _isRefreshingStaff = false;
   String? _loadError;
   Timer? _ticker;
   RealtimeChannel? _tablesChannel;
@@ -65,14 +66,22 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
   Future<void> _load({bool refreshCloud = true}) async {
     try {
       if (widget.staffAdapter case final adapter?) {
-        final tables = await adapter.load();
-        if (!mounted) return;
-        setState(() {
-          _tables = tables;
-          _conflictingTableIds = {};
-          _isLoading = false;
-          _loadError = null;
-        });
+        if (_isRefreshingStaff) return;
+        _isRefreshingStaff = true;
+        if (!_isLoading && mounted) setState(() {});
+        try {
+          final tables = await adapter.load();
+          if (!mounted) return;
+          setState(() {
+            _tables = tables;
+            _conflictingTableIds = {};
+            _isLoading = false;
+            _loadError = null;
+          });
+        } finally {
+          _isRefreshingStaff = false;
+          if (mounted) setState(() {});
+        }
         return;
       }
       final tables = await _repo.getTables(tableType: widget.tableType);
@@ -172,7 +181,11 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
           ),
         ),
         actions: [
-          IconButton(icon: const Icon(Icons.refresh), onPressed: () => _load(refreshCloud: true)),
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed:
+                _isRefreshingStaff ? null : () => _load(refreshCloud: true),
+          ),
         ],
       ),
       body:
@@ -216,8 +229,15 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
                       leading: const Icon(Icons.warning_amber, color: Colors.orange),
                       actions: [
                         TextButton(
-                          onPressed: () => _load(refreshCloud: true),
-                          child: const Text('ACTUALIZAR'),
+                          onPressed:
+                              _isRefreshingStaff
+                                  ? null
+                                  : () => _load(refreshCloud: true),
+                          child: Text(
+                            _isRefreshingStaff
+                                ? 'ACTUALIZANDO...'
+                                : 'ACTUALIZAR',
+                          ),
                         ),
                       ],
                     ),
