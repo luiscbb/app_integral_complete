@@ -12,6 +12,7 @@ import '../../../../core/widgets/empty_state.dart';
 import '../../../../core/utils/smart_image.dart';
 import '../../../../features/inventory/data/repositories/product_repository.dart';
 import '../../../../features/inventory/domain/entities/product_entity.dart';
+import '../../../../features/inventory/domain/services/stock_requirement_calculator.dart';
 import '../../../../features/inventory/presentation/widgets/product_sale_card.dart';
 import '../../../sales/domain/entities/sale_item_entity.dart';
 import '../../../sales/data/repositories/sales_repository.dart';
@@ -22,10 +23,7 @@ import '../../data/staff_sale_cache.dart';
 import '../controllers/staff_quick_sale_controller.dart';
 
 class QuickSalePage extends StatefulWidget {
-  const QuickSalePage({
-    super.key,
-    this.staffIntegration = false,
-  });
+  const QuickSalePage({super.key, this.staffIntegration = false});
 
   final bool staffIntegration;
 
@@ -109,12 +107,16 @@ class _QuickSalePageState extends State<QuickSalePage> {
       await controller.load();
       _syncStaff();
     } on Exception catch (error, stack) {
-      log('No se pudo abrir Venta rápida de personal', error: error, stackTrace: stack);
+      log(
+        'No se pudo abrir Venta rápida de personal',
+        error: error,
+        stackTrace: stack,
+      );
       if (mounted) {
         setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.toString())),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
       }
     }
   }
@@ -286,26 +288,30 @@ class _QuickSalePageState extends State<QuickSalePage> {
     }
   }
 
-  /// Unidades reservadas en el carrito para un producto, incluyendo las que
-  /// aportan las promos seleccionadas (cada promo consume sus componentes).
-  int _reservedFor(int? productId) {
-    if (productId == null) return 0;
-    int reserved = _cart[productId] ?? 0;
-    for (final entry in _cart.entries) {
-      final comps = _promoComponents[entry.key];
-      if (comps != null) {
-        final perPromo = comps[productId] ?? 0;
-        reserved += perPromo * entry.value;
-      }
-    }
-    return reserved;
-  }
-
-  /// Stock disponible visible = stock real menos lo reservado por el carrito.
   double _availableStock(ProductEntity p) {
-    final reservedInTables = p.id != null ? (_tableReserved[p.id] ?? 0) : 0.0;
-    final avail = p.stock - _reservedFor(p.id) - reservedInTables;
-    return avail < 0 ? 0 : avail;
+    final productsById = {
+      for (final product in _all)
+        if (product.id != null) product.id!: product,
+    };
+    final reserved = Map<int, double>.from(_tableReserved);
+    final cartRequirements = StockRequirementCalculator.forLines(
+      {for (final entry in _cart.entries) entry.key: entry.value.toDouble()},
+      productsById: productsById,
+      promoComponents: _promoComponents,
+    );
+    for (final entry in cartRequirements.entries) {
+      reserved.update(
+        entry.key,
+        (quantity) => quantity + entry.value,
+        ifAbsent: () => entry.value,
+      );
+    }
+    return StockRequirementCalculator.availableUnits(
+      p,
+      productsById: productsById,
+      promoComponents: _promoComponents,
+      reservedByBaseProduct: reserved,
+    );
   }
 
   bool get _allowNegativeStock => _prefs.allowNegativeStockSales;
@@ -375,9 +381,7 @@ class _QuickSalePageState extends State<QuickSalePage> {
     if (widget.staffIntegration) {
       final controller = _staffController;
       if (controller != null) {
-        unawaited(
-          controller.setQuantity(id, (controller.cart[id] ?? 0) - 1),
-        );
+        unawaited(controller.setQuantity(id, (controller.cart[id] ?? 0) - 1));
       }
       return;
     }

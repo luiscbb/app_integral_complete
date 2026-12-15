@@ -399,7 +399,20 @@ Solo después de confirmar el diagnóstico de instalación:
    Editor y revisar `pilot_permissions`. Los endpoints de creación/cambio de
    cuentas solo deben permitir ejecución al servicio; ningún endpoint del
    piloto debe permitir `anon`.
-4. Compilar el cliente autorizado con:
+4. Para compilar e instalar el piloto en dispositivos Android autorizados desde
+   Windows, usar el script dedicado. Comprueba los dispositivos, siempre activa
+   el flag y compara el SHA-256 instalado con el APK compilado:
+
+   ```powershell
+   .\scripts\install_staff_pilot.ps1 -DeviceId 0118caba0507,SOSPIROA60L4223004563
+   ```
+
+   Sustituir los identificadores por los destinos autorizados. No usar un build
+   genérico sin el flag para reemplazar una instalación de prueba del piloto.
+   El script elimina el atributo de solo lectura de los assets generados en
+   `build/app/intermediates/flutter/debug/flutter_assets`, sin tocar los assets
+   originales, para permitir que Flutter los regenere.
+   Para compilar sin instalar:
 
    ```powershell
    flutter build apk --debug --no-pub --dart-define=STAFF_PILOT_ENABLED=true

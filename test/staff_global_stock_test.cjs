@@ -1,0 +1,181 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const { PGlite } = require('@electric-sql/pglite');
+
+const actorOne = '00000000-0000-0000-0000-000000000001';
+const actorTwo = '00000000-0000-0000-0000-000000000002';
+
+test('global stock requirements share promo and presentation components', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      create role authenticated nologin;
+      create role anon nologin;
+      create schema auth;
+      create function auth.uid() returns uuid language sql stable as $$
+        select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+      $$;
+      create table public.business_memberships (
+        user_id uuid not null, billar_id text not null, role text not null,
+        is_active boolean not null default true,
+        allowed_modules text[] not null default '{}'
+      );
+      create function public.has_billar_role(b text, r text[]) returns boolean
+      language sql stable security definer set search_path = public, pg_temp as $$
+        select exists (select 1 from public.business_memberships m
+          where m.user_id = auth.uid() and m.billar_id = b and m.is_active
+            and m.role = any(r))
+      $$;
+      create function public.has_staff_module_access(b text, requested_module text)
+      returns boolean language sql stable security definer
+      set search_path = public, pg_temp as $$
+        select exists (select 1 from public.business_memberships m
+          where m.user_id = auth.uid() and m.billar_id = b and m.is_active
+            and (m.role = 'admin' or requested_module = any(m.allowed_modules)))
+      $$;
+      create table public.products (
+        id bigint primary key, billar_id text not null, name text not null,
+        is_active boolean not null default true, is_promo integer not null default 0,
+        parent_id bigint, pieces_per_unit integer not null default 1,
+        stock double precision not null, price double precision not null default 1
+      );
+      create table public.promo_items (
+        parent_id bigint not null, child_id bigint not null, quantity integer not null
+      );
+      create table public.personal_customer_accounts (
+        billar_id text not null, client_key text not null,
+        items jsonb not null default '[]'::jsonb, actor_id uuid,
+        primary key (billar_id, client_key)
+      );
+      create table public.billiard_tables (
+        id bigint not null, billar_id text not null, is_occupied integer not null,
+        is_deleted integer not null default 0, orders text,
+        primary key (billar_id, id)
+      );
+      create table public.staff_table_service_requests (
+        service_id uuid primary key, billar_id text not null, table_id bigint not null,
+        state text not null
+      );
+      create table public.staff_table_service_consumptions (
+        request_id uuid primary key, billar_id text not null, service_id uuid not null,
+        product_id bigint not null, quantity double precision not null,
+        late boolean not null default false
+      );
+      create table public.billar_settings (
+        billar_id text primary key,
+        allow_negative_stock_sales boolean not null default false
+      );
+      insert into public.business_memberships values
+        ('${actorOne}', 'B', 'manager', true, array['quick_sale']),
+        ('${actorTwo}', 'B', 'manager', true, array['quick_sale']);
+      insert into public.products (id, billar_id, name, is_promo, parent_id,
+        pieces_per_unit, stock) values
+        (1, 'B', 'Coca-Cola', 0, null, 1, 18),
+        (2, 'B', 'Adobadas', 0, null, 1, 20),
+        (3, 'B', 'Promo 1+1', 1, null, 1, 0),
+        (4, 'B', 'Caja Coca-Cola', 0, 1, 6, 0);
+      insert into public.promo_items values (3, 1, 1), (3, 2, 1);
+      insert into public.billar_settings values ('B', false);
+    `);
+
+    const migration = fs.readFileSync(
+      path.join(__dirname, '..', 'supabase', 'staff_global_stock_partial.sql'),
+      'utf8',
+    );
+    await db.exec(migration);
+
+    const promo = await db.query(
+      `select * from public.staff_stock_requirements('B', 3, 1) order by product_id`,
+    );
+    assert.deepEqual(promo.rows, [
+      { product_id: 1, quantity: 1 },
+      { product_id: 2, quantity: 1 },
+    ]);
+    const packageStock = await db.query(
+      `select * from public.staff_stock_requirements('B', 4, 1)`,
+    );
+    assert.deepEqual(packageStock.rows, [{ product_id: 1, quantity: 6 }]);
+
+    await db.query(
+      `insert into public.personal_customer_accounts (billar_id, client_key, items)
+       values ('B', 'client:one', '[{"product_id":3,"quantity":2}]'::jsonb)`,
+    );
+    await db.query(
+      `insert into public.billiard_tables (id, billar_id, is_occupied, orders)
+       values (1, 'B', 1, '[{"productId":4,"quantity":1}]')`,
+    );
+    await db.query(
+      `select set_config('request.jwt.claim.sub', $1, false)`,
+      [actorOne],
+    );
+    const reservations = await db.query(
+      `select * from public.staff_stock_reserved_quantities('B') order by product_id`,
+    );
+    assert.deepEqual(reservations.rows, [
+      { product_id: 1, reserved_quantity: 8 },
+      { product_id: 2, reserved_quantity: 2 },
+    ]);
+
+    const reservationOne = '10000000-0000-0000-0000-000000000001';
+    const reservationTwo = '10000000-0000-0000-0000-000000000002';
+    await db.query(
+      `select public.staff_quick_sale_stock_reserve($1, 'B', $2::jsonb)`,
+      [reservationOne, '[{"product_id":3,"quantity":8}]'],
+    );
+    const expiry = await db.query(
+      `select expires_at > clock_timestamp() + interval '14 minutes'
+          and expires_at <= clock_timestamp() + interval '15 minutes'
+          as expires_after_fifteen_minutes
+       from public.staff_quick_sale_stock_reservations
+       where reservation_id = $1`,
+      [reservationOne],
+    );
+    assert.equal(expiry.rows[0].expires_after_fifteen_minutes, true);
+    await db.query(
+      `select set_config('request.jwt.claim.sub', $1, false)`,
+      [actorTwo],
+    );
+    await assert.rejects(
+      db.query(
+        `select public.staff_quick_sale_stock_reserve($1, 'B', $2::jsonb)`,
+        [reservationTwo, '[{"product_id":3,"quantity":3}]'],
+      ),
+      /Existencias insuficientes/,
+    );
+
+    await db.query(
+      `select set_config('request.jwt.claim.sub', $1, false)`,
+      [actorOne],
+    );
+    await db.query(
+      `select public.staff_quick_sale_stock_reserve($1, 'B', '[]'::jsonb)`,
+      [reservationOne],
+    );
+    await db.query(
+      `select set_config('request.jwt.claim.sub', $1, false)`,
+      [actorTwo],
+    );
+    await db.query(
+      `select public.staff_quick_sale_stock_reserve($1, 'B', $2::jsonb)`,
+      [reservationTwo, '[{"product_id":3,"quantity":1}]'],
+    );
+    await db.query(
+      `update public.staff_quick_sale_stock_reservations
+       set expires_at = clock_timestamp() - interval '1 second'
+       where reservation_id = $1`,
+      [reservationTwo],
+    );
+    const afterExpiry = await db.query(
+      `select * from public.staff_stock_reserved_quantities('B')
+       order by product_id`,
+    );
+    assert.deepEqual(afterExpiry.rows, [
+      { product_id: 1, reserved_quantity: 8 },
+      { product_id: 2, reserved_quantity: 2 },
+    ]);
+  } finally {
+    await db.close();
+  }
+});

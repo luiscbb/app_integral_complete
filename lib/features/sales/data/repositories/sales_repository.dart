@@ -9,6 +9,7 @@ import '../../../../core/services/table_sync_conflicts.dart';
 import '../../../../core/storage/preferences_service.dart';
 import '../../../inventory/data/repositories/product_repository.dart';
 import '../../../inventory/domain/entities/product_entity.dart';
+import '../../../inventory/domain/services/stock_requirement_calculator.dart';
 import '../../domain/entities/sale_item_entity.dart';
 import 'stock_reservation_service.dart';
 
@@ -492,21 +493,36 @@ class SalesRepository {
       where: where,
       whereArgs: args,
     );
-    final Map<int, double> reserved = {};
+    final reservedBySaleProduct = <int, double>{};
     for (final row in rows) {
       final ordersJson = row['orders'] as String?;
       if (ordersJson == null || ordersJson.isEmpty) continue;
-      try {
-        final list = jsonDecode(ordersJson) as List;
-        for (final item in list) {
-          final pid = item['productId'];
-          final qty = (item['quantity'] as num?)?.toDouble() ?? 0;
-          if (pid is int) {
-            reserved[pid] = (reserved[pid] ?? 0) + qty;
-          }
+      final decoded = jsonDecode(ordersJson);
+      if (decoded is! List) {
+        throw FormatException(
+          'Las existencias reservadas de la mesa ${row['id']} no son válidas.',
+        );
+      }
+      for (final item in decoded) {
+        if (item is! Map ||
+            item['productId'] is! num ||
+            (item['productId'] as num).toDouble() !=
+                (item['productId'] as num).toInt().toDouble() ||
+            (item['productId'] as num).toInt() <= 0 ||
+            item['quantity'] is! num ||
+            !(item['quantity'] as num).toDouble().isFinite ||
+            (item['quantity'] as num).toDouble() <= 0) {
+          throw FormatException(
+            'Un consumo de la mesa ${row['id']} no es válido.',
+          );
         }
-      } catch (_) {
-        // Ignorar filas con JSON corrupto/legado.
+        final productId = (item['productId'] as num).toInt();
+        final quantity = (item['quantity'] as num).toDouble();
+        reservedBySaleProduct.update(
+          productId,
+          (current) => current + quantity,
+          ifAbsent: () => quantity,
+        );
       }
     }
 
@@ -525,10 +541,39 @@ class SalesRepository {
       );
     }
     for (final entry in otherReservations.entries) {
-      reserved[entry.key] = (reserved[entry.key] ?? 0) + entry.value;
+      reservedBySaleProduct.update(
+        entry.key,
+        (current) => current + entry.value,
+        ifAbsent: () => entry.value,
+      );
     }
 
-    return reserved;
+    final products = await _productRepo.getAll(
+      syncRemote: false,
+      includeArchived: true,
+    );
+    final productsById = {
+      for (final product in products)
+        if (product.id != null) product.id!: product,
+    };
+    final promoComponents = <int, Map<int, int>>{};
+    for (final product in products) {
+      if (product.isPromo == 1 && product.id != null) {
+        promoComponents[product.id!] = await _productRepo.getPromoComponents(
+          product.id!,
+        );
+      }
+    }
+    if (_prefs.billarId != billarId || _currentActorId() != actorId) {
+      throw StateError(
+        'La cuenta o el billar cambió durante la consulta de reservas.',
+      );
+    }
+    return StockRequirementCalculator.forLines(
+      reservedBySaleProduct,
+      productsById: productsById,
+      promoComponents: promoComponents,
+    );
   }
 
   Future<void> occupyTable(int tableId) async {

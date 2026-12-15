@@ -16,6 +16,7 @@ import '../../../../core/services/product_realtime_service.dart';
 import '../../../../core/storage/preferences_service.dart';
 import '../../data/repositories/product_repository.dart';
 import '../../domain/entities/product_entity.dart';
+import '../../domain/services/stock_requirement_calculator.dart';
 import '../widgets/product_sale_card.dart';
 import '../widgets/stock_conflict_dialog.dart';
 import '../../../sales/presentation/pages/create_promo_page.dart';
@@ -52,6 +53,7 @@ class _InventoryPageState extends State<InventoryPage> {
   List<ProductEntity> _stockConflicts = [];
   List<String> _categories = [];
   Map<int, StaffInventoryProduct> _staffRecords = {};
+  Map<int, Map<int, int>> _promoComponents = {};
   String? _selectedCategory;
   bool _isLoading = true;
   String? _loadError;
@@ -254,6 +256,7 @@ class _InventoryPageState extends State<InventoryPage> {
                     .toList()
                   ..sort();
             _tableReserved = {};
+            _promoComponents = {};
             _filter();
             _isLoading = false;
           });
@@ -262,11 +265,13 @@ class _InventoryPageState extends State<InventoryPage> {
       }
       final data = await _repo.getAll();
       final cats = await _repo.getCategories();
+      final promoComponents = await _loadPromoComponents(data);
       await _salesRepo.refreshTablesFromCloud();
       final reserved = await _salesRepo.getReservedQuantities();
       if (mounted) {
         setState(() {
           _products = data;
+          _promoComponents = promoComponents;
           _categories = cats;
           _tableReserved = reserved;
           _filter();
@@ -293,10 +298,12 @@ class _InventoryPageState extends State<InventoryPage> {
       do {
         _productRefreshRequestedWhileRunning = false;
         final data = await _repo.refreshFromCloud();
+        final promoComponents = await _loadPromoComponents(data);
         final reserved = await _salesRepo.getReservedQuantities();
         if (!mounted) return;
         setState(() {
           _products = data;
+          _promoComponents = promoComponents;
           _tableReserved = reserved;
           _filter();
         });
@@ -344,9 +351,33 @@ class _InventoryPageState extends State<InventoryPage> {
     }
   }
 
+  Future<Map<int, Map<int, int>>> _loadPromoComponents(
+    List<ProductEntity> products,
+  ) async {
+    final components = <int, Map<int, int>>{};
+    for (final product in products) {
+      if (product.isPromo == 1 && product.id != null) {
+        components[product.id!] = await _repo.getPromoComponents(product.id!);
+      }
+    }
+    return components;
+  }
+
   double _availableStock(ProductEntity product) {
-    final reserved = _tableReserved[product.id] ?? 0;
-    return (product.stock - reserved).clamp(0, double.infinity).toDouble();
+    if (widget.staffIntegration) {
+      final reserved = _tableReserved[product.id] ?? 0;
+      return (product.stock - reserved).clamp(0, double.infinity).toDouble();
+    }
+    final productsById = {
+      for (final item in _products)
+        if (item.id != null) item.id!: item,
+    };
+    return StockRequirementCalculator.availableUnits(
+      product,
+      productsById: productsById,
+      promoComponents: _promoComponents,
+      reservedByBaseProduct: _tableReserved,
+    );
   }
 
   String _formatStock(double stock, int pieces) {

@@ -7,6 +7,7 @@ import '../../../../core/storage/preferences_service.dart';
 import '../../../auth/domain/staff_access.dart';
 import '../../../inventory/data/repositories/product_repository.dart';
 import '../../../inventory/domain/entities/product_entity.dart';
+import '../../../inventory/domain/services/stock_requirement_calculator.dart';
 import '../../../inventory/presentation/widgets/product_sale_card.dart';
 import '../../../players/data/repositories/player_repository.dart';
 import '../../../players/domain/entities/player_stats.dart';
@@ -57,6 +58,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   StaffPersonalAccountCheckout? _staffCheckout;
 
   List<ProductEntity> _products = [];
+  Map<int, Map<int, int>> _promoComponents = {};
   List<PlayerEntity> _players = [];
   List<PersonalClient> _clients = [];
   List<StaffPersonalAccountTarget> _transferTargets = const [];
@@ -120,6 +122,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       List<PlayerEntity> players;
       List<PersonalClient> clients;
       List<PersonalCustomerAccount> accounts;
+      Map<int, Map<int, int>> promoComponents = {};
       final staffAdapter = _staffAdapter;
       if (staffAdapter != null) {
         final data = await staffAdapter.load();
@@ -130,6 +133,12 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
         _transferTargets = data.transferTargets;
       } else {
         products = await _productRepository.getAll();
+        for (final product in products) {
+          if (product.isPromo == 1 && product.id != null) {
+            promoComponents[product.id!] = await _productRepository
+                .getPromoComponents(product.id!);
+          }
+        }
         players = await _playerRepository.getAll();
         clients = await _clientRepository.getClients();
         accounts = await _clientRepository.getOpenAccounts();
@@ -150,7 +159,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       }
       final reserved =
           staffAdapter == null
-              ? await _reservations.getReservedQuantities()
+              ? await _salesRepository.getReservedQuantities()
               : _staffReservedQuantities(loadedAccounts.values, products);
       if (!mounted) return;
       setState(() {
@@ -158,6 +167,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
           ..clear()
           ..addAll(loadedAccounts);
         _products = products;
+        _promoComponents = promoComponents;
         _players = players;
         _clients = clients;
         _reservedStock = reserved;
@@ -273,9 +283,29 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
           return false;
         }
         if (_prefs.allowNegativeStockSales) return true;
-        final id = product.id;
-        return id != null && product.stock - (_reservedStock[id] ?? 0) > 0;
+        return _availableStock(product) > 0;
       }).toList();
+
+  double _availableStock(ProductEntity product) {
+    if (_staffAdapter != null) {
+      final id = product.id;
+      return id == null
+          ? 0
+          : (product.stock - (_reservedStock[id] ?? 0))
+              .clamp(0, double.infinity)
+              .toDouble();
+    }
+    final productsById = {
+      for (final item in _products)
+        if (item.id != null) item.id!: item,
+    };
+    return StockRequirementCalculator.availableUnits(
+      product,
+      productsById: productsById,
+      promoComponents: _promoComponents,
+      reservedByBaseProduct: _reservedStock,
+    );
+  }
 
   double get _total =>
       _items.fold<double>(0, (total, item) => total + item.subtotal);
@@ -723,8 +753,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       );
       return;
     }
-    final reserved = _reservedStock[product.id!] ?? 0;
-    if (!_prefs.allowNegativeStockSales && product.stock - reserved <= 0) {
+    if (!_prefs.allowNegativeStockSales && _availableStock(product) <= 0) {
       _showMessage(
         'Existencias insuficientes: ${product.name}.',
         isError: true,
@@ -762,8 +791,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
         item.productId != null) {
       final product =
           _products.where((entry) => entry.id == item.productId).firstOrNull;
-      final reserved = _reservedStock[item.productId!] ?? 0;
-      if (product == null || product.stock - reserved <= 0) {
+      if (product == null || _availableStock(product) <= 0) {
         _showMessage(
           'Existencias insuficientes: ${item.productName}.',
           isError: true,
@@ -810,7 +838,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       final Map<int, double> reserved;
       if (staffAdapter == null) {
         await _reservations.setCustomerReservation(key, _items);
-        reserved = await _reservations.getReservedQuantities();
+        reserved = await _salesRepository.getReservedQuantities();
       } else {
         reserved = _staffReservedQuantities(_openAccounts.values, _products);
       }

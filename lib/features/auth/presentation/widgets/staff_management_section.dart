@@ -12,11 +12,7 @@ import '../../domain/staff_access.dart';
 import 'staff_account_form.dart';
 
 class StaffManagementSection extends StatefulWidget {
-  const StaffManagementSection({
-    super.key,
-    required this.enabled,
-    this.repository,
-  });
+  const StaffManagementSection({super.key, required this.enabled, this.repository});
 
   final bool enabled;
   final StaffAccountCreationRepository? repository;
@@ -53,9 +49,7 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
         _invalidateSession();
       },
       onError: (Object error, StackTrace stack) {
-        debugPrint(
-          '[StaffAccountManagement] Error de sesión: ${error.runtimeType}',
-        );
+        debugPrint('[StaffAccountManagement] Error de sesión: ${error.runtimeType}');
         if (mounted) _invalidateSession();
       },
     );
@@ -115,20 +109,15 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
 
   void _showError(Object error) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(_message(error)), backgroundColor: Colors.red),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(_message(error)), backgroundColor: Colors.red));
   }
 
-  Future<void> _perform(
-    bool Function() sessionUnchanged,
-    Future<void> Function() operation,
-  ) async {
+  Future<void> _perform(bool Function() sessionUnchanged, Future<void> Function() operation) async {
     if (_working) return;
     if (!sessionUnchanged()) {
-      _showError(
-        StateError('La sesión cambió. Vuelve a iniciar la operación.'),
-      );
+      _showError(StateError('La sesión cambió. Vuelve a iniciar la operación.'));
       return;
     }
     setState(() => _working = true);
@@ -145,16 +134,12 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
 
   Future<void> _showResult(StaffAccountCreationResult result) async {
     if (!_repository.isResultSessionCurrent(result)) {
-      throw StateError(
-        'La sesión cambió. Recupera la solicitud desde la cuenta original.',
-      );
+      throw StateError('La sesión cambió. Recupera la solicitud desde la cuenta original.');
     }
     final acknowledged = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder:
-          (_) =>
-              _StaffCredentialsDialog(result: result, repository: _repository),
+      builder: (_) => _StaffCredentialsDialog(result: result, repository: _repository),
     );
     if (acknowledged == true) await _repository.acknowledge(result);
   }
@@ -195,17 +180,11 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
       final roles = _repository.roleTemplatesForCurrentSession();
       final draft = await showDialog<StaffAccountDraft>(
         context: context,
-        builder:
-            (_) =>
-                StaffAccountForm(initial: account.draft, roleTemplates: roles),
+        builder: (_) => StaffAccountForm(initial: account.draft, roleTemplates: roles),
       );
       if (draft == null || !mounted) return;
       await _perform(guard, () async {
-        await _repository.updateStaff(
-          account: account,
-          draft: draft,
-          isActive: account.isActive,
-        );
+        await _repository.updateStaff(account: account, draft: draft, isActive: account.isActive);
       });
     } catch (error) {
       _showError(error);
@@ -219,9 +198,7 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
         context: context,
         builder:
             (context) => AlertDialog(
-              title: Text(
-                account.isActive ? 'DESACTIVAR USUARIO' : 'ACTIVAR USUARIO',
-              ),
+              title: Text(account.isActive ? 'DESACTIVAR USUARIO' : 'ACTIVAR USUARIO'),
               content: Text(
                 account.isActive
                     ? 'Se retirará el acceso de ${account.draft.username}.'
@@ -258,10 +235,7 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
       return const Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'PERSONAL',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-          ),
+          Text('PERSONAL', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
           SizedBox(height: 16),
           Text('La gestión de personal aún no está habilitada.'),
         ],
@@ -270,10 +244,7 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'PERSONAL',
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-        ),
+        const Text('PERSONAL', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
         const SizedBox(height: 16),
         ElevatedButton.icon(
           onPressed: _loading || _working || _error != null ? null : _add,
@@ -285,10 +256,7 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
           const CircularProgressIndicator()
         else if (_error != null) ...[
           Text('No se pudo cargar el personal: ${_message(_error!)}'),
-          TextButton(
-            onPressed: _working ? null : _refresh,
-            child: const Text('REINTENTAR'),
-          ),
+          TextButton(onPressed: _working ? null : _refresh, child: const Text('REINTENTAR')),
         ] else ...[
           if (_pending.isNotEmpty) const Text('SOLICITUDES PENDIENTES'),
           for (final request in _pending)
@@ -300,8 +268,7 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
                 child: const Text('RECUPERAR'),
               ),
             ),
-          if (_accounts.isEmpty)
-            const Text('No hay usuarios de personal registrados.'),
+          if (_accounts.isEmpty) const Text('No hay usuarios de personal registrados.'),
           for (final account in _accounts)
             Card(
               child: ListTile(
@@ -319,15 +286,10 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
                   },
                   itemBuilder:
                       (_) => [
-                        const PopupMenuItem(
-                          value: 'edit',
-                          child: Text('Editar'),
-                        ),
+                        const PopupMenuItem(value: 'edit', child: Text('Editar')),
                         PopupMenuItem(
                           value: 'active',
-                          child: Text(
-                            account.isActive ? 'Desactivar' : 'Activar',
-                          ),
+                          child: Text(account.isActive ? 'Desactivar' : 'Activar'),
                         ),
                       ],
                 ),
@@ -340,17 +302,13 @@ class _StaffManagementSectionState extends State<StaffManagementSection> {
 }
 
 class _StaffCredentialsDialog extends StatefulWidget {
-  const _StaffCredentialsDialog({
-    required this.result,
-    required this.repository,
-  });
+  const _StaffCredentialsDialog({required this.result, required this.repository});
 
   final StaffAccountCreationResult result;
   final StaffAccountCreationRepository repository;
 
   @override
-  State<_StaffCredentialsDialog> createState() =>
-      _StaffCredentialsDialogState();
+  State<_StaffCredentialsDialog> createState() => _StaffCredentialsDialogState();
 }
 
 class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
@@ -380,28 +338,24 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
     } on PlatformException catch (error, stack) {
       debugPrint('[StaffCredentials] No se pudo copiar el acceso: $error\n$stack');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No se pudo copiar el acceso.')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('No se pudo copiar el acceso.')));
       }
       return;
     } on MissingPluginException catch (error, stack) {
       debugPrint('[StaffCredentials] Portapapeles no disponible: $error\n$stack');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No se pudo copiar el acceso.')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('No se pudo copiar el acceso.')));
       }
       return;
     }
     if (mounted) {
       setState(() => _copied = true);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Acceso copiado. Puedes pegarlo en un mensaje o correo.',
-          ),
-        ),
+        const SnackBar(content: Text('Acceso copiado. Puedes pegarlo en un mensaje o correo.')),
       );
     }
   }
@@ -413,24 +367,21 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
     }
     try {
       await SharePlus.instance.share(
-        ShareParams(
-          text: _accessText(password!),
-          subject: 'Acceso temporal de personal',
-        ),
+        ShareParams(text: _accessText(password!), subject: 'Acceso temporal de personal'),
       );
     } on PlatformException catch (error, stack) {
       debugPrint('[StaffCredentials] No se pudo compartir el acceso: $error\n$stack');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No se pudo abrir el menú para compartir.')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('No se pudo abrir el menú para compartir.')));
       }
     } on MissingPluginException catch (error, stack) {
       debugPrint('[StaffCredentials] Compartir no disponible: $error\n$stack');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No se pudo abrir el menú para compartir.')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('No se pudo abrir el menú para compartir.')));
       }
     }
   }
@@ -440,8 +391,7 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
     return StreamBuilder<AuthState>(
       stream: widget.repository.authChanges,
       builder: (context, snapshot) {
-        if (snapshot.hasError ||
-            !widget.repository.isResultSessionCurrent(widget.result)) {
+        if (snapshot.hasError || !widget.repository.isResultSessionCurrent(widget.result)) {
           _invalidated = true;
         }
         final valid = !_invalidated;

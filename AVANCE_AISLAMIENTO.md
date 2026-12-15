@@ -1,13 +1,183 @@
 # Avance: aislamiento por cuenta y sincronización
 
-Actualizado: 8 de diciembre de 2026, 21:50 CST.
+Actualizado: 14 de diciembre de 2026, 23:24 CST.
+
+## Continuidad prioritaria: existencias compartidas (14/12/26)
+
+**Estado real:** las dos correcciones de catálogo y reservas por producto
+idéntico en Cuenta personal están desplegadas en Supabase; las correcciones
+de cálculo local posteriores y el servidor global preparado están solo en el
+repositorio. Los dos teléfonos conservan la APK piloto instalada a las 21:40,
+anterior a esos cambios Dart. No se recompiló ni se reinstaló después. No dar
+por resuelto el stock entre todos los puntos de venta ni la caducidad de
+carritos; no desplegar `staff_global_stock_partial.sql` en este estado.
+
+**Decisiones confirmadas:** reservar al agregar al carrito. Solo el carrito
+abandonado de Venta rápida vence después de 15 minutos sin actividad. Mesas,
+comandas y cuentas personales nunca vencen por tiempo: liberar al quitar el
+consumo, cobrar/cerrar o cancelar. En línea se requiere reserva global; sin
+conexión permitir borradores provisionales identificados y validar al
+reconectar, conservando los conflictos. No se puede garantizar visibilidad
+instantánea de un teléfono desconectado.
+
+**Lo probado localmente:** cálculo 18 Coca-Cola + 20 Adobadas = 18 promociones;
+descuento cruzado de promociones/presentaciones; pruebas PGlite de cuenta
+personal, catálogo y prototipo de reservas, incluyendo vencimiento de Venta
+rápida. El 14/12 por la noche pasaron 3 pruebas Node/PGlite, 2 pruebas Flutter,
+análisis Dart dirigido y `git diff --check`. PGlite no sustituye pruebas de
+transacciones concurrentes PostgreSQL reales ni pruebas en teléfonos.
+
+**Siguiente fase sin repetir:** completar una fuente de reservas global
+persistente para administradores y personal, integrando todas las rutas de
+guardar, editar, quitar, cancelar y cobrar en venta rápida, mesas, comandas y
+cuentas; evitar doble descuento y validar atómicamente concurrencia en servidor.
+Conectar catálogo y actualización en tiempo real para todos los puntos,
+renovación/liberación y vencimiento solo de Venta rápida; integrar borradores
+offline y conflictos, respetar permisos, privacidad y reglas de cobro.
+La preparación SQL todavía no protege las demás escrituras ni está conectada
+a la app. Revisar coherencia de promociones y presentaciones entre Dart y SQL.
+Probar con PostgreSQL real concurrente, y después pedir autorización para
+desplegar y actualizar la APK piloto con el script verificado.
+
+**Pruebas posibles mañana con la APK ya instalada:**
+
+1. Con internet, iniciar sesión en ambos teléfonos con los dos meseros. Abrir
+   y actualizar Mesas de billar y Comandas en cada uno. Confirmar si aparece el
+   catálogo y si desapareció el mensaje `FORMATO`; anotar pantalla y código si
+   vuelve a aparecer.
+2. En Cuenta personal, elegir un cliente autorizado para prueba y guardar una
+   unidad de un producto. Actualizar la pantalla del segundo mesero: el cliente
+   con cuenta abierta no debería aparecerle y el stock de ese mismo producto
+   debería reflejar una unidad reservada menos. Solo seleccionar el cliente,
+   sin guardar consumo, aún no lo bloquea.
+3. Quitar el artículo de prueba desde el primer mesero y actualizar el segundo:
+   el cliente debe volver a estar disponible y recuperarse esa unidad. No
+   cobrar ni registrar una venta real para realizar esta comprobación.
+4. Anotar dispositivo, usuario/rol, pantalla, pasos, stock antes/después,
+   resultado y cualquier código o captura. No probar todavía el vencimiento de
+   15 minutos ni esperar stock compartido entre todos los módulos: esas partes
+   no están terminadas ni instaladas.
+
+La corrección del catálogo y la prueba de reserva anterior siguen pendientes de
+confirmación física: desplegar SQL o instalar la APK no demostró por sí solo
+que funcionen en las pantallas.
+
+## Incidencias físicas reportadas: consumo, stock y catálogos (14/12/26)
+
+- **Stock de Cuenta personal entre meseros:** el RPC ocultaba las cuentas de
+  otros meseros por privacidad y entregaba stock bruto; el cálculo local solo
+  descontaba las cuentas visibles. Por eso un mesero no restaba del catálogo lo
+  reservado por otro. Cambio local: el RPC descuenta del stock mostrado las
+  cantidades abiertas del mismo producto ID de otros actores, sin revelar
+  cliente ni cuenta. La migración idempotente está en
+  `supabase/staff_personal_stock_reservation_fix.sql`. PGlite confirmó stock
+  10→9 para el otro mesero y regreso a 10 al eliminar el último artículo.
+  Todavía no convierte reservas cruzadas entre una presentación, su producto
+  padre y promociones.
+- **Mismo cliente:** elegirlo sin agregar consumo no crea una reserva remota.
+  La cuenta se asigna al primer artículo guardado; entonces deja de aparecer
+  para el otro mesero y el servidor rechaza que el segundo guarde sobre esa
+  cuenta. Quitar el último artículo elimina la cuenta y la libera. No se agregó
+  un bloqueo temporal al solo seleccionar: requeriría liberación/expiración
+  para no dejar clientes bloqueados si alguien abandona la pantalla.
+- **Catálogo de Mesas/Comandas:** el preflight de solo lectura confirmó que la
+  RPC desplegada ya devuelve los campos requeridos y que `anon` no tiene
+  ejecución. La causa concreta de `FORMATO` son dos productos activos simples
+  con `pieces_per_unit = 0`; el parser rechaza valores menores o iguales a cero.
+  No se consultaron nombres ni IDs. Se preparó
+  `supabase/staff_sale_catalog_contract_fix.sql` para devolver `1` en productos
+  simples sin modificar sus filas, y excluir presentaciones hijas inválidas.
+  La prueba PGlite cubre ese caso y permisos; aprobada.
+- El usuario autorizó ambas migraciones. Se aplicaron a producción con
+  `supabase db query --remote --yes --file` y las pruebas PGlite pasaron antes
+  del despliegue. Verificación posterior: ambos marcadores de función activos;
+  `authenticated` conserva EXECUTE y `anon` no tiene EXECUTE en ambas RPC.
+  Siguen existiendo dos filas simples con `pieces_per_unit = 0`; no se tocaron
+  esas filas. La RPC ahora entrega 1 para esos productos. No se modificaron
+  existencias, cuentas ni permisos. No hace falta reinstalar: la APK piloto
+  instalada el 14/12 ya incluye el cliente actual. Falta que el usuario
+  actualice las pantallas y confirme las pruebas físicas.
+- Pendiente funcional: recargar Cuenta personal en dos meseros y comprobar
+  reserva/liberación; recargar Comandas y Mesas y verificar que aparece el
+  catálogo con existencias. Mesas/Comandas no descuentan todavía las reservas
+  de Cuenta personal en su propio catálogo.
+
+## Corrección de instalación del piloto (14/12/26)
+
+- Se corrigió el error del release instalado el 13/12 sin el piloto. Se compiló
+  el código actual con `flutter build apk --debug --no-pub
+  --dart-define=STAFF_PILOT_ENABLED=true` y se instaló con `adb install -r`
+  en M2004J19C y A60L, sin desinstalar ni borrar datos. Android reportó ambas
+  actualizaciones el 14/12 a las 21:40.
+- En cada teléfono se verificó que el SHA-256 del APK instalado coincide con
+  el compilado: `CF3A76BED520D2014BDD8F91C143F81EE0B7E20BDA83D2419E37CB7930A27291`.
+  La app no se abrió desde herramientas; las pruebas funcionales siguen
+  pendientes y no se modificaron cuentas, permisos ni SQL.
+- Para evitar omitir el flag nuevamente, usar
+  `.\scripts\install_staff_pilot.ps1 -DeviceId 0118caba0507,SOSPIROA60L4223004563`
+  cuando se autorice actualizar ambos teléfonos. El script exige destinos,
+  compila con el piloto, detiene el proceso ante errores y compara el hash en
+  cada dispositivo. Se comprobó que un destino inexistente detiene el script
+  antes de compilar. Un build genérico todavía puede omitir el flag: no usarlo
+  para actualizar estos teléfonos de prueba.
+- El primer intento se detuvo por archivos generados de solo lectura en
+  `build/app/intermediates/flutter/debug/flutter_assets`. El script ahora quita
+  ese atributo solo de los archivos generados en esa carpeta antes de compilar;
+  no modifica los recursos originales. El segundo intento completó la
+  compilación y ambas instalaciones.
+
+## Instalación anterior sin piloto (13/12/26; reemplazada)
+
+- Se generó `app-release.apk` con `flutter build apk --release`, versión
+  `2.0.0+1`. Se instaló con `adb install -r` y se verificó en M2004J19C y
+  A60L. La ruta del APK es `build/app/outputs/flutter-apk/app-release.apk`.
+  La app no se abrió después de esta instalación.
+- **Importante para la prueba:** esta compilación no incluyó
+  `--dart-define=STAFF_PILOT_ENABLED=true`. El valor se obtiene con
+  `bool.fromEnvironment` y por defecto es `false`; configuración y rutas del
+  piloto de personal dependen de él. Esta compilación fue reemplazada por la
+  APK con el piloto activado indicada en el corte más reciente.
+- Pendiente: recibir los resultados funcionales del usuario. Anotar dispositivo,
+  rol, pantalla, pasos, resultado esperado/obtenido y mensajes o diagnóstico si
+  falla. La instalación está verificada, pero no equivale a validar los flujos.
+
+## Nuevo reporte: cliente ocupado aparece libre para otro mesero
+
+- El reporte está claro: el mesero que abrió la cuenta personal sí ve el
+  consumo pendiente, pero otro mesero ve al mismo cliente como disponible.
+- Causa encontrada: el RPC ya limitaba las cuentas abiertas por `actor_id`,
+  pero devolvía todos los clientes. Como la pantalla arma las opciones de
+  atención desde esa lista, ocultar solo la cuenta dejaba al cliente como si
+  estuviera libre.
+- Corrección local: el RPC ahora omite de la lista disponible los clientes con
+  una cuenta abierta de otro mesero, sin ocultarlos al dueño ni a quien tenga
+  permiso para ver todas las cuentas. También se agregó una migración
+  incremental e idempotente para instalaciones existentes y una prueba de
+  lectura/guardado entre dos meseros.
+- La prueba SQL aislada en PGlite pasó, incluida la aplicación repetida de la
+  migración, visibilidad del dueño, ocultamiento para el otro mesero y rechazo
+  del intento de modificar esa cuenta. `git diff --check` también pasó.
+- Con autorización del usuario, se aplicó la migración en el proyecto Supabase
+  de producción. La verificación posterior confirma la nueva regla, EXECUTE
+  para `authenticated` y ausencia de EXECUTE para `anon`.
+- VS Code y Flutter muestran 5 destinos; Flutter identifica los teléfonos como
+  M2004J19C y A60L. El usuario confirmó que M2004J19C es el Redmi 9 y autorizó
+  limitar ahí la instalación. No se pudo abrir el selector: la interacción con
+  VS Code fue interrumpida repetidamente por actividad del usuario. No se
+  instaló una APK ni se hizo validación visual o consumo de prueba en ese corte
+  de las 20:51; la instalación release posterior se registra arriba.
+- Pendiente: verificar Cuenta personal en Redmi 9 con la APK del piloto
+  instalada el 14/12. El filtro del servidor ya está activo y no requiere SQL
+  adicional. La instalación no equivale a validar este reporte.
 
 ## Continuidad para mañana: revisión física del usuario
 
-- A petición del usuario, se abrió la app actualizada en M2004J19C y A60L.
-  Android confirmó proceso activo y actividad principal en primer plano en
-  ambos; falta que el usuario revise visualmente el funcionamiento y comparta
-  sus resultados mañana. No se realizaron consumos de prueba desde herramientas.
+- Antes de la instalación release de las 23:14, a petición del usuario se abrió
+  la APK debug en M2004J19C y A60L. Android confirmó proceso activo y actividad
+  principal en primer plano; no se realizaron consumos de prueba desde
+  herramientas. La APK release instalada después fue reemplazada por la APK
+  del piloto del 14/12; falta que el usuario comparta los resultados de sus
+  pruebas.
 - Empezar por sus observaciones: Cuenta personal (clientes, promoción, agregar
   y quitar consumo, formulario y ausencia de pantalla roja) y catálogo de Mesas
   y Comandas. Si aparece el aviso de catálogo, anotar el código mostrado. Revisar
@@ -3839,3 +4009,38 @@ modificaron, no hubo instalaciones y los flags de personal permanecen cerrados.
   APK ni se comprobó impresora o funcionamiento real entre teléfonos.
   **Los turnos siguen siendo locales**, sin sincronización remota implementada;
   no habilitar una caja compartida al personal hasta resolverlo.
+
+### Existencias compartidas y promociones — fase 1
+
+- Regla acordada: apartar al agregar al carrito, también en Venta rápida;
+  liberar al quitar, cobrar o cancelar; caducar carritos rápidos sin actividad
+  tras 15 minutos. **Solo Venta rápida vence por tiempo**; las reservas de
+  mesas, comandas y cuentas personales se mantienen sin límite temporal y se
+  liberan al quitar el consumo, cobrar/cerrar o cancelar. Política offline
+  híbrida: reservar globalmente cuando haya conexión; permitir borradores
+  provisionales desconectados y validarlos al reconectar. No prometer
+  disponibilidad global durante una desconexión.
+- Se añadió `StockRequirementCalculator`: producto simple consume su stock
+  base; presentación consume las piezas de su producto padre; promoción consume
+  todos sus componentes. La disponibilidad de promociones y presentaciones
+  se calcula contra esos recursos, no contra el ID virtual de la promoción.
+- `SalesRepository.getReservedQuantities()` ahora normaliza a productos base
+  las órdenes locales de mesas/comandas y reservas temporales. Inventario,
+  Venta rápida administrativa, mesas/comandas y Cuenta personal administrativa
+  usan ese cálculo común para mostrar disponibilidad local coherente.
+- Caso probado: 18 Coca-Cola + 20 Adobadas, promoción 1+1 = 18 promociones;
+  reservar 4 promociones y una caja de 6 Coca-Cola deja 8 promociones y una
+  caja completa disponibles. Pasó la prueba Flutter dirigida, análisis Dart de
+  los archivos afectados y `git diff --check`.
+- **Preparación local de fase 2:** `supabase/staff_global_stock_partial.sql`
+  añade el cálculo de recursos físicos y el agregado servidor de cuentas,
+  mesas/comandas y consumos de personal, además de una RPC transaccional para
+  apartar carritos de Venta rápida por 15 minutos. PGlite verifica componentes,
+  presentaciones, límite de reserva, rechazo por falta de stock y liberación.
+  Es solo código local, todavía no conectado a las pantallas.
+- **Pendiente antes de habilitar:** conectar todos los puntos de venta y sus
+  ediciones/cancelaciones al servidor; revalidar atómicamente consumos de mesas,
+  comandas y cuentas al guardar/cobrar; renovar/liberar carritos; emitir cambios
+  Realtime y soportar borradores offline provisionales con resolución al
+  reconectar. Los borradores offline de otro dispositivo no pueden verse hasta
+  reconectarse. No se desplegó SQL de producción.

@@ -27,6 +27,15 @@ test('inventory access is isolated and sale products do not expose costs', async
           where m.user_id = auth.uid() and m.billar_id = b and m.is_active
             and m.role = any(r))
       $$;
+      create function public.has_staff_module_access(b text, requested text)
+      returns boolean language sql stable security definer as $$
+        select exists (select 1 from public.business_memberships m
+          where m.user_id = auth.uid() and m.billar_id = b
+            and (m.role = 'admin' or (
+              m.role = 'manager' and m.is_active
+              and not m.must_change_password and m.username is not null
+              and requested = any(m.allowed_modules))))
+      $$;
       insert into public.business_memberships values
         ('00000000-0000-0000-0000-000000000001', 'A', 'admin', true, false, null, '{}'),
         ('00000000-0000-0000-0000-000000000002', 'B', 'admin', true, false, null, '{}'),
@@ -63,7 +72,7 @@ test('inventory access is isolated and sale products do not expose costs', async
         reference_type text, notes text
       );
       insert into public.products values
-        (1, 'A', null, 'A', null, 10, 4, 5, null, 0, null, 1, null, null, true),
+        (1, 'A', null, 'A', null, 10, 4, 5, null, 0, null, 0, null, null, true),
         (2, 'B', null, 'B', null, 20, 7, 5, null, 0, null, 1, null, null, true),
         (3, 'A', null, 'Archivado', null, 15, 5, 5, null, 0, null, 1, null, null, false);
       alter table public.products enable row level security;
@@ -81,6 +90,12 @@ test('inventory access is isolated and sale products do not expose costs', async
     );
     await db.exec(sql);
     await db.exec(sql);
+    const catalogContractFix = fs.readFileSync(
+      path.join(__dirname, '..', 'supabase', 'staff_sale_catalog_contract_fix.sql'),
+      'utf8',
+    );
+    await db.exec(catalogContractFix);
+    await db.exec(catalogContractFix);
     for (const role of ['anon', 'authenticated']) {
       const privilege = await db.query(
         "select has_function_privilege($1, 'public.read_staff_product_catalog(text,text,bigint,boolean)', 'EXECUTE') as allowed",
@@ -119,6 +134,10 @@ test('inventory access is isolated and sale products do not expose costs', async
     assert.equal(Number(products[0].id), 1);
     assert.equal(products[0].price, 10);
     assert.equal(Object.hasOwn(products[0], 'cost'), false);
+    assert.equal(products[0].inventory_stock, 5);
+    assert.equal(products[0].stock_revision, 0);
+    assert.equal(products[0].pieces_per_unit, 1);
+    assert.deepEqual(products[0].components, []);
     await assert.rejects(saleProducts('B'), /permiso/i);
     await assert.rejects(db.query("insert into public.products (id, billar_id, name, is_active) values (4, 'A', 'X', true)"), /row-level security/i);
     assert.equal((await db.query('update public.products set stock = 9 where id = 1 returning id')).rows.length, 0);
@@ -155,6 +174,12 @@ test('inventory access is isolated and sale products do not expose costs', async
     for (const id of [4, 9, 10]) {
       await asUser(id);
       assert.deepEqual(await ids(), [1, 3]);
+      assert.equal(
+        (await db.query(
+          "select public.has_staff_module_access('A', 'quick_sale') as allowed",
+        )).rows[0].allowed,
+        false,
+      );
       assert.equal((await db.query('update public.products set cost = 1 where id = 1 returning id')).rows.length, 0);
       await assert.rejects(saleProducts('A'), /permiso/i);
     }
@@ -193,13 +218,18 @@ test('inventory access is isolated and sale products do not expose costs', async
     const catalog = (await saleProducts('A')).rows;
     const stock = id => catalog.find(product => Number(product.id) === id).stock;
     assert.equal(stock(1), 6);
+    assert.equal(
+      catalog.find(product => Number(product.id) === 1).pieces_per_unit,
+      1,
+    );
     assert.equal(stock(11), 3);
     assert.equal(stock(12), 2);
     const promotion = catalog.find(product => Number(product.id) === 12);
     assert.deepEqual(promotion.components, [{ product_id: 1, quantity: 3 }]);
     assert.equal(promotion.inventory_stock, 999);
     assert.equal(Number(promotion.stock_revision), 0);
-    for (const id of [13, 14, 15, 16, 17, 18]) assert.equal(stock(id), 0);
+    for (const id of [13, 14, 15, 16, 17]) assert.equal(stock(id), 0);
+    assert.equal(catalog.some(product => Number(product.id) === 18), false);
     for (const id of [13, 14, 16, 17]) {
       assert.deepEqual(catalog.find(product => Number(product.id) === id).components, []);
     }

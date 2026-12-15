@@ -12,6 +12,7 @@ import '../../data/repositories/staff_table_admin_adapter.dart';
 import '../../domain/entities/sale_item_entity.dart';
 import '../../../inventory/data/repositories/product_repository.dart';
 import '../../../inventory/domain/entities/product_entity.dart';
+import '../../../inventory/domain/services/stock_requirement_calculator.dart';
 import '../../../inventory/presentation/widgets/product_sale_card.dart';
 import '../services/ticket_service.dart';
 import '../../../../core/widgets/empty_state.dart';
@@ -357,6 +358,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   final _prefs = PreferencesService();
   List<SaleItemEntity> _orders = [];
   List<ProductEntity> _products = [];
+  Map<int, Map<int, int>> _promoComponents = {};
   Map<int, double> _reservedOthers = {};
   bool _isLoading = true;
   bool _askedTimer = false;
@@ -456,6 +458,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
 
     final prods =
         widget.staffAdapter != null ? widget.staffAdapter!.products : await _productRepo.getAll();
+    final promoComponents =
+        widget.staffAdapter == null
+            ? await _loadPromoComponents(prods)
+            : <int, Map<int, int>>{};
     final reservedOthers =
         widget.staffAdapter != null
             ? <int, double>{}
@@ -463,6 +469,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     if (mounted) {
       setState(() {
         _products = prods;
+        _promoComponents = promoComponents;
         _reservedOthers = reservedOthers;
         _isLoading = false;
       });
@@ -519,12 +526,14 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       do {
         _productRefreshRequestedWhileRunning = false;
         final products = await _productRepo.refreshFromCloud();
+        final promoComponents = await _loadPromoComponents(products);
         final reservedOthers = await _salesRepo.getReservedQuantities(
           excludeTableId: widget.tableData['id'],
         );
         if (!mounted) return;
         setState(() {
           _products = products;
+          _promoComponents = promoComponents;
           _reservedOthers = reservedOthers;
         });
       } while (_productRefreshRequestedWhileRunning);
@@ -829,12 +838,55 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     );
   }
 
+  Future<Map<int, Map<int, int>>> _loadPromoComponents(
+    List<ProductEntity> products,
+  ) async {
+    final components = <int, Map<int, int>>{};
+    for (final product in products) {
+      if (product.isPromo == 1 && product.id != null) {
+        components[product.id!] = await _productRepo.getPromoComponents(
+          product.id!,
+        );
+      }
+    }
+    return components;
+  }
+
+  double _availableStock(ProductEntity product) {
+    if (widget.staffAdapter != null) {
+      return product.stock - _quantityInOrder(product.id);
+    }
+    final productsById = {
+      for (final item in _products)
+        if (item.id != null) item.id!: item,
+    };
+    final reserved = Map<int, double>.from(_reservedOthers);
+    final orderRequirements = StockRequirementCalculator.forLines(
+      {
+        for (final item in _orders)
+          if (item.productId != null) item.productId!: item.quantity,
+      },
+      productsById: productsById,
+      promoComponents: _promoComponents,
+    );
+    for (final entry in orderRequirements.entries) {
+      reserved.update(
+        entry.key,
+        (quantity) => quantity + entry.value,
+        ifAbsent: () => entry.value,
+      );
+    }
+    return StockRequirementCalculator.availableUnits(
+      product,
+      productsById: productsById,
+      promoComponents: _promoComponents,
+      reservedByBaseProduct: reserved,
+    );
+  }
+
   Future<void> _addProduct(ProductEntity p) async {
-    // Validar stock considerando lo ya reservado en otras mesas abiertas.
-    final currentQty = _quantityInOrder(p.id);
-    final reservedElsewhere = _reservedOthers[p.id] ?? 0;
-    final availableStock = p.stock - reservedElsewhere;
-    if (!_prefs.allowNegativeStockSales && availableStock <= currentQty) {
+    final availableStock = _availableStock(p);
+    if (!_prefs.allowNegativeStockSales && availableStock <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Stock insuficiente: ${p.name}'), backgroundColor: Colors.orange),
       );
@@ -1252,11 +1304,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                       builder: (_) {
                                         final visibleProducts =
                                             _products.where((p) {
-                                              final reservedElsewhere = _reservedOthers[p.id] ?? 0;
-                                              final availableStock = p.stock - reservedElsewhere;
+                                              final availableStock = _availableStock(p);
                                               final inThisOrder = _quantityInOrder(p.id);
                                               return _prefs.allowNegativeStockSales ||
-                                                  availableStock > inThisOrder ||
+                                                  availableStock > 0 ||
                                                   inThisOrder > 0;
                                             }).toList();
                                         return GridView.builder(
@@ -1271,8 +1322,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                           itemBuilder: (_, i) {
                                             final p = visibleProducts[i];
                                             final q = _quantityInOrder(p.id);
-                                            final reservedElsewhere = _reservedOthers[p.id] ?? 0;
-                                            final displayStock = p.stock - reservedElsewhere - q;
+                                            final displayStock = _availableStock(p);
                                             return GestureDetector(
                                               onTap: () => _addProduct(p),
                                               child: ProductSaleCard(

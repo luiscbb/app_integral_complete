@@ -28,7 +28,6 @@ begin
         raise exception 'Sin permiso para consultar cuentas personales.'
             using errcode = '42501';
     end if;
-
     select coalesce(jsonb_agg(jsonb_build_object(
         'id', p.id,
         'cloud_id', p.id::text,
@@ -36,44 +35,63 @@ begin
         'name', p.name,
         'description', coalesce(p.description, ''),
         'price', p.price,
-        'stock', case
-            when p.parent_id is not null then coalesce((
-                select parent.stock::double precision
-                    / nullif(p.pieces_per_unit, 0)
-                from public.products parent
-                where parent.id = p.parent_id
-                  and parent.billar_id = requested_billar_id
-                  and parent.is_active
-                  and parent.parent_id is null
-                  and parent.is_promo = 0
-                  and p.pieces_per_unit > 0
-            ), 0::double precision)
-            when p.is_promo = 1 then coalesce((
-                select case
-                    when count(*) > 0
-                     and bool_and(
-                         child.id is not null and component.quantity > 0
-                     )
-                    then greatest(
-                        0::double precision,
-                        floor(min(
-                            child.stock::double precision
-                            / nullif(component.quantity, 0)
-                        ))
-                    )
-                    else 0::double precision
-                end
-                from public.promo_items component
-                left join public.products child
-                  on child.id = component.child_id
-                 and child.billar_id = requested_billar_id
-                 and child.is_active
-                 and child.parent_id is null
-                 and child.is_promo = 0
-                where component.parent_id = p.id
-            ), 0::double precision)
-            else p.stock::double precision
-        end,
+        'stock', greatest(
+            0::double precision,
+            case
+                when p.parent_id is not null then coalesce((
+                    select parent.stock::double precision
+                        / nullif(p.pieces_per_unit, 0)
+                    from public.products parent
+                    where parent.id = p.parent_id
+                      and parent.billar_id = requested_billar_id
+                      and parent.is_active
+                      and parent.parent_id is null
+                      and parent.is_promo = 0
+                      and p.pieces_per_unit > 0
+                ), 0::double precision)
+                when p.is_promo = 1 then coalesce((
+                    select case
+                        when count(*) > 0
+                         and bool_and(
+                             child.id is not null and component.quantity > 0
+                         )
+                        then greatest(
+                            0::double precision,
+                            floor(min(
+                                child.stock::double precision
+                                / nullif(component.quantity, 0)
+                            ))
+                        )
+                        else 0::double precision
+                    end
+                    from public.promo_items component
+                    left join public.products child
+                      on child.id = component.child_id
+                     and child.billar_id = requested_billar_id
+                     and child.is_active
+                     and child.parent_id is null
+                     and child.is_promo = 0
+                    where component.parent_id = p.id
+                ), 0::double precision)
+                else p.stock::double precision
+            end - case when exists (
+                select 1 from public.business_memberships m
+                where m.user_id = actor
+                  and m.billar_id = requested_billar_id
+                  and m.role = 'admin'
+            ) or public.has_staff_module_access(
+                requested_billar_id, 'personal_account_view_all'
+            ) then 0::double precision else coalesce((
+                select sum((item.value ->> 'quantity')::double precision)
+                from public.personal_customer_accounts a
+                cross join lateral jsonb_array_elements(a.items) as item(value)
+                where a.billar_id = requested_billar_id
+                  and a.actor_id is not null
+                  and a.actor_id is distinct from actor
+                  and item.value ->> 'product_id' = p.id::text
+                  and jsonb_typeof(item.value -> 'quantity') = 'number'
+            ), 0::double precision) end
+        ),
         'image_path', p.image_path,
         'is_promo', p.is_promo,
         'parent_id', p.parent_id,
@@ -88,7 +106,25 @@ begin
     select coalesce(jsonb_agg(to_jsonb(c) order by c.name, c.client_id), '[]'::jsonb)
         into clients
     from public.personal_clients c
-    where c.billar_id = requested_billar_id;
+    where c.billar_id = requested_billar_id
+      and (
+          exists (
+              select 1 from public.business_memberships m
+              where m.user_id = actor
+                and m.billar_id = requested_billar_id
+                and m.role = 'admin'
+          )
+          or public.has_staff_module_access(
+              requested_billar_id, 'personal_account_view_all'
+          )
+          or not exists (
+              select 1 from public.personal_customer_accounts a
+              where a.billar_id = requested_billar_id
+                and a.client_key = 'client:' || c.client_id
+                and jsonb_array_length(a.items) > 0
+                and a.actor_id is distinct from actor
+          )
+      );
 
     select coalesce(jsonb_agg(jsonb_build_object(
         'client_key', a.client_key,

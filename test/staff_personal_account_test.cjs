@@ -113,7 +113,7 @@ test('personal account is scoped, validates prices and never charges or changes 
       'utf8',
     );
     const legacySql = sql.replace(
-      /'stock', case[\s\S]*?end,\r?\n\s*'image_path'/,
+      /'stock',[\s\S]*?\r?\n\s*'image_path'/,
       "'stock', p.stock,\n        'image_path'",
     );
     assert.notEqual(legacySql, sql);
@@ -132,6 +132,28 @@ test('personal account is scoped, validates prices and never charges or changes 
     );
     await db.exec(promoStockFix);
     await db.exec(promoStockFix);
+    const clientVisibilityFix = fs.readFileSync(
+      path.join(
+        __dirname,
+        '..',
+        'supabase',
+        'staff_personal_client_visibility_fix.sql',
+      ),
+      'utf8',
+    );
+    await db.exec(clientVisibilityFix);
+    await db.exec(clientVisibilityFix);
+    const stockReservationFix = fs.readFileSync(
+      path.join(
+        __dirname,
+        '..',
+        'supabase',
+        'staff_personal_stock_reservation_fix.sql',
+      ),
+      'utf8',
+    );
+    await db.exec(stockReservationFix);
+    await db.exec(stockReservationFix);
     assert.equal(
       (await db.query("select has_function_privilege('anon', 'public.staff_personal_account_read(text)', 'EXECUTE') as allowed")).rows[0].allowed,
       false,
@@ -214,6 +236,48 @@ test('personal account is scoped, validates prices and never charges or changes 
       account.actor_id,
       '00000000-0000-4000-8000-000000000001',
     );
+    const ownerView = (
+      await db.query("select public.staff_personal_account_read('A') as data")
+    ).rows[0].data;
+    assert.deepEqual(ownerView.clients.map((item) => item.client_id), [clientId]);
+    assert.deepEqual(
+      ownerView.accounts.map((item) => item.client_key),
+      [accountKey],
+    );
+    await db.exec(`select set_config(
+      'request.jwt.claim.sub',
+      '00000000-0000-4000-8000-000000000002',
+      false
+    );`);
+    const otherStaffView = (
+      await db.query("select public.staff_personal_account_read('A') as data")
+    ).rows[0].data;
+    assert.deepEqual(otherStaffView.clients, []);
+    assert.deepEqual(otherStaffView.accounts, []);
+    assert.equal(
+      otherStaffView.products.find((item) => item.id === 1).stock,
+      9,
+      'other staff sees stock reserved by the hidden personal account',
+    );
+    await assert.rejects(
+      db.query(
+        'select public.staff_personal_save_account($1,$2,$3,$4::jsonb)',
+        [
+          'A',
+          accountKey,
+          'Juan',
+          JSON.stringify([
+            { product_id: 1, product_name: 'Agua', price: 12, quantity: 2 },
+          ]),
+        ],
+      ),
+      /pertenece a otro personal/i,
+    );
+    await db.exec(`select set_config(
+      'request.jwt.claim.sub',
+      '00000000-0000-4000-8000-000000000001',
+      false
+    );`);
     await db.exec('reset role');
     assert.equal(
       (
@@ -234,6 +298,24 @@ test('personal account is scoped, validates prices and never charges or changes 
       'select public.staff_personal_save_account($1,$2,$3,$4::jsonb)',
       ['A', accountKey, 'Juan', '[]'],
     );
+    await db.exec(`select set_config(
+      'request.jwt.claim.sub',
+      '00000000-0000-4000-8000-000000000002',
+      false
+    );`);
+    const releasedStock = (
+      await db.query("select public.staff_personal_account_read('A') as data")
+    ).rows[0].data;
+    assert.equal(
+      releasedStock.products.find((item) => item.id === 1).stock,
+      10,
+      'removing the final item releases the stock reservation',
+    );
+    await db.exec(`select set_config(
+      'request.jwt.claim.sub',
+      '00000000-0000-4000-8000-000000000001',
+      false
+    );`);
     await db.query(
       'select public.staff_personal_save_account($1,$2,$3,$4::jsonb)',
       [
