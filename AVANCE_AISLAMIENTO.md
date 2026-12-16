@@ -1,14 +1,198 @@
 # Avance: aislamiento por cuenta y sincronización
 
-Actualizado: 14 de diciembre de 2026, 23:24 CST.
+## Inicio exacto para la próxima sesión (15/12/26, 23:20 CST)
+
+**Frase para retomar:** «Continuar recuperación segura de COCA-ADOBADA en
+Redmi y después reservas globales; leer inicio de AVANCE_AISLAMIENTO».
+Empezar aquí, no por roles ni por una nueva interfaz. Revisar también el
+estado de Git y los cambios guardados antes de editar; no rehacer lo que ya
+está implementado ni tratar lo simulado como validación en teléfonos.
+
+**Prioridad 1: regresión de promociones.**
+
+1. La promoción real COCA-ADOBADA está activa en el Redmi pero, según la
+   lectura local de solo consulta, no tiene componentes en esa base. En la
+   lectura remota conservaba una COCA COLA y unas SABRITAS ADOBADAS. No
+   inventar componentes ni concluir que una lista no vacía está completa.
+2. El cálculo introducido en `dfabffd` puede bloquear Mesa y Cuenta personal
+   al encontrar esa promoción sin componentes. La descarga normal no trae
+   `promo_items`; es una causa plausible, no está demostrado cómo se perdieron.
+   La protección de cobro nueva evita guardar una venta sin componentes, pero
+   no recupera los datos ni repara el Redmi por sí sola.
+3. La recuperación atómica está preparada en `ProductRepository` y probada
+   únicamente con respuestas simuladas. El indicador
+   `OWNER_ATOMIC_PROMO_SYNC` está desactivado por defecto: **no activarlo ni
+   distribuirlo y no aplicar `supabase/owner_promo_atomic_partial.sql`**.
+   Las versiones instaladas escriben producto y componentes por separado; las
+   políticas del borrador pueden bloquearlas. Antes se requiere coordinar
+   versiones y permisos, migrar pendientes heredados sin sobrescribirlos,
+   resolver conflictos visiblemente, revisar rutas de administrador y
+   personal, errores de carga, imágenes y red conectada sin servidor; probar
+   concurrencia en PostgreSQL aislado real.
+4. No cobrar, cerrar ni editar la Mesa 1 Pool observada: tenía cronómetro e
+   importe elevados y no se sabe si es real o de prueba. Consultar al usuario
+   antes de alterar esa cuenta. No borrar datos ni reinstalar desde cero.
+
+**Prioridad 2: reservas globales**, después de encaminar la recuperación sin
+regresiones. La existencia completa en Mesas/Comandas mientras se consume en
+Cuenta personal **no es el resultado final correcto**. El borrador
+`supabase/staff_global_stock_partial.sql` no está integrado ni desplegado.
+Faltan crear, editar, quitar, cancelar y cobrar desde todos los módulos,
+reserva atómica ante concurrencia, actualización, reconciliación offline,
+conflictos visibles y prevención de doble descuento. Reservar al agregar;
+solo los carritos abandonados de Venta rápida vencen tras 15 minutos. Mesas,
+comandas y cuentas personales no vencen por tiempo. Los borradores offline
+son provisionales y deben validarse al reconectar conservando conflictos.
+No usar producción para ensayos destructivos ni desplegar el borrador.
+
+**Qué quedó y no se debe confundir con lo pendiente:**
+
+- Hay correcciones locales para mostrar existencias de promociones y cajas
+  en las pantallas originales, y una protección transaccional de cobro.
+  No cambiar la interfaz de administración por pantallas alternativas ni
+  modificar permisos ajenos a esta tarea.
+- Pasaron pruebas simuladas de recuperación, cola, cálculo y visualización
+  de Cuenta personal, además del análisis Dart dirigido. En la prueba de
+  pantalla: 18 Coca, 20 Adobadas y 4 Coca reservadas dan 14 promociones y
+  2 cajas de seis; al liberar, 18 y 3. PGlite no sustituye concurrencia real.
+  La primera ejecución nueva de pantalla falló por plugins sin simular; se
+  corrigieron los mocks y después pasó con y sin indicador experimental.
+- La prueba de integración de personal pasó antes, pero una ejecución
+  posterior falló en Kardex a las 23:17: el dato simulado suma una hora al
+  inicio del rango y cae fuera del día. Es un problema de esa prueba pendiente
+  de corregir y repetir, no prueba de que la promoción o los teléfonos
+  funcionen. No empezar mañana por ese fallo secundario.
+- Comandos dirigidos ya usados: `flutter test --no-pub
+  test/owner_promo_download_test.dart test/owner_promo_sync_test.dart`,
+  `flutter test --no-pub --dart-define=OWNER_ATOMIC_PROMO_SYNC=true
+  test/owner_promo_sync_test.dart` y `flutter test --no-pub
+  test/personal_account_stock_display_test.dart`, este último también con
+  el indicador experimental para la prueba simulada. Son pruebas locales,
+  no autorización para distribuir esa compilación.
+- El Redmi conserva la APK piloto anterior; los cambios de esta sesión no se
+  instalaron, ni se cambió su base, ni se desplegó SQL. El A60L no estaba
+  conectado. No se confirmó físicamente la prueba de dos meseros: agregar un
+  producto a Cuenta personal, actualizar el otro teléfono, quitarlo y volver
+  a comprobar cliente y cantidad. Tampoco repetir el cobro de la mesa.
+- Preservar `.vscode/settings.json` y `supabase/.temp/` como cambios ajenos
+  al trabajo; no incluirlos en el commit ni descartarlos. El archivo de
+  personal etiquetado en la solicitud no requiere cambios para esta tarea.
+
+## Preparación de recuperación de promociones (15/12/26)
+
+- Se preparó un indicador de compilación `OWNER_ATOMIC_PROMO_SYNC`, desactivado
+  por defecto. Cuando se habilita expresamente, todos los repositorios usan la
+  misma modalidad, incluido el repositorio que procesa la cola de reintentos.
+- En esa modalidad experimental, con conexión disponible la carga espera la
+  instantánea remota validada antes de devolver el catálogo. Sin conexión de
+  red detectada, conserva la copia local. Una falla de servidor con red
+  detectada se informa y no se reemplaza por una lista supuestamente válida;
+  falta contemplar el caso de red conectada sin acceso real al servidor.
+- Las pruebas simuladas comprueban recuperación de componentes ausentes,
+  conservación de ediciones pendientes y rechazo de respuestas inválidas.
+  Con el indicador activado, una prueba de Cuenta personal arranca con la
+  promoción sin componentes locales, los recupera desde HTTP simulado y
+  muestra su disponibilidad. La cola también se probó con el indicador
+  activado. El SQL atómico pasó su prueba aislada PGlite; eso no equivale a
+  PostgreSQL real ni a un despliegue.
+- **No activar el indicador ni desplegar el SQL todavía.** Las versiones
+  anteriores escriben promociones en pasos separados y el SQL restrictivo
+  impediría esas escrituras. Faltan coordinar versiones y permisos, resolver
+  conflictos visibles, validar imágenes y concurrencia real, revisar permisos
+  y errores de carga en todas las pantallas, incluido personal, y preparar una
+  migración segura de cambios locales pendientes. No se modificaron datos del
+  Redmi ni de Supabase, y la mesa permanece sin tocar desde herramientas.
+
+## Avance local posterior al reporte (15/12/26)
+
+- Cuenta personal administrativa muestra ahora el stock calculado con las
+  reservas locales de los componentes, en lugar de restar únicamente la
+  reserva del ID de la promoción. Las tarjetas de presentaciones en Cuenta
+  personal, Mesas/Comandas y Venta rápida muestran unidades vendibles sin
+  volver a dividir por las piezas de la caja.
+- Se agregó una protección local al registrar una venta: si una promoción no
+  tiene componentes en SQLite, se rechaza el cobro antes de guardar la venta o
+  sus movimientos. Esto no recupera los componentes y tampoco garantiza que
+  una lista no vacía sea completa.
+- Prueba de interfaz con datos simulados: 18 Coca, 20 Adobadas y 4 Coca
+  reservadas en una mesa muestran 14 promociones y 2 cajas de 6; al liberar
+  esas reservas y actualizar muestran 18 promociones y 3 cajas. También
+  pasó la prueba transaccional del rechazo de cobro, las pruebas del cálculo y
+  el flujo de personal simulado. El análisis Dart dirigido no encontró errores.
+  La prueba de informes ya existente registra avisos por Supabase sin
+  inicializar, aunque termina correctamente.
+- Una ejecución posterior de `test/staff_access_flow_test.dart` falló en
+  Kardex a las 23:17: el dato simulado suma una hora al inicio del rango y
+  queda fuera del día solicitado. No se modificaron Informes ni esa prueba;
+  falta hacerla independiente de la hora y repetirla.
+- **Todavía no está solucionado el problema del Redmi**: la descarga normal
+  no recupera los componentes. No se debe cargar automáticamente una lista
+  parcial mientras las versiones anteriores editan promociones en varias
+  operaciones separadas. Tampoco se ha completado ni desplegado la reserva
+  global; la prueba PGlite del borrador pasó, pero Docker no estaba disponible
+  y no se probaron transacciones concurrentes en PostgreSQL real.
+- Los cambios anteriores están solo en el código local, sin APK instalada ni
+  SQL desplegado. No modifican la promoción ni la mesa del usuario. Mantener
+  la mesa abierta y no repetir el cobro hasta resolver los componentes.
+
+## Reporte de pruebas: promociones y Cuenta personal (15/12/26)
+
+- El usuario confirma que ya aparecen los productos en Mesas y Comandas. No
+  confirmó todavía la prueba de reserva y liberación entre los dos meseros.
+  Ver la existencia completa en Mesas/Comandas mientras hay un consumo en
+  Cuenta personal es una limitación conocida: la reserva global entre módulos
+  sigue pendiente, no es el comportamiento final solicitado.
+- Las capturas muestran en Mesa 1 Pool un consumo de la promoción
+  COCA-ADOBADA y una pantalla roja con `Bad state: La promoción COCA-ADOBADA
+  no tiene componentes`. Cuenta personal muestra el mismo error al cargar.
+  La mesa también muestra un cronómetro y un importe elevados: no cobrar,
+  cerrar ni modificar esa cuenta sin revisar antes si es de prueba o real.
+- El usuario confirmó que las capturas son del Redmi con administrador y que
+  intentó cobrar, pero apareció el error al entrar a Mesas o Comandas y no
+  avanzó. No repetir el cobro sin revisar previamente el estado de la cuenta.
+- Diagnóstico posterior de solo lectura: en una de las bases locales del
+  Redmi la promoción existe, está activa y sincronizada, pero tiene cero
+  componentes locales. En el servidor, esa misma promoción conserva dos:
+  una COCA COLA y unas SABRITAS ADOBADAS. Se consultó solo esa promoción,
+  sin escribir; no se ha restaurado ni modificado ningún dato. La lectura
+  local fue una copia en memoria de la base, no una prueba transaccional.
+- El cálculo de componentes introducido en `dfabffd` lanza ese error cuando
+  no recibe componentes. En el flujo de administrador, Mesa calcula reservas
+  de la orden y Cuenta personal calcula las reservas antes de terminar de
+  cargar; esto explica cómo una promoción sin componentes disponibles en el
+  catálogo local puede bloquear ambas pantallas. La lectura normal descarga
+  productos, pero no sus componentes: es una causa plausible de la ausencia
+  local, aunque no se ha reconstruido cómo ocurrió en este dispositivo.
+- La descarga normal de `ProductRepository` no descarga componentes de
+  promociones; existe una descarga atómica preparada, pero está desactivada
+  y no se debe activar ni desplegar sin completar sus requisitos. Verificar
+  el origen y estado de los componentes antes de decidir una corrección:
+  no inventarlos, borrar promociones, consumos o datos, ni ignorar el error
+  usando existencias supuestas.
+- Pasaron las pruebas locales `stock_requirement_calculator_test.dart` y
+  `owner_promo_download_test.dart` (3 pruebas). La segunda usa el modo
+  atómico preparado con HTTP simulado: no demuestra que la descarga normal ni
+  el dispositivo estén correctos. Solo estaba conectado el Redmi 9 al revisar.
+  No se cambió código, SQL, datos ni APK al recibir este reporte.
+- Continuar por esta regresión y preservar la cuenta abierta. Diseñar la
+  recuperación de componentes desde servidor sin sobrescribir cambios locales
+  pendientes ni aceptar composiciones parciales de ediciones concurrentes.
+  No basta con esconder el error o habilitar el sincronizador atómico
+  incompleto. Probar carga, consumo y cobro sin duplicar operaciones antes de
+  volver a la integración global de existencias.
+
+La continuidad anterior se actualizó el 14 de diciembre de 2026, 23:32 CST.
 
 ## Continuidad prioritaria: existencias compartidas (14/12/26)
 
 **Estado real:** las dos correcciones de catálogo y reservas por producto
-idéntico en Cuenta personal están desplegadas en Supabase; las correcciones
-de cálculo local posteriores y el servidor global preparado están solo en el
-repositorio. Los dos teléfonos conservan la APK piloto instalada a las 21:40,
-anterior a esos cambios Dart. No se recompiló ni se reinstaló después. No dar
+idéntico en Cuenta personal están desplegadas en Supabase. Por solicitud del
+usuario se compiló e instaló la APK piloto actual en el Redmi 9 M2004J19C;
+`adb install -r` respondió `Success` y el SHA-256 instalado coincide con el
+APK compilado: `CCFDF04615EC7E560CF323F030D234AA1985566AD0F7A0A5460991C004BC1A1B`.
+El A60L no estaba conectado y conserva la APK anterior de las 21:40. No se
+desinstaló ni se borraron datos. La instalación no equivale a una prueba
+funcional. El servidor global preparado sigue solo en el repositorio: no dar
 por resuelto el stock entre todos los puntos de venta ni la caducidad de
 carritos; no desplegar `staff_global_stock_partial.sql` en este estado.
 
@@ -39,7 +223,7 @@ a la app. Revisar coherencia de promociones y presentaciones entre Dart y SQL.
 Probar con PostgreSQL real concurrente, y después pedir autorización para
 desplegar y actualizar la APK piloto con el script verificado.
 
-**Pruebas posibles mañana con la APK ya instalada:**
+**Pruebas posibles mañana con las APK instaladas y las correcciones del servidor:**
 
 1. Con internet, iniciar sesión en ambos teléfonos con los dos meseros. Abrir
    y actualizar Mesas de billar y Comandas en cada uno. Confirmar si aparece el

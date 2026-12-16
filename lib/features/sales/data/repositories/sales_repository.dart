@@ -135,7 +135,7 @@ class SalesRepository {
             !item.productName.startsWith('Tiempo de juego')) {
           final prodRows = await txn.query(
             'products',
-            columns: ['cost'],
+            columns: ['cost', 'is_promo'],
             where: 'id = ? AND billar_id = ?',
             whereArgs: [item.productId, billarId],
           );
@@ -143,6 +143,21 @@ class SalesRepository {
             throw SaleScopeException(
               'El producto no pertenece al billar actual o no existe.',
             );
+          }
+          if (prodRows.first['is_promo'] == 1) {
+            final components = await txn.query(
+              'promo_items',
+              columns: ['child_id'],
+              where: 'parent_id = ?',
+              whereArgs: [item.productId],
+              limit: 1,
+            );
+            if (components.isEmpty) {
+              throw SaleScopeException(
+                'La promoción ${item.productName} no tiene componentes en '
+                'este dispositivo. Revisa la promoción antes de cobrar.',
+              );
+            }
           }
           costAtSale = (prodRows.first['cost'] as num?)?.toDouble() ?? 0;
         }

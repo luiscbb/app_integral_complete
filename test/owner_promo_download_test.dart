@@ -24,7 +24,22 @@ void main() {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       const channel = MethodChannel('plugins.flutter.io/path_provider');
+      const connectivity = MethodChannel(
+        'dev.fluttercommunity.plus/connectivity',
+      );
+      const connectivityEvents = EventChannel(
+        'dev.fluttercommunity.plus/connectivity_status',
+      );
       messenger.setMockMethodCallHandler(channel, (_) async => directory.path);
+      var online = true;
+      messenger.setMockMethodCallHandler(
+        connectivity,
+        (_) async => [online ? 'wifi' : 'none'],
+      );
+      messenger.setMockStreamHandler(
+        connectivityEvents,
+        MockStreamHandler.inline(onListen: (_, _) {}),
+      );
       SharedPreferences.setMockInitialValues({'billar_id': 'A'});
       await PreferencesService().init();
       const actor = '00000000-0000-0000-0000-000000000001';
@@ -144,13 +159,27 @@ void main() {
           password: 'test',
         );
         final repo = ProductRepository(atomicPromoSync: true);
-        final first = await repo.refreshFromCloud();
+        await db.insert('products', {...child, 'is_active': 1, 'synced': 1});
+        await db.insert('products', {...promo, 'is_active': 1, 'synced': 1});
+        expect(await repo.getPromoComponents(10), isEmpty);
+        final first = await repo.getAll();
         expect(first.singleWhere((p) => p.id == 10).stock, 5);
         expect(
           (await db.query('products', where: 'id = 10')).single['price'],
           20,
         );
         expect(await repo.getPromoComponents(10), {1: 2});
+
+        online = false;
+        invalidResponse = true;
+        expect(
+          (await repo.getAll()).singleWhere((p) => p.id == 10).stock,
+          5,
+        );
+        online = true;
+        await expectLater(repo.getAll(), throwsStateError);
+        expect(await repo.getPromoComponents(10), {1: 2});
+        invalidResponse = false;
 
         promo['stock_revision'] = 2;
         promo['price'] = 30;
@@ -290,6 +319,8 @@ void main() {
         await Supabase.instance.dispose();
         mock.close();
         messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(connectivity, null);
+        messenger.setMockStreamHandler(connectivityEvents, null);
         await directory.delete(recursive: true);
       }
     },

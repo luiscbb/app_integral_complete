@@ -537,6 +537,47 @@ void main() {
           'name': 'PROMO',
           'is_promo': 1,
         });
+        final salesBeforeMissingPromo = await db.query('sales_history');
+        final movementsBeforeMissingPromo = await db.query(
+          'inventory_movements',
+        );
+        await expectLater(
+          salesRepo.saveSale(
+            items: [
+              SaleItemEntity(
+                productId: 51,
+                productName: 'PRODUCTO 51',
+                price: 10,
+              ),
+              SaleItemEntity(
+                productId: 54,
+                productName: 'PROMO',
+                price: 10,
+              ),
+            ],
+            total: 20,
+            paid: 20,
+            paymentMethod: 'Efectivo',
+            saleType: 'Comanda: Mesa A',
+            origin: SaleOrigin.dineIn,
+            tableId: 70,
+          ),
+          throwsA(
+            isA<SaleScopeException>().having(
+              (error) => error.message,
+              'message',
+              contains('no tiene componentes'),
+            ),
+          ),
+        );
+        expect(
+          await db.query('sales_history'),
+          hasLength(salesBeforeMissingPromo.length),
+        );
+        expect(
+          await db.query('inventory_movements'),
+          hasLength(movementsBeforeMissingPromo.length),
+        );
         await db.insert('promo_items', {
           'parent_id': 54,
           'child_id': 51,

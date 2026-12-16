@@ -1392,9 +1392,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                               itemBuilder: (context, index) {
                                 final product = products[index];
                                 final quantity = _quantityFor(product.id);
-                                final reserved =
-                                    _reservedStock[product.id] ?? 0;
-                                final stockAvailable = product.stock - reserved;
+                                final stockAvailable = _availableStock(product);
                                 final shownStock =
                                     stockAvailable < 0 ? 0.0 : stockAvailable;
                                 return GestureDetector(
@@ -1406,7 +1404,9 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                                     product: product.copyWith(
                                       stock: shownStock,
                                     ),
-                                    stockIsSaleUnits: widget.staffIntegration,
+                                    stockIsSaleUnits:
+                                        widget.staffIntegration ||
+                                        product.parentId != null,
                                     quantity: quantity,
                                     onAdd:
                                         _canConsume

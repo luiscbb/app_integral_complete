@@ -837,6 +837,7 @@ class _QuickSalePageState extends State<QuickSalePage> {
                         onAdd: isBlocked ? () {} : () => _add(p),
                         onRemove: () => _remove(p.id!),
                         showButtons: true,
+                        stockIsSaleUnits: p.parentId != null,
                         allowOutOfStock: _allowNegativeStock,
                       ),
                     ),

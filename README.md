@@ -83,6 +83,11 @@ con solicitudes idempotentes para ventas y compras del administrador. El
 cliente modificado ya depende de estas funciones, pero el borrador aún no está
 validado ni desplegado: no debe ejecutarse ni distribuirse el cliente todavía.
 Sin las funciones, las ventas y compras quedan pendientes de sincronización.
+La recuperación atómica de promociones es experimental y permanece desactivada
+por defecto. No compilar ni distribuir con `OWNER_ATOMIC_PROMO_SYNC=true`, ni
+aplicar `owner_promo_atomic_partial.sql`, hasta coordinar todas las versiones
+instaladas, migrar y probar las escrituras y validar el despliegue. El SQL
+borrador bloquearía las ediciones de promociones de los clientes anteriores.
 Las consultas `owner_sync_schema_diagnostic.sql` y
 `account_isolation_diagnostic.sql` son de solo lectura.
 `remote_security_diagnostic.sql` también es de solo lectura y muestra metadatos

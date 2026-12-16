@@ -179,11 +179,12 @@ void main() {
         (await db.query('pending_owner_promos')).single['request_id'],
         calls.first['p_request_id'],
       );
-      await ProductRepository().syncProductById(id);
+      final legacyRepo = ProductRepository(atomicPromoSync: false);
+      await legacyRepo.syncProductById(id);
       expect(legacyProductWrites, 0);
-      await expectLater(ProductRepository().archive(id), throwsStateError);
+      await expectLater(legacyRepo.archive(id), throwsStateError);
       await expectLater(
-        ProductRepository().updatePromo(
+        legacyRepo.updatePromo(
           ProductEntity(
             id: id,
             name: 'NO AUTORIZADO',
@@ -225,7 +226,8 @@ void main() {
         where: 'id = ?',
         whereArgs: [1],
       );
-      await repo.syncPendingProducts();
+      const atomicByDefault = bool.fromEnvironment('OWNER_ATOMIC_PROMO_SYNC');
+      await (atomicByDefault ? ProductRepository() : repo).syncPendingProducts();
       expect(calls, hasLength(3));
       expect(calls[2]['p_expected_revision'], 0);
       expect(calls[2]['p_product']['name'], 'PROMO EDITADA');

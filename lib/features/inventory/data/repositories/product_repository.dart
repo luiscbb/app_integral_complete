@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/database/database_helper.dart';
+import '../../../../core/services/app_services.dart';
 import '../../../../core/services/sync_service.dart';
 import '../../../../core/services/sync_session.dart';
 import '../../../../core/services/business_image_paths.dart';
@@ -13,7 +14,7 @@ import '../../domain/entities/product_entity.dart';
 import '../../domain/repositories/i_product_repository.dart';
 import 'owner_promo_outbox.dart';
 
-const _atomicPromoSyncEnabled = false;
+const _atomicPromoSyncEnabled = bool.fromEnvironment('OWNER_ATOMIC_PROMO_SYNC');
 
 typedef StockConflictSnapshot = ({
   ProductEntity product,
@@ -44,6 +45,9 @@ class ProductRepository implements IProductRepository {
     bool syncRemote = true,
     bool includeArchived = false,
   }) async {
+    if (syncRemote && _atomicPromoSync && await AppServices.connectivityService.isOnline) {
+      await _syncFromCloud();
+    }
     final db = await _db.database;
     final maps = await db.query(
       'products',
@@ -54,7 +58,7 @@ class ProductRepository implements IProductRepository {
     final base = maps.map((m) => ProductEntity.fromMap(m)).toList();
 
     // Sync en background sin bloquear la UI
-    if (syncRemote) {
+    if (syncRemote && !_atomicPromoSync) {
       _syncFromCloud().catchError((e) => debugPrint('[Sync] Background sync error: $e'));
     }
 

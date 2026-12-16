@@ -1340,7 +1340,9 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                                   }
                                                 },
                                                 showButtons: true,
-                                                stockIsSaleUnits: widget.staffAdapter != null,
+                                                stockIsSaleUnits:
+                                                    widget.staffAdapter != null ||
+                                                    p.parentId != null,
                                                 allowOutOfStock: _prefs.allowNegativeStockSales,
                                               ),
                                             );
