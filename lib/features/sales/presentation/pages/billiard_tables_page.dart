@@ -377,6 +377,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   Duration _elapsed = Duration.zero;
   DateTime? _startTime;
   late Map<String, dynamic> _staffTableData;
+  bool _resolvingStock = false;
 
   bool get _isComanda => widget.tableData['table_type'] == 'Comanda';
   String get _tableSaleType =>
@@ -882,9 +883,12 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'CONSUMO',
-                      style: TextStyle(color: Colors.white54, letterSpacing: 2, fontSize: 11),
+                    const Flexible(
+                      child: Text(
+                        'CONSUMO',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Colors.white54, letterSpacing: 2, fontSize: 11),
+                      ),
                     ),
                     Text(
                       '\$${_consumoTotal.toStringAsFixed(2)}',
@@ -1053,8 +1057,66 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     if (adapter == null) await _save();
   }
 
-  void _removeItem(int idx) {
-    if (widget.staffAdapter != null) {
+  Future<void> _removeItem(int idx) async {
+    final adapter = widget.staffAdapter;
+    if (adapter != null) {
+      if (_resolvingStock) return;
+      final rejected = (_staffTableData['service_items'] as List? ?? const [])
+          .whereType<Map>()
+          .where((item) =>
+              item['productId'] == _orders[idx].productId &&
+              item['stock_rejected'] == true &&
+              item['request_id'] is String)
+          .toList();
+      if (rejected.isNotEmpty) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Revisar consumo rechazado'),
+            content: Text(
+              'Se verificará en el servidor antes de retirar una unidad de '
+              '${_orders[idx].productName}. Los consumos confirmados no se eliminan.',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('CANCELAR')),
+              TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('VERIFICAR Y RETIRAR')),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+        setState(() => _resolvingStock = true);
+        try {
+          final updated = await adapter.removeRejectedConsumption(
+            _staffTableData,
+            rejected.first['request_id'] as String,
+          );
+          if (!mounted) return;
+          setState(() {
+            _staffTableData = updated;
+            _orders = (updated['service_items'] as List)
+                .whereType<Map>()
+                .map((item) => SaleItemEntity(
+                      productId: item['productId'] as int,
+                      productName: item['productName'] as String,
+                      price: (item['price'] as num).toDouble(),
+                      quantity: (item['quantity'] as num).toDouble(),
+                    ))
+                .toList();
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Consumo rechazado retirado tras verificar el servidor.')),
+          );
+        } on Exception catch (error) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('No se pudo retirar el consumo: $error')),
+            );
+          }
+        } finally {
+          if (mounted) setState(() => _resolvingStock = false);
+        }
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(

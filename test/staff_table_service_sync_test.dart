@@ -195,7 +195,7 @@ void main() {
 
       var db = await DatabaseHelper.instance.database;
       try {
-        expect(await db.getVersion(), 64);
+        expect(await db.getVersion(), 65);
         expect((await db.query('existing_data')).single['value'], 'preserved');
         final migrated =
             (await db.query(
@@ -206,6 +206,7 @@ void main() {
         expect(migrated['product_name'], 'Anterior');
         expect(migrated['quantity'], 2.0);
         expect(migrated['confirmed'], 0);
+        expect(migrated['stock_rejected'], 0);
         expect(migrated['late'], 0);
         var outbox = StaffTableServiceOutbox(db, requireSession);
         var sync = StaffTableServiceSync(client, outbox);

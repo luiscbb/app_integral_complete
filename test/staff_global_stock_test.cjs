@@ -132,6 +132,24 @@ test('global stock requirements share promo and presentation components', async 
       )).rows[0].allowed,
       false,
     );
+    assert.equal(
+      (await db.query(
+        `select has_function_privilege(
+           'anon',
+           'public.staff_table_cancel_unconfirmed_consumption(uuid,text,uuid,text,bigint,text,double precision,double precision,timestamptz)',
+           'execute'
+         ) as allowed`,
+      )).rows[0].allowed,
+      false,
+    );
+    assert.equal(
+      (await db.query(
+        `select has_table_privilege(
+           'authenticated', 'public.staff_table_consumption_cancellations', 'select'
+         ) as allowed`,
+      )).rows[0].allowed,
+      false,
+    );
 
     const promo = await db.query(
       `select * from public.staff_stock_requirements('B', 3, 1) order by product_id`,
@@ -231,6 +249,13 @@ test('global stock requirements share promo and presentation components', async 
          ) as data`,
         [id, serviceId, tableType, quantity],
       )).rows[0].data;
+    const cancelConsumption = async (id, serviceId, tableType, quantity) =>
+      (await db.query(
+        `select public.staff_table_cancel_unconfirmed_consumption(
+           $1,'B',$2,$3,3,'Promo 1+1',$4,1,'2026-01-01T00:00:00Z'::timestamptz
+         ) as data`,
+        [id, serviceId, tableType, quantity],
+      )).rows[0].data;
     const firstItem = '30000000-0000-0000-0000-000000000003';
     const nextItem = '30000000-0000-0000-0000-000000000004';
     const confirmed = await addConsumption(firstItem, activeService, 'Billar', 2);
@@ -242,6 +267,28 @@ test('global stock requirements share promo and presentation components', async 
     await assert.rejects(
       addConsumption(nextItem, activeService, 'Billar', 9),
       /Existencias insuficientes/,
+    );
+    assert.equal(
+      (await cancelConsumption(firstItem, activeService, 'Billar', 2)).status,
+      'confirmed',
+    );
+    const cancelled = await cancelConsumption(nextItem, activeService, 'Billar', 9);
+    assert.equal(cancelled.status, 'cancelled');
+    assert.deepEqual(await cancelConsumption(nextItem, activeService, 'Billar', 9), cancelled);
+    await assert.rejects(
+      cancelConsumption(nextItem, activeService, 'Billar', 8),
+      /identificador de consumo ya fue utilizado/,
+    );
+    assert.equal(
+      (await db.query(
+        `select quantity from public.staff_table_consumption_cancellations where request_id = $1`,
+        [nextItem],
+      )).rows[0].quantity,
+      9,
+    );
+    await assert.rejects(
+      addConsumption(nextItem, activeService, 'Billar', 1),
+      /consumo fue retirado tras revisión/,
     );
     assert.equal(
       (await db.query(`select count(*)::int as n from public.staff_table_service_consumptions`))
@@ -267,6 +314,10 @@ test('global stock requirements share promo and presentation components', async 
     await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [actorTwo]);
     await assert.rejects(
       addConsumption(firstItem, activeService, 'Billar', 2),
+      /servicio no está disponible/,
+    );
+    await assert.rejects(
+      cancelConsumption(nextItem, activeService, 'Billar', 9),
       /servicio no está disponible/,
     );
     await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [actorOne]);

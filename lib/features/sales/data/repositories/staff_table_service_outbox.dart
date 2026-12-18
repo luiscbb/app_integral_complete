@@ -28,6 +28,7 @@ class StaffTableConsumption {
     required this.price,
     required this.recordedAt,
     required this.confirmed,
+    required this.stockRejected,
     required this.late,
   });
 
@@ -39,6 +40,7 @@ class StaffTableConsumption {
   final double price;
   final DateTime recordedAt;
   final bool confirmed;
+  final bool stockRejected;
   final bool late;
 }
 
@@ -86,6 +88,7 @@ class StaffTableServiceOutbox {
     final price = row['price'];
     final recorded = row['recorded_at'];
     final confirmed = row['confirmed'];
+    final stockRejected = row['stock_rejected'];
     final late = row['late'];
     if (id is! String ||
         !_uuid.hasMatch(id) ||
@@ -105,6 +108,8 @@ class StaffTableServiceOutbox {
         recorded is! String ||
         DateTime.tryParse(recorded) == null ||
         (confirmed != 0 && confirmed != 1) ||
+        (stockRejected != 0 && stockRejected != 1) ||
+        (stockRejected == 1 && confirmed == 1) ||
         (late != 0 && late != 1) ||
         (late == 1 && confirmed != 1)) {
       throw const FormatException('El consumo guardado no es válido.');
@@ -118,6 +123,7 @@ class StaffTableServiceOutbox {
       price: price.toDouble(),
       recordedAt: DateTime.parse(recorded),
       confirmed: confirmed == 1,
+      stockRejected: stockRejected == 1,
       late: late == 1,
     );
   }
@@ -376,7 +382,7 @@ class StaffTableServiceOutbox {
           if (itemRow['confirmed'] == 0) {
             await txn.update(
               'staff_table_service_consumptions',
-              {'confirmed': 1},
+              {'confirmed': 1, 'stock_rejected': 0},
               where: 'request_id = ? AND actor_id = ? AND billar_id = ?',
               whereArgs: [requestId, session.actorId, session.billarId],
             );
@@ -410,6 +416,59 @@ class StaffTableServiceOutbox {
     );
     requireSession(session);
     return List.unmodifiable(rows.map(_readConsumption));
+  }
+
+  Future<void> markStockRejected(
+    SyncSession session,
+    StaffTableConsumption consumption,
+  ) async {
+    requireSession(session);
+    await database.transaction((txn) async {
+      requireSession(session);
+      final changed = await txn.update(
+        'staff_table_service_consumptions',
+        {'stock_rejected': 1},
+        where:
+            'request_id = ? AND service_id = ? AND actor_id = ? '
+            'AND billar_id = ? AND confirmed = 0',
+        whereArgs: [
+          consumption.requestId,
+          consumption.serviceId,
+          session.actorId,
+          session.billarId,
+        ],
+      );
+      if (changed != 1) {
+        throw StateError('El consumo local cambió durante la revisión.');
+      }
+      requireSession(session);
+    });
+  }
+
+  Future<void> removeRejected(
+    SyncSession session,
+    StaffTableConsumption consumption,
+  ) async {
+    requireSession(session);
+    await database.transaction((txn) async {
+      requireSession(session);
+      final removed = await txn.delete(
+        'staff_table_service_consumptions',
+        where:
+            'request_id = ? AND service_id = ? AND actor_id = ? '
+            'AND billar_id = ? AND confirmed = 0 AND stock_rejected = 1',
+        whereArgs: [
+          consumption.requestId,
+          consumption.serviceId,
+          session.actorId,
+          session.billarId,
+        ],
+      );
+      if (removed != 1) {
+        throw StateError('El consumo local cambió durante la revisión.');
+      }
+      requireSession(session);
+    });
   }
 
   Future<StaffTableConsumption> addConsumption({
@@ -481,6 +540,7 @@ class StaffTableServiceOutbox {
         'price': price,
         'recorded_at': timestamp,
         'confirmed': 0,
+        'stock_rejected': 0,
         'late': 0,
       };
       await txn.insert('staff_table_service_consumptions', row);
@@ -609,7 +669,7 @@ class StaffTableServiceOutbox {
       }
       await txn.update(
         'staff_table_service_consumptions',
-        {'confirmed': 1, 'late': late ? 1 : 0},
+        {'confirmed': 1, 'stock_rejected': 0, 'late': late ? 1 : 0},
         where: 'request_id = ? AND actor_id = ? AND billar_id = ?',
         whereArgs: [consumption.requestId, session.actorId, session.billarId],
       );

@@ -1,5 +1,40 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Revisión manual de consumos rechazados: continuación
+
+- El usuario eligió **revisión manual** cuando el servidor rechaza un consumo
+  por falta de existencias: no reintentar automáticamente y permitir retirarlo
+  únicamente después de verificar el servidor.
+- Implementación local: SQLite versión 65 conserva `stock_rejected` en cada
+  consumo rechazado con `PST04`, incluso al reabrir el adaptador. La
+  sincronización omite esos consumos y la pantalla original muestra el
+  aviso. Desde el botón de quitar se solicita confirmación y se verifica en
+  línea: si el servidor ya confirmó, no se elimina; si no hay conexión o la
+  respuesta es inválida, se conserva. Al confirmar la retirada se guarda en
+  el servidor experimental una marca durable con identificación, producto,
+  cantidad, precio y fecha; un reintento posterior de ese UUID no lo inserta.
+  La marca y el registro de consumos usan bloqueos coordinados por negocio y
+  solicitud. Ningún consumo confirmado se elimina mediante esta operación.
+- Se probó la pantalla de Mesa con transporte simulado, rechazo persistente
+  y sin reintento al actualizar, una nueva instancia del adaptador,
+  desconexión, respuesta inválida, consumo ya confirmado y retirada.
+  PGlite probó idempotencia, permisos, auditoría y rechazo de reenvío. Estas
+  pruebas no demuestran concurrencia real ni funcionamiento en teléfonos.
+- Correcciones durante esta fase: inicialmente faltaba inicializar la nueva
+  columna al construir un consumo en memoria; las pruebas fallaron y se
+  corrigió. Dos pruebas de migración usaban bases parciales sin tabla de
+  consumos; la migración ahora crea las tablas si faltan antes de agregar la
+  columna. Al probar la pantalla, el total desbordaba 0.5 píxeles y se hizo
+  flexible solo su etiqueta. Se repitieron 37 pruebas Flutter y pasaron.
+- **Todavía no desplegar ni instalar para probar reservas globales.** La RPC
+  de retirada y su tabla son experimentales; deben desplegarse junto con el
+  reemplazo de consumo y el bloqueo global, después de resolver escrituras
+  administrativas, catálogos, cobros/cancelaciones, servicios en conflicto y
+  consumos tardíos, y comprobar concurrencia en PostgreSQL real. El comportamiento
+  anterior descrito más abajo, que reintentaba `PST04`, fue sustituido por la
+  decisión de revisión manual. No se cambiaron promociones, cuentas del servidor
+  ni las APK instaladas.
+
 ## Reservas globales: consumos de personal y avisos, continuación del 17/12
 
 - **Continuar aquí:** completar conciliación de consumos pendientes y conectar

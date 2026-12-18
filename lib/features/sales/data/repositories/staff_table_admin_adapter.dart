@@ -51,6 +51,19 @@ class StaffTableAdminAdapter {
   bool get canViewAll => allowedModules.contains(viewAllPermission);
   List<ProductEntity> get products => _products;
 
+  static const _stockReviewMessage =
+      'Hay consumos rechazados por falta de existencia (código PST04). '
+      'Requieren revisión manual y no se reintentarán automáticamente.';
+
+  void _reportStockReview() {
+    if (catalogMessage?.contains(_stockReviewMessage) != true) {
+      catalogMessage = [
+        if (catalogMessage != null) catalogMessage!,
+        _stockReviewMessage,
+      ].join('\n');
+    }
+  }
+
   void _reportPendingSync(Object error, StackTrace stackTrace) {
     log(
       'No se pudo confirmar el servicio o consumo',
@@ -58,6 +71,10 @@ class StaffTableAdminAdapter {
       stackTrace: stackTrace,
     );
     final code = error is PostgrestException ? error.code : null;
+    if (code == 'PST04') {
+      _reportStockReview();
+      return;
+    }
     final message =
         'Hay servicios o consumos guardados en este teléfono sin confirmar'
         '${code == null ? '' : ' (código $code)'}. '
@@ -234,7 +251,14 @@ class StaffTableAdminAdapter {
         }
       }
     }
-    return _merge(visible, await _outbox!.drafts(session));
+    final currentDrafts = await _outbox!.drafts(session);
+    for (final draft in currentDrafts.where((draft) => draft.tableType == tableType)) {
+      if ((await _outbox!.consumptions(session, draft.id)).any((item) => item.stockRejected)) {
+        _reportStockReview();
+        break;
+      }
+    }
+    return _merge(visible, currentDrafts);
   }
 
   Future<StaffTableVisibilitySnapshot> _cached(SyncSession session) async {
@@ -289,6 +313,7 @@ class StaffTableAdminAdapter {
           'price': item.price,
           'recorded_at': item.recordedAt.toIso8601String(),
           'late': item.late,
+          'stock_rejected': item.stockRejected,
         };
       }
       final merged = {
@@ -399,6 +424,7 @@ class StaffTableAdminAdapter {
       if (error.code != 'PST04') rethrow;
     }
     final pendingItems = await _outbox!.consumptions(session, serviceId);
+    final savedItem = pendingItems.singleWhere((saved) => saved.requestId == item.requestId);
     final items = List<Map<String, dynamic>>.from(
       (current['service_items'] as List? ?? const []).whereType<Map>().map(
         Map<String, dynamic>.from,
@@ -411,6 +437,7 @@ class StaffTableAdminAdapter {
       'price': item.price,
       'recorded_at': item.recordedAt.toIso8601String(),
       'late': state.state == 'closed',
+      'stock_rejected': savedItem.stockRejected,
     });
     return _normalized({
       ...current,
@@ -419,6 +446,48 @@ class StaffTableAdminAdapter {
       '_local_draft_state': state.state,
       '_has_pending_consumption':
           state.state == 'pending' || pendingItems.any((item) => !item.confirmed),
+    });
+  }
+
+  Future<Map<String, dynamic>> removeRejectedConsumption(
+    Map<String, dynamic> table,
+    String requestId,
+  ) async {
+    await _initialize();
+    if (!canConsume) throw StateError('No tienes permiso para revisar consumos.');
+    final session = _session!;
+    final serviceId = table['_pending_service_id'] ?? table['service_id'];
+    if (serviceId is! String) throw StateError('El servicio no está disponible.');
+    final matches = (await _outbox!.consumptions(session, serviceId))
+        .where((item) => item.requestId == requestId && item.stockRejected)
+        .toList();
+    if (matches.length != 1) {
+      throw StateError('El consumo ya no está pendiente de revisión.');
+    }
+    if (!await _sync!.cancelRejectedConsumption(session, matches.single, tableType)) {
+      throw StateError('El servidor ya confirmó el consumo. Actualiza la pantalla.');
+    }
+    final remaining = await _outbox!.consumptions(session, serviceId);
+    var hasReview = false;
+    for (final draft in (await _outbox!.drafts(session)).where((draft) => draft.tableType == tableType)) {
+      if ((await _outbox!.consumptions(session, draft.id)).any((item) => item.stockRejected)) {
+        hasReview = true;
+        break;
+      }
+    }
+    if (!hasReview && catalogMessage != null) {
+      final messages = catalogMessage!.split('\n')..remove(_stockReviewMessage);
+      catalogMessage = messages.isEmpty ? null : messages.join('\n');
+    }
+    final items = (table['service_items'] as List? ?? const [])
+        .whereType<Map>()
+        .where((item) => item['request_id'] != requestId)
+        .map(Map<String, dynamic>.from)
+        .toList();
+    return _normalized({
+      ...table,
+      'service_items': items,
+      '_has_pending_consumption': remaining.any((item) => !item.confirmed),
     });
   }
 }

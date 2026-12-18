@@ -54,7 +54,9 @@ class StaffTableServiceSync {
       throw StateError('El servicio no puede sincronizarse.');
     }
     final items = await outbox.consumptions(session, draft.id);
-    for (final item in items.where((item) => !item.confirmed)) {
+    for (final item in items.where(
+      (item) => !item.confirmed && !item.stockRejected,
+    )) {
       draft = await synchronizeConsumption(session, item, draft.tableType);
     }
     return draft;
@@ -68,22 +70,69 @@ class StaffTableServiceSync {
     if (tableType != 'Billar' && tableType != 'Comanda') {
       throw ArgumentError('El tipo de servicio no es válido.');
     }
-    final receipt = await _invoke(session, 'staff_table_add_consumption', {
-      'requested_request_id': consumption.requestId,
-      'requested_billar_id': session.billarId,
-      'requested_service_id': consumption.serviceId,
-      'requested_table_type': tableType,
-      'requested_product_id': consumption.productId,
-      'requested_product_name': consumption.productName,
-      'requested_quantity': consumption.quantity,
-      'requested_price': consumption.price,
-      'requested_recorded_at':
-          consumption.recordedAt.toUtc().toIso8601String(),
-    });
+    if (consumption.stockRejected) {
+      throw StateError('El consumo requiere revisión manual.');
+    }
+    Map<dynamic, dynamic> receipt;
+    try {
+      receipt = await _invoke(session, 'staff_table_add_consumption', {
+        'requested_request_id': consumption.requestId,
+        'requested_billar_id': session.billarId,
+        'requested_service_id': consumption.serviceId,
+        'requested_table_type': tableType,
+        'requested_product_id': consumption.productId,
+        'requested_product_name': consumption.productName,
+        'requested_quantity': consumption.quantity,
+        'requested_price': consumption.price,
+        'requested_recorded_at':
+            consumption.recordedAt.toUtc().toIso8601String(),
+      });
+    } on PostgrestException catch (error) {
+      if (error.code == 'PST04') {
+        await outbox.markStockRejected(session, consumption);
+      }
+      rethrow;
+    }
     return outbox.confirmConsumption(
       session: session,
       consumption: consumption,
       receipt: receipt,
     );
+  }
+
+  Future<bool> cancelRejectedConsumption(
+    SyncSession session,
+    StaffTableConsumption consumption,
+    String tableType,
+  ) async {
+    if (!consumption.stockRejected || consumption.confirmed ||
+        (tableType != 'Billar' && tableType != 'Comanda')) {
+      throw StateError('El consumo no está disponible para esta revisión.');
+    }
+    final receipt = await _invoke(
+      session,
+      'staff_table_cancel_unconfirmed_consumption',
+      {
+        'requested_request_id': consumption.requestId,
+        'requested_billar_id': session.billarId,
+        'requested_service_id': consumption.serviceId,
+        'requested_table_type': tableType,
+        'requested_product_id': consumption.productId,
+        'requested_product_name': consumption.productName,
+        'requested_quantity': consumption.quantity,
+        'requested_price': consumption.price,
+        'requested_recorded_at': consumption.recordedAt.toUtc().toIso8601String(),
+      },
+    );
+    if (receipt['request_id'] != consumption.requestId ||
+        receipt['service_id'] != consumption.serviceId ||
+        receipt['billar_id'] != session.billarId ||
+        receipt['actor_id'] != session.actorId ||
+        !const {'confirmed', 'cancelled'}.contains(receipt['status'])) {
+      throw const FormatException('La respuesta de revisión no es válida.');
+    }
+    if (receipt['status'] == 'confirmed') return false;
+    await outbox.removeRejected(session, consumption);
+    return true;
   }
 }

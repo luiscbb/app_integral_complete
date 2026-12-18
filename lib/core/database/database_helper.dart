@@ -369,7 +369,7 @@ class DatabaseHelper {
     final path = await _databasePath(filePath);
     return await openDatabase(
       path,
-      version: 64,
+      version: 65,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
       singleInstance: singleInstance,
@@ -1056,6 +1056,14 @@ class DatabaseHelper {
       await _addProviderPaymentTerms(db);
       await _addPurchasePaymentTerms(db);
     }
+    if (oldV < 65) {
+      await _createStaffTableServiceDrafts(db);
+      if (!await _hasColumn(db, 'staff_table_service_consumptions', 'stock_rejected')) {
+        await db.execute(
+          'ALTER TABLE staff_table_service_consumptions ADD COLUMN stock_rejected INTEGER NOT NULL DEFAULT 0 CHECK (stock_rejected IN (0, 1))',
+        );
+      }
+    }
   }
 
   Future<void> _addPurchasePaymentTerms(Database db) async {
@@ -1400,6 +1408,7 @@ class DatabaseHelper {
         price REAL NOT NULL,
         recorded_at TEXT NOT NULL,
         confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1)),
+        stock_rejected INTEGER NOT NULL DEFAULT 0 CHECK (stock_rejected IN (0, 1)),
         late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1))
       )
     ''');

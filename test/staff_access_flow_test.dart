@@ -13,6 +13,7 @@ import 'package:app_integral_complete/features/home/presentation/pages/staff_hom
 import 'package:app_integral_complete/features/home/presentation/widgets/home_header.dart';
 import 'package:app_integral_complete/core/widgets/module_card.dart';
 import 'package:app_integral_complete/features/inventory/presentation/pages/inventory_page.dart';
+import 'package:app_integral_complete/features/inventory/presentation/widgets/product_sale_card.dart';
 import 'package:app_integral_complete/features/quick_sale/presentation/pages/quick_sale_page.dart';
 import 'package:app_integral_complete/features/purchases/presentation/pages/purchases_page.dart';
 import 'package:app_integral_complete/features/reports/presentation/pages/reports_page.dart';
@@ -96,6 +97,7 @@ void main() {
       var serviceOpenCalls = 0;
       var serviceConsumptionCalls = 0;
       var rejectTableConsumption = false;
+      var cancellationResponse = 'confirmed';
       var conflictListCalls = 0;
       var conflictConsumptionCalls = 0;
       var openingReviewCalls = 0;
@@ -362,6 +364,19 @@ void main() {
             'recorded_at': item['recorded_at'],
             'service_state': 'active',
             'late': false,
+          };
+        } else if (request.url.path ==
+            '/rest/v1/rpc/staff_table_cancel_unconfirmed_consumption') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          if (cancellationResponse == 'offline') {
+            throw http.ClientException('Sin conexión');
+          }
+          data = {
+            'request_id': body['requested_request_id'],
+            'service_id': body['requested_service_id'],
+            'billar_id': 'A',
+            'actor_id': actor,
+            'status': cancellationResponse,
           };
         } else if (request.url.path == '/rest/v1/rpc/staff_table_conflicts') {
           conflictListCalls++;
@@ -781,19 +796,53 @@ void main() {
           final localDb = await DatabaseHelper.instance.database;
           var saved = await localDb.query('staff_table_service_consumptions');
           expect(saved.single['confirmed'], 0);
+          expect(saved.single['stock_rejected'], 1);
 
+          final callsBeforeRefresh = serviceConsumptionCalls;
           final pendingTable = (await tableAdapter.load()).single;
           expect(pendingTable['_has_pending_consumption'], isTrue);
           expect(tableAdapter.catalogMessage, contains('PST04'));
           saved = await localDb.query('staff_table_service_consumptions');
           expect(saved.single['confirmed'], 0);
+          expect(serviceConsumptionCalls, callsBeforeRefresh);
+          final reopenedAdapter = StaffTableAdminAdapter(
+            tableType: 'Billar',
+            allowedModules: {
+              StaffModule.billiardTablesOpen,
+              StaffModule.billiardTablesConsume,
+            },
+          );
+          await reopenedAdapter.load();
+          expect(reopenedAdapter.catalogMessage, contains('PST04'));
+          expect(serviceConsumptionCalls, callsBeforeRefresh);
 
           rejectTableConsumption = false;
-          final confirmedTable = (await tableAdapter.load()).single;
+          final requestId = saved.single['request_id'] as String;
+          cancellationResponse = 'offline';
+          await expectLater(
+            tableAdapter.removeRejectedConsumption(pendingTable, requestId),
+            throwsA(isA<http.ClientException>()),
+          );
+          cancellationResponse = 'confirmed';
+          await expectLater(
+            tableAdapter.removeRejectedConsumption(pendingTable, requestId),
+            throwsA(isA<StateError>()),
+          );
+          cancellationResponse = 'invalid';
+          await expectLater(
+            tableAdapter.removeRejectedConsumption(pendingTable, requestId),
+            throwsA(isA<FormatException>()),
+          );
+          saved = await localDb.query('staff_table_service_consumptions');
+          expect(saved.single['stock_rejected'], 1);
+          cancellationResponse = 'cancelled';
+          final confirmedTable = await tableAdapter.removeRejectedConsumption(
+            pendingTable,
+            requestId,
+          );
           expect(confirmedTable['_has_pending_consumption'], isFalse);
           expect(tableAdapter.catalogMessage, isNull);
-          saved = await localDb.query('staff_table_service_consumptions');
-          expect(saved.single['confirmed'], 1);
+          expect(await localDb.query('staff_table_service_consumptions'), isEmpty);
           final added = await tableAdapter.addConsumption(
             confirmedTable,
             tableAdapter.products.first,
@@ -806,6 +855,43 @@ void main() {
         activeServiceId = '';
         activeServiceOpenedAt = '';
         serviceItems = [];
+        rejectTableConsumption = true;
+        final refreshCount = catalogCalls;
+        await tester.tap(find.byIcon(Icons.refresh));
+        await waitFor(() => catalogCalls > refreshCount);
+        await waitFor(() => find.text('Mesa de personal').evaluate().isNotEmpty);
+        await tester.tap(find.text('Mesa de personal'));
+        await waitFor(() => find.text('INICIAR TIEMPO').evaluate().isNotEmpty);
+        await tester.tap(find.text('INICIAR TIEMPO'));
+        await waitFor(() => find.text('INICIAR TIEMPO').evaluate().isEmpty);
+        await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
+        final waterCard = find.ancestor(
+          of: find.text('AGUA CATÁLOGO'),
+          matching: find.byType(ProductSaleCard),
+        );
+        await tester.tap(find.descendant(of: waterCard, matching: find.byIcon(Icons.add_circle)));
+        await waitFor(() => find.textContaining('PST04').evaluate().isNotEmpty);
+        expect(tester.takeException(), isNull);
+        cancellationResponse = 'cancelled';
+        await tester.tap(find.descendant(of: waterCard, matching: find.byIcon(Icons.remove_circle)));
+        await waitFor(() => find.text('VERIFICAR Y RETIRAR').evaluate().isNotEmpty);
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.text('VERIFICAR Y RETIRAR'));
+        await waitFor(
+          () => find.textContaining('Consumo rechazado retirado').evaluate().isNotEmpty,
+        );
+        expect(find.textContaining('PST04'), findsNothing);
+        navigator.currentState!.pop();
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          final localDb = await DatabaseHelper.instance.database;
+          expect(await localDb.query('staff_table_service_consumptions'), isEmpty);
+          await localDb.delete('staff_table_service_drafts');
+        });
+        activeServiceId = '';
+        activeServiceOpenedAt = '';
+        serviceItems = [];
+        rejectTableConsumption = false;
         navigator.currentState!.pop();
         await tester.pumpAndSettle();
         await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
