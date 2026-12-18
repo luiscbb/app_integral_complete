@@ -296,9 +296,40 @@ void main() {
         );
         expect(await repo.getPromoComponents(10), {1: 1});
 
+        promo['stock_revision'] = 3;
+        child['stock'] = 15;
+        child['stock_revision'] = 2;
+        components = [
+          {'child_id': 1, 'quantity': 2},
+        ];
+        await expectLater(
+          repo.refreshFromCloud(),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('componentes diferentes con la misma revisión'),
+            ),
+          ),
+        );
+        expect(
+          (await db.query('products', where: 'id = 10')).single['price'],
+          40,
+        );
+        expect(await repo.getPromoComponents(10), {1: 1});
+        final unchangedChild = (await db.query(
+          'products',
+          where: 'id = 1',
+        )).single;
+        expect(unchangedChild['stock'], 10);
+        expect(unchangedChild['stock_revision'], 1);
+
         components = [
           {'child_id': 1, 'quantity': 1},
         ];
+        await repo.refreshFromCloud();
+        expect(await repo.getPromoComponents(10), {1: 1});
+        promo['stock_revision'] = 4;
         started = Completer<void>();
         release = Completer<void>();
         final changedSession = repo.refreshFromCloud();

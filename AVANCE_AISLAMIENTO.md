@@ -1,5 +1,88 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Retomar aquí: 17/12/26, 21:45 CST
+
+**Palabras para continuar:** «Continuar COCA-ADOBADA desde el avance del
+17/12, después reservas globales». Leer esta sección y las siguientes antes de
+editar. No comenzar por roles, por el archivo de personal etiquetado ni por
+otra interfaz; conservar las pantallas administrativas originales y todo lo
+que ya funciona. No rehacer los diagnósticos ni los cambios sin necesidad:
+verificar únicamente lo que pueda haber cambiado desde el 17/12.
+
+**Orden concreto:**
+
+1. Continuar la recuperación segura de COCA-ADOBADA. La información del Redmi
+   y del servidor registrada abajo es de ese día y puede cambiar. Preparar una
+   solución que no sobrescriba ediciones pendientes ni acepte composiciones
+   parciales, y que preserve los datos locales y la cuenta de prueba.
+2. En la solución atómica experimental, resolver la coordinación de versiones,
+   permisos y escrituras antiguas, migración de pendientes, conflictos
+   visibles, imágenes, conexión sin acceso real al servidor y pruebas de
+   concurrencia en PostgreSQL aislado. No habilitar el indicador, desplegar
+   sus políticas, instalar APK ni escribir directamente en la base del
+   teléfono como atajo sin una intervención preparada, probada y autorizada.
+3. El detalle de Mesa aún necesita manejar e informar errores de carga sin
+   quedar esperando indefinidamente. El intento de hoy se retiró porque no
+   pudo validarse limpiamente; ver detalles abajo antes de repetirlo.
+4. Después completar reservas globales, no solo el cálculo local de tarjetas.
+   Reservar al agregar; solo los carritos abandonados de Venta rápida vencen
+   tras 15 minutos. Mesas, comandas y cuentas personales no caducan por
+   tiempo. Conservar borradores offline y conflictos para reconciliación.
+5. El usuario dijo que el A60L está disponible, pero **no pudo conectarlo en
+   esta sesión**. Cuando sea posible, solicitar conexión y autorización de
+   depuración para inspeccionar primero sin escribir y luego acordar las
+   pruebas entre dos meseros. Su ausencia no impide continuar el trabajo
+   local. El usuario acepta coordinar una pausa breve de edición de
+   promociones cuando llegue el momento; no se inició todavía.
+
+## Continuación del 17/12/26: recuperación segura
+
+- El Redmi M2004J19C se detectó conectado. Una lectura de su base en memoria, sin
+  modificarla, volvió a encontrar COCA-ADOBADA activa y marcada como
+  sincronizada, con revisión local 0 y cero componentes. Es una copia de
+  lectura, no una instantánea transaccional. En una consulta posterior de
+  solo lectura al servidor, la misma promoción seguía activa con revisión 0
+  y dos componentes: una COCA COLA y unas SABRITAS ADOBADAS. Las consultas
+  no bloquean ediciones posteriores ni autorizan una recuperación automática.
+- En esa copia local se encontró una coincidencia por nombre para cada uno
+  de esos dos productos, activos y marcados como sincronizados; no había una
+  operación atómica pendiente para la promoción. Una comparación en memoria
+  confirmó que los IDs locales de esos dos componentes coinciden con los
+  consultados en el servidor, con cantidad uno cada uno. Esto no descarta
+  escrituras antiguas pendientes en otros dispositivos ni cambios posteriores.
+- En el modo experimental de descarga atómica, si una promoción ya tiene
+  componentes locales y llega una composición distinta con la misma
+  revisión, ahora se informa el conflicto y se revierte la descarga completa
+  sin reemplazar los datos. Una promoción sin componentes puede recuperarse
+  cuando se cumplan los requisitos del modo; esto no demuestra que los
+  componentes remotos sean completos mientras haya clientes antiguos.
+- Pasaron `flutter test --no-pub test\owner_promo_download_test.dart
+  test\owner_promo_sync_test.dart test\personal_account_stock_display_test.dart`
+  y el análisis Dart dirigido. La prueba adicional comprueba que el conflicto
+  preserve la promoción y revierta también los cambios a otro producto en la
+  misma transacción. También pasó antes la prueba simulada de Cuenta personal
+  con el indicador experimental activado; no es una APK distribuible.
+- Se intentó manejar con reintento un error de carga del detalle de Mesa,
+  mostrando el error y un botón para reintentar sin tocar la cuenta. La prueba
+  simulada primero encontró un desbordamiento de 0,5 píxeles en la interfaz;
+  al ajustar el entorno de prueba, el reintento funcionó en la simulación,
+  pero el canal Realtime/WebSocket dejó temporizadores activos y la prueba no
+  terminó limpiamente. Se retiraron tanto el cambio de interfaz como esa prueba,
+  sin alterar el comportamiento anterior: el manejo de errores de carga de
+  Mesa sigue pendiente y no se debe dar por resuelto. Las tres pruebas
+  dirigidas anteriores se repitieron después de retirar el intento y pasaron.
+- **Sin reparación física todavía.** No se cambió la base del Redmi ni el
+  servidor, no se instaló APK, no se habilitó el indicador y no se tocó la
+  mesa. Docker sigue sin estar disponible. Mantener las advertencias y
+  prioridades siguientes, incluidas la coordinación de versiones, los
+  conflictos visibles y las reservas globales pendientes.
+- El usuario confirmó el 17/12 que la Mesa 1 Pool observada es una cuenta de
+  prueba y que el segundo teléfono está disponible. Esto no autoriza por sí
+  solo a cobrar, cerrar o borrar la cuenta; acordar cualquier prueba antes de
+  modificarla. El usuario acepta coordinar una pausa breve de creación,
+  edición y eliminación de promociones en todos los dispositivos cuando
+  llegue el momento; no se ha iniciado esa pausa.
+
 ## Inicio exacto para la próxima sesión (15/12/26, 23:20 CST)
 
 **Frase para retomar:** «Continuar recuperación segura de COCA-ADOBADA en
@@ -29,9 +112,10 @@ está implementado ni tratar lo simulado como validación en teléfonos.
    resolver conflictos visiblemente, revisar rutas de administrador y
    personal, errores de carga, imágenes y red conectada sin servidor; probar
    concurrencia en PostgreSQL aislado real.
-4. No cobrar, cerrar ni editar la Mesa 1 Pool observada: tenía cronómetro e
-   importe elevados y no se sabe si es real o de prueba. Consultar al usuario
-   antes de alterar esa cuenta. No borrar datos ni reinstalar desde cero.
+4. No cobrar, cerrar ni editar la Mesa 1 Pool observada sin acordarlo: tenía
+   cronómetro e importe elevados. El 17/12 el usuario confirmó que es una
+   cuenta de prueba, pero aún debe acordarse cualquier operación sobre ella.
+   No borrar datos ni reinstalar desde cero.
 
 **Prioridad 2: reservas globales**, después de encaminar la recuperación sin
 regresiones. La existencia completa en Mesas/Comandas mientras se consume en

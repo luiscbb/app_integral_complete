@@ -265,6 +265,37 @@ class ProductRepository implements IProductRepository {
                   remoteRevision != null &&
                   remoteRevision < localRevision;
               if (promoSnapshot != null && keepLocalStock) continue;
+              if (promoSnapshot != null &&
+                  existing.first['is_promo'] == 1 &&
+                  localRevision != null &&
+                  remoteRevision == localRevision) {
+                final localComponents = await txn.query(
+                  'promo_items',
+                  columns: ['child_id', 'quantity'],
+                  where: 'parent_id = ?',
+                  whereArgs: [remoteId],
+                );
+                final remoteComponents =
+                    promoSnapshot['components'] as List<Map<String, int>>;
+                if (localComponents.isNotEmpty &&
+                    (localComponents.length != remoteComponents.length ||
+                        !mapEquals(
+                          {
+                            for (final component in localComponents)
+                              component['child_id']: component['quantity'],
+                          },
+                          {
+                            for (final component in remoteComponents)
+                              component['child_id']: component['quantity'],
+                          },
+                        ))) {
+                  throw StateError(
+                    'La promoción ${existing.first['name']} tiene componentes '
+                    'diferentes con la misma revisión. Revisa el conflicto '
+                    'antes de sincronizar.',
+                  );
+                }
+              }
               if (localRevision != null &&
                   remoteRevision == localRevision &&
                   existing.first['stock'] != cleanMap['stock']) {
