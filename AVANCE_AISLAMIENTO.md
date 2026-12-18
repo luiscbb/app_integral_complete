@@ -1,5 +1,27 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Inicio de integración de reservas: 17/12/26, después de 22:51 CST
+
+- El usuario preguntó si debía cobrar las cuentas para continuar: **no hace
+  falta cobrarlas ni cerrarlas** para implementar las reservas. Pidió también
+  no deshacer funciones de promociones que ya trabajaban.
+- En el borrador local de reservas globales se corrigió un caso que omitía
+  consumos: un servicio de personal en conflicto podía ocultar la reserva de
+  la mesa ya ocupada. Ahora solo un servicio activo sustituye las órdenes
+  heredadas de esa mesa; los consumos del servicio en conflicto se mantienen
+  sumados. La prueba `node --test test\staff_global_stock_test.cjs` verifica
+  mesa ocupada con conflicto, además de servicio activo y conflicto juntos.
+- Este ajuste se probó en PGlite local y **no se desplegó**. No constituye la
+  integración completa: faltan conectar todos los módulos y sus escrituras,
+  concurrencia entre ellos, cobro sin doble descuento, conciliación offline y
+  pruebas reales en ambos teléfonos. No presentar el borrador como terminado.
+- El cálculo de reservas introducido anteriormente provocó que Mesa se
+  bloqueara al encontrar la promoción sin componentes. Aún no se ha
+  determinado qué hizo que faltaran esos componentes; no afirmar que se
+  conoce la causa. La recuperación de COCA-ADOBADA en el Redmi y la
+  visualización del catálogo en A60L sí se probaron como se describe abajo;
+  creación, edición y cobro de promociones no se han validado completamente.
+
 ## Prueba real posterior: 17/12/26, 22:49 CST
 
 - El usuario conectó el A60L y autorizó instalar y probar. Se instaló la misma

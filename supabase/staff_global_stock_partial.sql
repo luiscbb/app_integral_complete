@@ -157,7 +157,7 @@ begin
               select 1 from public.staff_table_service_requests service
               where service.billar_id = table_row.billar_id
                 and service.table_id = table_row.id
-                and service.state in ('active', 'conflict')
+                and service.state = 'active'
           )
           and jsonb_typeof(item.value -> 'quantity') = 'number'
           and (item.value ->> 'quantity')::double precision > 0

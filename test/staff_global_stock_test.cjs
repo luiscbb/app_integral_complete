@@ -118,6 +118,44 @@ test('global stock requirements share promo and presentation components', async 
       { product_id: 2, reserved_quantity: 2 },
     ]);
 
+    await db.exec(`
+      insert into public.staff_table_service_requests
+        (service_id, billar_id, table_id, state)
+      values ('20000000-0000-0000-0000-000000000001', 'B', 1, 'conflict');
+      insert into public.staff_table_service_consumptions
+        (request_id, billar_id, service_id, product_id, quantity)
+      values ('30000000-0000-0000-0000-000000000001', 'B',
+        '20000000-0000-0000-0000-000000000001', 3, 2);
+    `);
+    const withConflict = await db.query(
+      `select * from public.staff_stock_reserved_quantities('B') order by product_id`,
+    );
+    assert.deepEqual(withConflict.rows, [
+      { product_id: 1, reserved_quantity: 10 },
+      { product_id: 2, reserved_quantity: 4 },
+    ]);
+
+    await db.exec(`
+      insert into public.staff_table_service_requests
+        (service_id, billar_id, table_id, state)
+      values ('20000000-0000-0000-0000-000000000002', 'B', 1, 'active');
+      insert into public.staff_table_service_consumptions
+        (request_id, billar_id, service_id, product_id, quantity)
+      values ('30000000-0000-0000-0000-000000000002', 'B',
+        '20000000-0000-0000-0000-000000000002', 1, 3);
+    `);
+    const withActiveAndConflict = await db.query(
+      `select * from public.staff_stock_reserved_quantities('B') order by product_id`,
+    );
+    assert.deepEqual(withActiveAndConflict.rows, [
+      { product_id: 1, reserved_quantity: 7 },
+      { product_id: 2, reserved_quantity: 4 },
+    ]);
+    await db.exec(`
+      delete from public.staff_table_service_consumptions;
+      delete from public.staff_table_service_requests;
+    `);
+
     const reservationOne = '10000000-0000-0000-0000-000000000001';
     const reservationTwo = '10000000-0000-0000-0000-000000000002';
     await db.query(
