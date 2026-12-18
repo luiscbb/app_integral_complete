@@ -1,5 +1,52 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Continuidad prioritaria: cierre del 17/12/26, 23:55 CST
+
+**Frase para continuar:** «Continuar reservas globales desde el cierre del
+17/12 en AVANCE_AISLAMIENTO; seguir las fases sin rehacer promociones ni
+dar por probados los teléfonos».
+
+- **Estado real:** reservas globales pendientes e incompletas. Hay código y
+  pruebas locales, pero no se desplegó el SQL de reservas ni se instaló una
+  APK con esta solución. La revisión manual de `PST04` funciona en las
+  pruebas locales, no está validada en teléfonos. Los commits locales más
+  recientes de esta fase son `89a01cf`, `ab87293` y `b594fb2`.
+- **Fase 1 — disponibilidad:** integrar catálogo y existencias compartidas de
+  Venta rápida, Mesas, Comandas y Cuenta personal, incluyendo productos base,
+  promociones y presentaciones. No descontar dos veces la reserva propia ni
+  exponer detalles de cuentas de otros usuarios.
+- **Fase 2 — escrituras:** integrar todas las operaciones de personal y
+  administración con el mismo mecanismo de reserva y bloqueo; atender
+  aperturas en conflicto y consumos tardíos sin perder historial.
+- **Fase 3 — cierre y conciliación:** conectar cobros, liberaciones y
+  cancelaciones sin descontar dos veces; completar revisión offline. El
+  consumo rechazado por falta de existencias queda para revisión manual, sin
+  reintentos automáticos; solo se retira tras comprobación en el servidor.
+  Solo los carritos abandonados de Venta rápida vencen a los 15 minutos.
+- **Fase 4 — validación previa:** comparar las funciones efectivas del
+  servidor antes de reemplazarlas y probar la concurrencia con PostgreSQL
+  real aislado. Las pruebas PGlite no prueban concurrencia real. No desplegar
+  parcialmente ni presentar resultados locales como si fueran remotos.
+- **Fase 5 — instalación y pruebas reales:** después de integrar y verificar
+  la solución, coordinar despliegue y APK para ambos teléfonos. Comprobar
+  reservas y liberaciones entre los cuatro módulos, dos dispositivos y sus
+  roles; producto base, presentación y promoción; offline, rechazo y revisión
+  manual; y cobro sin doble descuento. Probar también creación, edición y
+  cobro de promociones, que aún no se han validado completamente.
+- **Qué se validó realmente en teléfonos:** se recuperó COCA-ADOBADA en
+  Redmi y se volvió a abrir Mesa 1 conservando la promoción; en A60L se vio
+  la promoción en el catálogo de Mesa. No se verificó la reserva global entre
+  teléfonos ni se probaron todas las operaciones de promociones. La APK
+  actual no resuelve las reservas globales.
+- **Esta noche:** no se necesita ninguna prueba ni cobrar o cerrar cuentas
+  para continuar mañana. Los datos son ficticios y el usuario autorizó
+  modificarlos; conservarlos cuando no haga falta cambiarlos y no rehacer las
+  promociones ya recuperadas. Para la fase 5 harán falta los dos dispositivos.
+- En el árbol de trabajo quedan cambios ajenos en `.vscode\settings.json` y
+  archivos no rastreados en `supabase\.temp`; preservarlos, no incluirlos en
+  commits ni borrarlos. Las secciones inferiores son historial; ante
+  contradicciones, prevalecen este cierre y las decisiones más recientes.
+
 ## Revisión manual de consumos rechazados: continuación
 
 - El usuario eligió **revisión manual** cuando el servidor rechaza un consumo
@@ -41,7 +88,7 @@
   manteniendo privados los detalles de otras cuentas, y comprobar productos base,
   presentaciones y promociones compartidas antes de conectar esos cálculos.
 
-## Reservas globales: consumos de personal y avisos, continuación del 17/12
+## Historial: consumos de personal y avisos, antes de la revisión manual
 
 - **Continuar aquí:** completar conciliación de consumos pendientes y conectar
   todas las escrituras y lecturas antes de desplegar; no volver a modificar
