@@ -46,8 +46,15 @@ test('global stock requirements share promo and presentation components', async 
       );
       create table public.personal_customer_accounts (
         billar_id text not null, client_key text not null,
+        client_name text not null default '',
         items jsonb not null default '[]'::jsonb, actor_id uuid,
+        updated_at timestamptz not null default now(),
         primary key (billar_id, client_key)
+      );
+      create table public.personal_clients (
+        billar_id text not null, client_id text not null,
+        is_active boolean not null default true,
+        primary key (billar_id, client_id)
       );
       create table public.billiard_tables (
         id bigint not null, billar_id text not null, is_occupied integer not null,
@@ -68,8 +75,10 @@ test('global stock requirements share promo and presentation components', async 
         allow_negative_stock_sales boolean not null default false
       );
       insert into public.business_memberships values
-        ('${actorOne}', 'B', 'manager', true, array['quick_sale']),
-        ('${actorTwo}', 'B', 'manager', true, array['quick_sale']);
+        ('${actorOne}', 'B', 'manager', true,
+          array['quick_sale', 'personal_account', 'personal_account_consume']),
+        ('${actorTwo}', 'B', 'manager', true,
+          array['quick_sale', 'personal_account', 'personal_account_consume']);
       insert into public.products (id, billar_id, name, is_promo, parent_id,
         pieces_per_unit, stock) values
         (1, 'B', 'Coca-Cola', 0, null, 1, 18),
@@ -78,6 +87,8 @@ test('global stock requirements share promo and presentation components', async 
         (4, 'B', 'Caja Coca-Cola', 0, 1, 6, 0);
       insert into public.promo_items values (3, 1, 1), (3, 2, 1);
       insert into public.billar_settings values ('B', false);
+      insert into public.personal_clients values
+        ('B', '40000000-0000-0000-0000-000000000001', true);
     `);
 
     const migration = fs.readFileSync(
@@ -85,6 +96,26 @@ test('global stock requirements share promo and presentation components', async 
       'utf8',
     );
     await db.exec(migration);
+    await db.exec(fs.readFileSync(
+      path.join(__dirname, '..', 'supabase', 'staff_global_stock_personal_partial.sql'),
+      'utf8',
+    ));
+    assert.equal(
+      (await db.query(
+        `select has_function_privilege(
+           'authenticated', 'public.staff_stock_assert_change(text,jsonb,jsonb)', 'execute'
+         ) as allowed`,
+      )).rows[0].allowed,
+      false,
+    );
+    assert.equal(
+      (await db.query(
+        `select has_function_privilege(
+           'anon', 'public.staff_personal_save_account(text,text,text,jsonb)', 'execute'
+         ) as allowed`,
+      )).rows[0].allowed,
+      false,
+    );
 
     const promo = await db.query(
       `select * from public.staff_stock_requirements('B', 3, 1) order by product_id`,
@@ -158,6 +189,97 @@ test('global stock requirements share promo and presentation components', async 
 
     const reservationOne = '10000000-0000-0000-0000-000000000001';
     const reservationTwo = '10000000-0000-0000-0000-000000000002';
+    const accountKey = 'client:40000000-0000-0000-0000-000000000001';
+    const accountItems = (quantity) => JSON.stringify([
+      { product_id: 3, quantity, price: 1 },
+    ]);
+    const saveAccount = (items) => db.query(
+      `select public.staff_personal_save_account('B', $1, 'CLIENTE', $2::jsonb)`,
+      [accountKey, items],
+    );
+    await saveAccount(accountItems(3));
+    await saveAccount(accountItems(3));
+    await assert.rejects(
+      db.query(
+        `select public.staff_quick_sale_stock_reserve($1, 'B', $2::jsonb)`,
+        [reservationOne, '[{"product_id":3,"quantity":8}]'],
+      ),
+      /Existencias insuficientes/,
+    );
+    await saveAccount(accountItems(2));
+    await assert.rejects(saveAccount(accountItems(11)), /Existencias insuficientes/);
+    assert.deepEqual(
+      (await db.query(
+        `select items from public.personal_customer_accounts
+         where billar_id = 'B' and client_key = $1`,
+        [accountKey],
+      )).rows[0].items,
+      [{ product_id: 3, quantity: 2, price: 1 }],
+    );
+    await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [actorTwo]);
+    await assert.rejects(saveAccount('[]'), /pertenece a otro personal/);
+    await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [actorOne]);
+    await saveAccount(JSON.stringify([{ product_id: 1, quantity: 4, price: 1 }]));
+    assert.deepEqual(
+      (await db.query(
+        `select * from public.staff_stock_reserved_quantities('B') order by product_id`,
+      )).rows,
+      [
+        { product_id: 1, reserved_quantity: 12 },
+        { product_id: 2, reserved_quantity: 2 },
+      ],
+    );
+    await saveAccount(accountItems(2));
+    await db.query(`update public.products set is_active = false where id = 3`);
+    await saveAccount('[]');
+    await db.query(`update public.products set is_active = true where id = 3`);
+    assert.equal(
+      (await db.query(`select stock from public.products where id = 1`)).rows[0].stock,
+      18,
+    );
+
+    await db.query(
+      `select public.staff_quick_sale_stock_reserve($1, 'B', $2::jsonb)`,
+      [reservationOne, '[{"product_id":3,"quantity":8}]'],
+    );
+    await db.query(
+      `select public.staff_quick_sale_stock_reserve($1, 'B', $2::jsonb)`,
+      [reservationOne, '[{"product_id":3,"quantity":8}]'],
+    );
+    await assert.rejects(
+      db.query(
+        `select public.staff_quick_sale_stock_reserve($1, 'B', $2::jsonb)`,
+        [reservationOne, '[{"product_id":3,"quantity":11}]'],
+      ),
+      /Existencias insuficientes/,
+    );
+    assert.deepEqual(
+      (await db.query(
+        `select items from public.staff_quick_sale_stock_reservations
+         where reservation_id = $1`,
+        [reservationOne],
+      )).rows[0].items,
+      [{ product_id: 3, quantity: 8 }],
+    );
+    await db.query(
+      `insert into public.personal_customer_accounts (billar_id, client_key, items)
+       values ('B', 'client:extra', '[{"product_id":1,"quantity":6}]'::jsonb)`,
+    );
+    await db.query(
+      `select public.staff_quick_sale_stock_reserve($1, 'B', $2::jsonb)`,
+      [reservationOne, '[{"product_id":3,"quantity":7}]'],
+    );
+    await assert.rejects(
+      db.query(
+        `select public.staff_quick_sale_stock_reserve($1, 'B', $2::jsonb)`,
+        [reservationOne, '[{"product_id":3,"quantity":8}]'],
+      ),
+      /Existencias insuficientes/,
+    );
+    await db.query(
+      `delete from public.personal_customer_accounts
+       where billar_id = 'B' and client_key = 'client:extra'`,
+    );
     await db.query(
       `select public.staff_quick_sale_stock_reserve($1, 'B', $2::jsonb)`,
       [reservationOne, '[{"product_id":3,"quantity":8}]'],

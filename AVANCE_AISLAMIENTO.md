@@ -1,5 +1,37 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Reservas globales: continuación del 17/12/26, 23:05 CST
+
+- En el borrador local, `staff_stock_assert_change` calcula por producto base
+  la diferencia entre la reserva anterior y la nueva, considerando
+  promociones y presentaciones. Comprueba únicamente los incrementos contra
+  el stock menos las reservas globales y usa el mismo bloqueo transaccional
+  por billar que Venta rápida. Así no se cuenta dos veces el carrito propio,
+  se puede reducir aunque ya haya sobre-reserva y un rechazo conserva la
+  reserva anterior. Una reserva vacía se puede liberar sin depender de que
+  sigan activos sus productos.
+- Se preparó `supabase\staff_global_stock_personal_partial.sql` para que
+  guardar una Cuenta personal de personal consulte esa diferencia antes de
+  guardar, manteniendo el control de propiedad y sin descontar el inventario.
+  Es una sustitución experimental de la RPC actual, no se ha aplicado al
+  servidor; comparar su definición efectiva y políticas antes de desplegar,
+  para no sobrescribir correcciones posteriores. Solo coordina con otras
+  operaciones que utilicen el mismo bloqueo;
+  las escrituras administrativas heredadas y las demás rutas aún no lo usan.
+- Pasaron `node --test test\staff_global_stock_test.cjs
+  test\staff_personal_account_test.cjs` en PGlite. Cubren reserva de Cuenta
+  personal contra carrito, reintento sin doble reserva, aumento rechazado sin
+  borrar la cuenta, reducción, cambio de promoción a producto base, permisos,
+  liberación y preservación del stock físico. No son pruebas de concurrencia
+  real en PostgreSQL. Docker seguía sin daemon disponible.
+- **Todavía no está listo para probar como solución global en los teléfonos.**
+  Falta integrar escritura y lectura en Mesas, Comandas, Venta rápida y
+  administración; actualizar el catálogo sin revelar cuentas ajenas ni contar
+  dos veces la propia; cobros y cancelaciones; reconciliar consumos offline y
+  mostrar conflictos; probar concurrencia real y desplegar de forma coordinada.
+  No se cambió la APK instalada ni el servidor. Continuar aquí sin cerrar
+  cuentas de prueba ni modificar las promociones recuperadas.
+
 ## Inicio de integración de reservas: 17/12/26, después de 22:51 CST
 
 - El usuario preguntó si debía cobrar las cuentas para continuar: **no hace

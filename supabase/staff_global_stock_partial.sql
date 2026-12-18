@@ -199,6 +199,95 @@ revoke all on function public.staff_stock_reserved_quantities(text)
 grant execute on function public.staff_stock_reserved_quantities(text)
     to authenticated;
 
+create or replace function public.staff_stock_assert_change(
+    requested_billar_id text,
+    previous_items jsonb,
+    next_items jsonb
+)
+returns void language plpgsql security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+declare
+    item jsonb;
+    needs record;
+    product public.products%rowtype;
+    reserved_quantity double precision;
+    allow_negative boolean;
+begin
+    if requested_billar_id is null or btrim(requested_billar_id) = ''
+       or jsonb_typeof(previous_items) is distinct from 'array'
+       or jsonb_typeof(next_items) is distinct from 'array'
+       or jsonb_array_length(previous_items) > 200
+       or jsonb_array_length(next_items) > 200 then
+        raise exception 'La modificación de reservas no es válida.'
+            using errcode = '22023';
+    end if;
+    perform pg_advisory_xact_lock(hashtext(requested_billar_id));
+    for item in
+        select value from jsonb_array_elements(previous_items || next_items)
+    loop
+        if jsonb_typeof(item) is distinct from 'object'
+           or coalesce(item ->> 'product_id', '') !~ '^[0-9]+$'
+           or jsonb_typeof(item -> 'quantity') is distinct from 'number'
+           or ((item ->> 'quantity')::double precision > 0
+               and (item ->> 'quantity')::double precision < 'Infinity'::double precision)
+               is not true then
+            raise exception 'Un producto reservado no es válido.'
+                using errcode = '22023';
+        end if;
+    end loop;
+
+    select coalesce(settings.allow_negative_stock_sales, false)
+      into allow_negative
+    from public.billar_settings settings
+    where settings.billar_id = requested_billar_id;
+    allow_negative := coalesce(allow_negative, false);
+
+    for needs in
+        with lines as (
+            select false as is_next, value from jsonb_array_elements(previous_items)
+            union all
+            select true as is_next, value from jsonb_array_elements(next_items)
+        ), resources as (
+            select lines.is_next, resource.product_id, resource.quantity
+            from lines
+            cross join lateral public.staff_stock_requirements(
+                requested_billar_id,
+                (lines.value ->> 'product_id')::bigint,
+                (lines.value ->> 'quantity')::double precision
+            ) resource
+        )
+        select resources.product_id,
+               sum(case when resources.is_next then resources.quantity
+                        else -resources.quantity end) as increase
+        from resources
+        group by resources.product_id
+        order by resources.product_id
+    loop
+        if needs.increase <= 0 or allow_negative then continue; end if;
+        select * into product
+        from public.products p
+        where p.id = needs.product_id and p.billar_id = requested_billar_id
+        for update;
+        if not found or (product.stock > '-Infinity'::double precision
+                         and product.stock < 'Infinity'::double precision) is not true then
+            raise exception 'Un producto base no tiene existencias válidas.'
+                using errcode = 'PST01';
+        end if;
+        select coalesce(sum(stock.reserved_quantity), 0)
+          into reserved_quantity
+        from public.staff_stock_reserved_quantities(requested_billar_id) stock
+        where stock.product_id = needs.product_id;
+        if product.stock - reserved_quantity < needs.increase then
+            raise exception 'Existencias insuficientes para %.', product.name
+                using errcode = 'PST04';
+        end if;
+    end loop;
+end;
+$$;
+revoke all on function public.staff_stock_assert_change(text,jsonb,jsonb)
+    from public, anon, authenticated;
+
 create or replace function public.staff_quick_sale_stock_reserve(
     requested_reservation_id uuid,
     requested_billar_id text,
@@ -209,12 +298,7 @@ set search_path = pg_catalog, public, pg_temp
 as $$
 declare
     actor uuid := auth.uid();
-    item jsonb;
     reservation public.staff_quick_sale_stock_reservations%rowtype;
-    requirements record;
-    reserved_quantity double precision;
-    product public.products%rowtype;
-    allow_negative boolean := false;
     next_expiry timestamptz;
 begin
     if actor is null or requested_reservation_id is null
@@ -248,17 +332,14 @@ begin
     where r.billar_id = requested_billar_id
       and r.expires_at <= clock_timestamp();
 
-    for item in select value from jsonb_array_elements(requested_items)
-    loop
-        if jsonb_typeof(item) is distinct from 'object'
-           or (item ->> 'product_id') !~ '^[0-9]+$'
-           or jsonb_typeof(item -> 'quantity') is distinct from 'number'
-           or (item ->> 'quantity')::double precision <= 0
-           or (item ->> 'quantity')::double precision >= 'Infinity'::double precision then
-            raise exception 'Un producto del carrito no es válido.'
-                using errcode = '22023';
-        end if;
-    end loop;
+    if jsonb_array_length(requested_items) > 0 then
+        perform public.staff_stock_assert_change(
+            requested_billar_id,
+            case when reservation.expires_at > clock_timestamp()
+                then reservation.items else '[]'::jsonb end,
+            requested_items
+        );
+    end if;
 
     delete from public.staff_quick_sale_stock_reservations
     where reservation_id = requested_reservation_id;
@@ -269,44 +350,6 @@ begin
             'expires_at', null,
             'reserved_resources', '[]'::jsonb
         );
-    end if;
-
-    select coalesce(settings.allow_negative_stock_sales, false)
-      into allow_negative
-    from public.billar_settings settings
-    where settings.billar_id = requested_billar_id;
-    allow_negative := coalesce(allow_negative, false);
-
-    if not allow_negative then
-        for requirements in
-            select resource.product_id, sum(resource.quantity) as quantity
-            from jsonb_array_elements(requested_items) item(value)
-            cross join lateral public.staff_stock_requirements(
-                requested_billar_id,
-                (item.value ->> 'product_id')::bigint,
-                (item.value ->> 'quantity')::double precision
-            ) resource
-            group by resource.product_id
-            order by resource.product_id
-        loop
-            select * into product
-            from public.products p
-            where p.id = requirements.product_id
-              and p.billar_id = requested_billar_id
-            for update;
-            if not found then
-                raise exception 'Un producto base ya no está disponible.'
-                    using errcode = 'PST01';
-            end if;
-            select coalesce(sum(stock.reserved_quantity), 0)
-              into reserved_quantity
-            from public.staff_stock_reserved_quantities(requested_billar_id) stock
-            where stock.product_id = requirements.product_id;
-            if product.stock - coalesce(reserved_quantity, 0) < requirements.quantity then
-                raise exception 'Existencias insuficientes para %.', product.name
-                    using errcode = 'PST04';
-            end if;
-        end loop;
     end if;
 
     next_expiry := clock_timestamp() + interval '15 minutes';
