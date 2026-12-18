@@ -3,21 +3,22 @@ import 'dart:io';
 
 import 'package:app_integral_complete/core/database/database_helper.dart';
 import 'package:app_integral_complete/core/storage/preferences_service.dart';
+import 'package:app_integral_complete/core/theme/theme_provider.dart';
 import 'package:app_integral_complete/features/inventory/presentation/widgets/product_sale_card.dart';
+import 'package:app_integral_complete/features/sales/presentation/pages/billiard_tables_page.dart';
 import 'package:app_integral_complete/features/special_client/presentation/pages/special_client_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
-  testWidgets('personal account displays available promo and package units', (
-    tester,
-  ) async {
+  testWidgets('personal stock display and safe table retry', (tester) async {
     const atomicByDefault = bool.fromEnvironment('OWNER_ATOMIC_PROMO_SYNC');
     final directory =
         (await tester.runAsync(
@@ -93,6 +94,15 @@ void main() {
         };
       } else if (request.url.path == '/functions/v1/player-admin') {
         data = <String, dynamic>{};
+      } else if (request.url.path == '/rest/v1/products' &&
+          request.url.queryParameters['select']?.contains('promo_items') == true) {
+        data = {
+          ...serverProducts.singleWhere((product) => product['id'] == 3),
+          'promo_items': [
+            {'child_id': 1, 'quantity': 1},
+            {'child_id': 2, 'quantity': 1},
+          ],
+        };
       } else if (atomicByDefault && request.url.path == '/rest/v1/products') {
         data = serverProducts;
       } else if (atomicByDefault &&
@@ -121,6 +131,9 @@ void main() {
         url: 'http://localhost:54321',
         publishableKey: 'key',
         httpClient: transport,
+        realtimeClientOptions: RealtimeClientOptions(
+          transport: (_, _) => throw const SocketException('Realtime de prueba'),
+        ),
         authOptions: const FlutterAuthClientOptions(
           autoRefreshToken: false,
           detectSessionInUri: false,
@@ -232,5 +245,85 @@ void main() {
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
+    if (!atomicByDefault) {
+      final orders = jsonEncode([
+        {'productId': 3, 'productName': 'PROMO', 'price': 10, 'quantity': 1},
+      ]);
+      await tester.runAsync(() async {
+        await db.update(
+          'billiard_tables',
+          {'orders': orders},
+          where: 'id = ?',
+          whereArgs: [1],
+        );
+        await db.insert('billiard_tables', {
+          'id': 2,
+          'billar_id': 'A',
+          'name': 'Otra mesa',
+          'is_occupied': 1,
+          'orders': jsonEncode([
+            {
+              'productId': 1,
+              'productName': 'COCA',
+              'price': 10,
+              'quantity': 1,
+            },
+          ]),
+        });
+        await db.delete('promo_items', where: 'parent_id = ?', whereArgs: [3]);
+        await db.update('products', {'synced': 1}, where: 'id = ?', whereArgs: [3]);
+      });
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      await tester.pumpWidget(
+        ChangeNotifierProvider(
+          create: (_) => ThemeProvider(),
+          child: MaterialApp(
+            builder:
+                (context, child) => MediaQuery(
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(textScaler: const TextScaler.linear(0.8)),
+                  child: child!,
+                ),
+            home: const BilliardTablesPage(),
+          ),
+        ),
+      );
+      await waitFor(find.text('Mesa'));
+      await tester.tap(find.text('Mesa'));
+      await waitFor(find.textContaining('No se pudo cargar la mesa:'));
+      expect(find.text('REINTENTAR'), findsOneWidget);
+      final checkout = find.ancestor(
+        of: find.textContaining('COBRAR'),
+        matching: find.byType(ElevatedButton),
+      );
+      expect(tester.widget<ElevatedButton>(checkout).onPressed, isNull);
+      expect(
+        (await tester.runAsync(
+          () => db.query('billiard_tables', where: 'id = ?', whereArgs: [1]),
+        ))!
+            .single['orders'],
+        orders,
+      );
+      await tester.tap(find.text('REVISAR PROMOCIONES SIN COMPONENTES'));
+      await waitFor(find.text('Selecciona la promoción a revisar'));
+      await tester.tap(find.text('PROMO').last);
+      await waitFor(find.text('1 x COCA'));
+      expect(find.text('1 x ADOBADAS'), findsOneWidget);
+      await tester.tap(find.text('RESTAURAR EN ESTE TELÉFONO'));
+      await waitFor(find.text('COCA'));
+      expect(find.textContaining('No se pudo cargar la mesa:'), findsNothing);
+      expect(tester.widget<ElevatedButton>(checkout).onPressed, isNotNull);
+      expect(
+        (await tester.runAsync(
+          () => db.query('billiard_tables', where: 'id = ?', whereArgs: [1]),
+        ))!
+            .single['orders'],
+        orders,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.binding.setSurfaceSize(null);
+    }
   });
 }

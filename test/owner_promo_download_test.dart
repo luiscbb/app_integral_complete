@@ -83,6 +83,7 @@ void main() {
         {'child_id': 1, 'quantity': 2},
       ];
       var invalidResponse = false;
+      var failRecoveryNetwork = false;
       Completer<void>? started;
       Completer<void>? release;
       final mock = MockClient((request) async {
@@ -108,6 +109,15 @@ void main() {
           );
         }
         if (request.url.path == '/rest/v1/products') {
+          if (request.url.queryParameters['select']?.contains('promo_items') == true) {
+            if (failRecoveryNetwork) throw const SocketException('sin conexión');
+            return http.Response(
+              jsonEncode({...promo, 'promo_items': invalidResponse ? [] : components}),
+              200,
+              headers: headers,
+              request: request,
+            );
+          }
           return http.Response(
             jsonEncode([
               child,
@@ -161,6 +171,45 @@ void main() {
         final repo = ProductRepository(atomicPromoSync: true);
         await db.insert('products', {...child, 'is_active': 1, 'synced': 1});
         await db.insert('products', {...promo, 'is_active': 1, 'synced': 1});
+        invalidResponse = true;
+        await expectLater(repo.previewPromoRecovery(10), throwsStateError);
+        invalidResponse = false;
+        failRecoveryNetwork = true;
+        await expectLater(repo.previewPromoRecovery(10), throwsA(isA<SocketException>()));
+        failRecoveryNetwork = false;
+        components = [{'child_id': 999, 'quantity': 1}];
+        await expectLater(repo.previewPromoRecovery(10), throwsStateError);
+        components = [{'child_id': 1, 'quantity': 2}];
+        await db.update('products', {'synced': 0}, where: 'id = 10');
+        await expectLater(repo.previewPromoRecovery(10), throwsStateError);
+        await db.update('products', {'synced': 1}, where: 'id = 10');
+        await db.insert('pending_owner_promos', {
+          'product_id': 10,
+          'actor_id': actor,
+          'billar_id': 'A',
+          'is_new': 0,
+        });
+        await expectLater(repo.previewPromoRecovery(10), throwsStateError);
+        await db.delete('pending_owner_promos', where: 'product_id = 10');
+        var preview = await repo.previewPromoRecovery(10);
+        expect(preview.componentNames, {1: 'PRODUCTO'});
+        components = [{'child_id': 1, 'quantity': 3}];
+        await expectLater(repo.restorePromoComponents(preview), throwsStateError);
+        expect(await repo.getPromoComponents(10), isEmpty);
+        components = [{'child_id': 1, 'quantity': 2}];
+        preview = await repo.previewPromoRecovery(10);
+        await PreferencesService().setBillarId('B');
+        await expectLater(repo.restorePromoComponents(preview), throwsStateError);
+        await PreferencesService().setBillarId('A');
+        preview = await repo.previewPromoRecovery(10);
+        await db.insert('promo_items', {'parent_id': 10, 'child_id': 1, 'quantity': 4});
+        await expectLater(repo.restorePromoComponents(preview), throwsStateError);
+        expect(await repo.getPromoComponents(10), {1: 4});
+        await db.delete('promo_items', where: 'parent_id = 10');
+        preview = await repo.previewPromoRecovery(10);
+        await repo.restorePromoComponents(preview);
+        expect(await repo.getPromoComponents(10), {1: 2});
+        await db.delete('promo_items', where: 'parent_id = 10');
         expect(await repo.getPromoComponents(10), isEmpty);
         final first = await repo.getAll();
         expect(first.singleWhere((p) => p.id == 10).stock, 5);

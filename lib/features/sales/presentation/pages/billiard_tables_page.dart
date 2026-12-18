@@ -361,6 +361,9 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   Map<int, Map<int, int>> _promoComponents = {};
   Map<int, double> _reservedOthers = {};
   bool _isLoading = true;
+  bool _isInitializing = false;
+  bool _isRecoveringPromo = false;
+  String? _detailLoadError;
   bool _askedTimer = false;
   bool _isCheckingOut = false;
   bool _isOpeningTicket = false; // Evita abrir dos tickets por taps rápidos.
@@ -430,6 +433,110 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   }
 
   Future<void> _init() async {
+    if (_isInitializing) return;
+    _isInitializing = true;
+    if (_detailLoadError != null && mounted) {
+      setState(() {
+        _isLoading = true;
+        _detailLoadError = null;
+      });
+    }
+    try {
+      await _loadDetail();
+    } catch (error, stackTrace) {
+      debugPrint('[TableDetailPage] Error cargando la mesa: $error\n$stackTrace');
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _detailLoadError = 'No se pudo cargar la mesa: $error';
+        });
+      }
+    } finally {
+      _isInitializing = false;
+    }
+  }
+
+  Future<void> _recoverPromo() async {
+    if (_isRecoveringPromo) return;
+    setState(() => _isRecoveringPromo = true);
+    try {
+      final products = await _productRepo.getAll(syncRemote: false, includeArchived: true);
+      final missing = <ProductEntity>[];
+      for (final product in products) {
+        if (product.isPromo == 1 &&
+            product.id != null &&
+            (await _productRepo.getPromoComponents(product.id!)).isEmpty) {
+          missing.add(product);
+        }
+      }
+      if (!mounted) return;
+      if (missing.isEmpty) {
+        throw StateError('No hay promociones sin componentes en este teléfono.');
+      }
+      final selected = await showDialog<ProductEntity>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('Selecciona la promoción a revisar'),
+          children: [
+            for (final product in missing)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, product),
+                child: Text(product.name),
+              ),
+          ],
+        ),
+      );
+      if (selected == null || !mounted) return;
+      final preview = await _productRepo.previewPromoRecovery(selected.id!);
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Revisar ${preview.name}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Pausa la edición de promociones en todos los teléfonos. '
+                  'Confirma que esta composición está completa:',
+                ),
+                const SizedBox(height: 12),
+                for (final entry in preview.components.entries)
+                  Text('${entry.value} x ${preview.componentNames[entry.key]}'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('CANCELAR')),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('RESTAURAR EN ESTE TELÉFONO'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      await _productRepo.restorePromoComponents(preview);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Componentes restaurados en este teléfono.')),
+      );
+      await _init();
+    } catch (error, stackTrace) {
+      debugPrint('[TableDetailPage] Error recuperando promoción: $error\n$stackTrace');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo restaurar la promoción: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isRecoveringPromo = false);
+    }
+  }
+
+  Future<void> _loadDetail() async {
     final raw = jsonDecode(widget.tableData['orders'] ?? '[]') as List;
     _orders =
         raw
@@ -466,6 +573,9 @@ class _TableDetailPageState extends State<_TableDetailPage> {
         widget.staffAdapter != null
             ? <int, double>{}
             : await _salesRepo.getReservedQuantities(excludeTableId: widget.tableData['id']);
+    if (widget.staffAdapter == null) {
+      _validateDetailStock(prods, promoComponents, reservedOthers);
+    }
     if (mounted) {
       setState(() {
         _products = prods;
@@ -482,6 +592,33 @@ class _TableDetailPageState extends State<_TableDetailPage> {
         _askedTimer = true;
         _askStartTimer();
       }
+    }
+  }
+
+  void _validateDetailStock(
+    List<ProductEntity> products,
+    Map<int, Map<int, int>> promoComponents,
+    Map<int, double> reservedOthers,
+  ) {
+    final productsById = {
+      for (final product in products)
+        if (product.id != null) product.id!: product,
+    };
+    StockRequirementCalculator.forLines(
+      {
+        for (final item in _orders)
+          if (item.productId != null) item.productId!: item.quantity,
+      },
+      productsById: productsById,
+      promoComponents: promoComponents,
+    );
+    for (final product in products) {
+      StockRequirementCalculator.availableUnits(
+        product,
+        productsById: productsById,
+        promoComponents: promoComponents,
+        reservedByBaseProduct: reservedOthers,
+      );
     }
   }
 
@@ -1191,6 +1328,25 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       body:
           _isLoading
               ? Center(child: CircularProgressIndicator(color: primary))
+              : _detailLoadError != null
+              ? Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(_detailLoadError!, textAlign: TextAlign.center),
+                      const SizedBox(height: 12),
+                      TextButton(onPressed: _init, child: const Text('REINTENTAR')),
+                      if (widget.staffAdapter == null)
+                        TextButton(
+                          onPressed: _isRecoveringPromo ? null : _recoverPromo,
+                          child: const Text('REVISAR PROMOCIONES SIN COMPONENTES'),
+                        ),
+                    ],
+                  ),
+                ),
+              )
               : Column(
                 children: [
                   // Comandas no tienen cronómetro; el ticket sigue disponible antes del cobro.
@@ -1384,7 +1540,8 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     minimumSize: const Size(double.infinity, 52),
                   ),
-                  onPressed: _checkout,
+                  onPressed:
+                      _isLoading || _detailLoadError != null ? null : _checkout,
                   child: Text(
                     '${_isComanda ? 'COBRAR / CERRAR COMANDA' : 'COBRAR'}  \$${_grandTotal.toStringAsFixed(2)}',
                     style: const TextStyle(

@@ -1,5 +1,96 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Estado vigente: 17/12/26, 22:36 CST
+
+**Continuar aquí:** probar la recuperación de COCA-ADOBADA en el Redmi con la
+APK instalada; después implementar reservas globales entre módulos. No volver a
+empezar por roles ni rehacer los cambios de promociones ya documentados. Las
+secciones anteriores a esta son historia y sus prohibiciones de instalar o
+modificar datos ficticios han sido sustituidas por la autorización siguiente.
+
+- El usuario aclaró que todos los datos del teléfono y la base son ficticios,
+  que la aplicación aún no está en uso real y que se pueden modificar. Pidió
+  hacer funcionar promociones, instalar para probar y realizar las reservas
+  globales. También había aceptado coordinar una pausa breve de edición de
+  promociones. Esta autorización no justifica afirmar que algo fue probado
+  cuando todavía no se ha probado ni perder cambios pendientes silenciosamente.
+- Se instaló en el Redmi M2004J19C (`0118caba0507`) con
+  `adb -s 0118caba0507 install -r build\app\outputs\flutter-apk\app-debug.apk`.
+  ADB informó `Success` y `lastUpdateTime=2026-12-17 22:36:27`; las bases
+  locales siguen presentes. La APK de depuración se compiló con
+  `--dart-define=STAFF_PILOT_ENABLED=true`, **sin** habilitar
+  `OWNER_ATOMIC_PROMO_SYNC`. Su SHA-256 es
+  `FEFA23C8DE81AFF53688A0D5EEBA27963150126997875B3AE197D5D9B1342051`.
+  La aplicación no se abrió después de instalar porque el teléfono estaba
+  usando otra aplicación. La sesión guardada estaba vencida y la aplicación
+  deberá renovarla al abrir; no se renovó por fuera ni se alteraron credenciales.
+  El A60L también apareció conectado (`SOSPIROA60L4223004563`), pero no se
+  instaló ni se realizaron pruebas en él.
+- Si Mesa muestra error por promoción sin componentes, en su pantalla de
+  error existe **REVISAR PROMOCIONES SIN COMPONENTES**. Seleccionar
+  COCA-ADOBADA, pausar la edición de promociones en todos los dispositivos,
+  comprobar que la vista previa muestra una COCA COLA y unas SABRITAS
+  ADOBADAS y confirmar **RESTAURAR EN ESTE TELÉFONO**. La recuperación solo
+  rellena la promoción local que no tiene ningún componente; no modifica la
+  orden ni escribe en la nube. Después vuelve a cargar la mesa. Si la lista
+  no coincide, cancelar: una lectura no vacía no demuestra por sí sola que
+  una edición heredada terminó. El servidor aún permite escrituras antiguas
+  por pasos, así que debe mantenerse la pausa durante toda la confirmación.
+- El servidor sigue teniendo COCA-ADOBADA activa, revisión 0 y dos componentes
+  en una consulta de solo lectura. La vista previa nueva usa una única consulta
+  relacionada a productos y componentes y se vuelve a consultar antes de
+  restaurar. Se validan sesión y billar, revisión, promoción sincronizada,
+  ausencia de conflicto, eliminación o edición pendiente, componentes locales
+  vacíos y productos integrantes válidos. La inserción local es transaccional;
+  no reemplaza composiciones existentes. Un cambio de sesión, lista remota o
+  datos locales aborta la recuperación. No se desplegó SQL ni se activaron las
+  políticas atómicas experimentales. Falta probar la consulta relacionada con
+  la sesión real renovada y confirmar el resultado en el teléfono; el éxito de
+  instalación no significa que la promoción ya fue restaurada.
+- Pasaron las pruebas dirigidas de descarga y cola de promociones, recuperación
+  desde Mesa con datos simulados y `staff_access_flow_test.dart`; también el
+  análisis Dart dirigido y `git diff --check`. Se probaron red fallida,
+  componentes inválidos, pendientes locales, cambio remoto, cambio de sesión,
+  componentes locales aparecidos durante la confirmación y restauración en
+  SQLite aislado. La prueba de interfaz conserva la orden y bloquea el cobro
+  ante el error. La primera ejecución de esta prueba falló por intentar pulsar
+  antes de que terminara la consulta asíncrona; se corrigió la espera.
+- El primer intento de compilación falló con `PathExistsException` porque los
+  recursos generados bajo `build\app\intermediates\flutter\debug\flutter_assets`
+  tenían atributo de solo lectura. Se quitó ese atributo únicamente en los
+  recursos generados y la segunda compilación terminó correctamente. No se
+  borraron datos de la app ni se modificaron los recursos originales.
+- **Reservas globales siguen pendientes y no se desplegaron.** El borrador
+  `supabase\staff_global_stock_partial.sql` calcula reservas entre fuentes y
+  prototipa Venta rápida, pero no integra de forma atómica las rutas de mesas,
+  comandas, cuentas personales y cobros, ni reconcilia borradores offline.
+  La existencia completa entre teléfonos no es todavía correcta. Implementar
+  y probar agregar, editar, quitar, cancelar, cobrar, concurrencia, conflictos
+  y prevención de doble descuento; solo Venta rápida abandonada vence a los
+  15 minutos. El cálculo local existente no constituye reservas globales.
+
+## Continuación posterior del 17/12/26: carga de Mesa
+
+- En el código local, el detalle de Mesa valida las existencias antes de
+  mostrar el catálogo, también si la promoción sin componentes está en la
+  propia orden. Si falla la carga, muestra el error y permite reintentar sin
+  modificar la cuenta. Mientras carga o existe ese error, el botón de cobro
+  está deshabilitado. La inicialización simultánea se evita.
+- La prueba simulada reproduce la promoción sin componentes dentro de la
+  mesa, comprueba que la orden permanece igual y que no puede cobrarse, agrega
+  componentes solo en la base aislada de prueba y verifica que el reintento
+  vuelva a habilitar el cobro. El canal Realtime se simuló sin WebSocket real,
+  por lo que la prueba termina sin los temporizadores del intento anterior.
+  Durante la validación se detectó que el botón de cobro estaba fuera del
+  cuerpo de la pantalla y seguía habilitado al fallar la carga; se corrigió.
+- Pasaron `flutter test --no-pub test\personal_account_stock_display_test.dart
+  test\owner_promo_download_test.dart test\owner_promo_sync_test.dart` y el
+  análisis Dart dirigido. También pasó `test\staff_access_flow_test.dart`;
+  su fallo anterior dependiente de la hora no se modificó. Esto **no recupera
+  los componentes del Redmi**, no valida la operación en teléfonos ni
+  resuelve las reservas globales. No se instaló APK, no se cambió la base del
+  teléfono ni se desplegó SQL.
+
 ## Retomar aquí: 17/12/26, 21:45 CST
 
 **Palabras para continuar:** «Continuar COCA-ADOBADA desde el avance del
@@ -21,9 +112,10 @@ verificar únicamente lo que pueda haber cambiado desde el 17/12.
    concurrencia en PostgreSQL aislado. No habilitar el indicador, desplegar
    sus políticas, instalar APK ni escribir directamente en la base del
    teléfono como atajo sin una intervención preparada, probada y autorizada.
-3. El detalle de Mesa aún necesita manejar e informar errores de carga sin
-   quedar esperando indefinidamente. El intento de hoy se retiró porque no
-   pudo validarse limpiamente; ver detalles abajo antes de repetirlo.
+3. La protección local de errores iniciales de Mesa ya está implementada y
+   probada mediante simulación; falta probarla en el dispositivo y revisar
+   errores posteriores durante la actualización en tiempo real. No rehacer el
+   intento anterior retirado: ver la continuación más reciente arriba.
 4. Después completar reservas globales, no solo el cálculo local de tarjetas.
    Reservar al agregar; solo los carritos abandonados de Venta rápida vencen
    tras 15 minutos. Mesas, comandas y cuentas personales no caducan por

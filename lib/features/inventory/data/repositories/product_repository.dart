@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/database/database_helper.dart';
@@ -22,6 +23,26 @@ typedef StockConflictSnapshot = ({
   double remoteStock,
   int remoteRevision,
 });
+
+class PromoRecoveryPreview {
+  const PromoRecoveryPreview._({
+    required this.productId,
+    required this.name,
+    required this.components,
+    required this.componentNames,
+    required this.revision,
+    required this.active,
+    required this.session,
+  });
+
+  final int productId;
+  final String name;
+  final Map<int, int> components;
+  final Map<int, String> componentNames;
+  final int revision;
+  final bool active;
+  final SyncSession session;
+}
 
 class ProductRepository implements IProductRepository {
   ProductRepository({bool atomicPromoSync = _atomicPromoSyncEnabled})
@@ -99,6 +120,151 @@ class ProductRepository implements IProductRepository {
   Future<List<ProductEntity>> refreshFromCloud() async {
     await _syncFromCloud();
     return getAll(syncRemote: false);
+  }
+
+  Future<PromoRecoveryPreview> previewPromoRecovery(int productId) async {
+    final session = _sessionGuard.capture();
+    final response = await _supabase
+        .from('products')
+        .select('id,billar_id,name,is_promo,is_active,parent_id,stock_revision,'
+            'promo_items(child_id,quantity)')
+        .eq('billar_id', session.billarId)
+        .eq('id', productId)
+        .maybeSingle()
+        .timeout(const Duration(seconds: 8));
+    _sessionGuard.require(session);
+    if (response == null ||
+        response['id'] != productId ||
+        response['billar_id'] != session.billarId ||
+        response['name'] is! String ||
+        response['is_promo'] != 1 ||
+        response['parent_id'] != null ||
+        response['stock_revision'] is! int ||
+        response['is_active'] is! bool ||
+        response['promo_items'] is! List) {
+      throw StateError('La promoción remota no es válida.');
+    }
+    final components = <int, int>{};
+    for (final item in response['promo_items'] as List) {
+      if (item is! Map ||
+          item['child_id'] is! int ||
+          item['quantity'] is! int ||
+          (item['child_id'] as int) <= 0 ||
+          (item['quantity'] as int) <= 0 ||
+          components.containsKey(item['child_id'])) {
+        throw StateError('Los componentes remotos no son válidos.');
+      }
+      components[item['child_id'] as int] = item['quantity'] as int;
+    }
+    if (components.isEmpty) {
+      throw StateError('La promoción remota no tiene componentes.');
+    }
+    final db = await _db.database;
+    final preview = PromoRecoveryPreview._(
+      productId: productId,
+      name: response['name'] as String,
+      revision: response['stock_revision'] as int,
+      active: response['is_active'] as bool,
+      components: Map.unmodifiable(components),
+      componentNames: const {},
+      session: session,
+    );
+    final names = await _validatePromoRecovery(db, preview);
+    return PromoRecoveryPreview._(
+      productId: productId,
+      name: preview.name,
+      revision: preview.revision,
+      active: preview.active,
+      components: preview.components,
+      componentNames: Map.unmodifiable(names),
+      session: session,
+    );
+  }
+
+  Future<Map<int, String>> _validatePromoRecovery(
+    DatabaseExecutor db,
+    PromoRecoveryPreview preview,
+  ) async {
+    _sessionGuard.require(preview.session);
+    final products = await db.query(
+      'products',
+      where: 'id = ? AND billar_id = ?',
+      whereArgs: [preview.productId, preview.session.billarId],
+    );
+    final pending = await db.query(
+      'pending_owner_promos',
+      where: 'product_id = ?',
+      whereArgs: [preview.productId],
+    );
+    final deletions = await db.query(
+      'pending_product_deletions',
+      where: 'product_id = ? AND billar_id = ?',
+      whereArgs: [preview.productId, preview.session.billarId],
+    );
+    final existing = await db.query(
+      'promo_items',
+      where: 'parent_id = ?',
+      whereArgs: [preview.productId],
+    );
+    if (products.length != 1 ||
+        products.single['is_promo'] != 1 ||
+        products.single['parent_id'] != null ||
+        products.single['synced'] != 1 ||
+        products.single['stock_conflict'] != 0 ||
+        products.single['stock_revision'] != preview.revision ||
+        products.single['name'] != preview.name ||
+        (products.single['is_active'] == 1) != preview.active ||
+        pending.isNotEmpty ||
+        deletions.isNotEmpty ||
+        existing.isNotEmpty) {
+      throw StateError(
+        'La promoción local cambió, tiene cambios pendientes o ya tiene componentes.',
+      );
+    }
+    final names = <int, String>{};
+    for (final id in preview.components.keys) {
+      final children = await db.query(
+        'products',
+        where: 'id = ? AND billar_id = ? AND is_promo = 0 AND parent_id IS NULL',
+        whereArgs: [id, preview.session.billarId],
+      );
+      if (children.length != 1 ||
+          (preview.active && children.single['is_active'] != 1) ||
+          children.single['name'] is! String) {
+        throw StateError('Falta un producto válido de la promoción en este teléfono.');
+      }
+      names[id] = children.single['name'] as String;
+    }
+    _sessionGuard.require(preview.session);
+    return names;
+  }
+
+  Future<void> restorePromoComponents(PromoRecoveryPreview preview) async {
+    _sessionGuard.require(preview.session);
+    final latest = await previewPromoRecovery(preview.productId);
+    _sessionGuard.require(preview.session);
+    if (latest.name != preview.name ||
+        latest.revision != preview.revision ||
+        latest.active != preview.active ||
+        !mapEquals(latest.components, preview.components) ||
+        !mapEquals(latest.componentNames, preview.componentNames)) {
+      throw StateError('La promoción cambió; vuelve a revisar sus componentes.');
+    }
+    final db = await _db.database;
+    await db.transaction((txn) async {
+      final names = await _validatePromoRecovery(txn, preview);
+      if (!mapEquals(names, preview.componentNames)) {
+        throw StateError('Los productos cambiaron; vuelve a revisar la promoción.');
+      }
+      for (final item in preview.components.entries) {
+        await txn.insert('promo_items', {
+          'parent_id': preview.productId,
+          'child_id': item.key,
+          'quantity': item.value,
+        });
+      }
+      _sessionGuard.require(preview.session);
+    });
   }
 
   Future<void> _syncFromCloud() async {
