@@ -1,5 +1,45 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Reservas globales: consumos de personal y avisos, continuación del 17/12
+
+- **Continuar aquí:** completar conciliación de consumos pendientes y conectar
+  todas las escrituras y lecturas antes de desplegar; no volver a modificar
+  promociones que ya se recuperaron ni cerrar cuentas de prueba.
+- Se preparó `supabase\staff_global_stock_table_partial.sql`, sustitución
+  experimental de la RPC de consumo de Mesas y Comandas de personal. Para un
+  servicio activo, comparte el bloqueo por negocio y comprueba la reserva
+  antes de insertar; un reintento idéntico no vuelve a reservar y un UUID
+  reutilizado con otros datos se rechaza. Los servicios en conflicto conservan
+  los consumos para auditoría y los consumos tardíos en servicios cerrados
+  conservan su tratamiento anterior: ninguno de los dos pasa por el nuevo
+  control de stock activo. Sus consecuencias deben resolverse antes del
+  despliegue; no representan una garantía de stock disponible.
+- El adaptador de la pantalla original conserva los consumos rechazados o
+  pendientes en la base local e informa que no están confirmados, incluyendo
+  el código `PST04` cuando corresponde. Al reintentar exitosamente, consulta
+  el estado guardado y deja de marcar como pendiente un consumo confirmado.
+  Los demás errores de servidor al agregar siguen notificándose como errores;
+  no se crean pantallas alternativas ni se borran borradores.
+- **Limitación importante:** aún no hay una operación para quitar o resolver
+  explícitamente un consumo de personal rechazado desde la pantalla. Al
+  actualizar se vuelve a intentar enviar; podría confirmarse si después hay
+  stock. No desplegar ni presentar este comportamiento como conciliación
+  terminada. Los borradores offline no deben desaparecer silenciosamente.
+- Pasaron `node --test test\staff_global_stock_test.cjs
+  test\staff_table_service_test.cjs test\staff_personal_account_test.cjs`
+  en PGlite, y `flutter test --dart-define=STAFF_PILOT_ENABLED=true
+  test\staff_access_flow_test.dart test\staff_table_service_sync_test.dart`.
+  También pasó `flutter analyze` sobre los dos archivos Dart modificados.
+  En la primera ejecución Flutter, la prueba general falló en Informes porque
+  su dato simulado estaba una hora después del inicio y podía quedar fuera del
+  intervalo cerca de medianoche; se ajustó el dato al inicio del intervalo y
+  se repitió correctamente. No fue un fallo de la reserva.
+- Estas pruebas no cubren concurrencia real de PostgreSQL ni pruebas entre
+  teléfonos. Falta integrar los movimientos administrativos, catálogos,
+  cobros y cancelaciones con el mismo bloqueo, evitar doble descuento y
+  verificar la definición remota antes de aplicar cualquier RPC. No se
+  desplegó SQL, no se instaló APK nueva y no se cobraron cuentas en esta fase.
+
 ## Reservas globales: continuación del 17/12/26, 23:05 CST
 
 - En el borrador local, `staff_stock_assert_change` calcula por producto base

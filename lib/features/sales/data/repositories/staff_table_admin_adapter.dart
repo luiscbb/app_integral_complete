@@ -51,6 +51,25 @@ class StaffTableAdminAdapter {
   bool get canViewAll => allowedModules.contains(viewAllPermission);
   List<ProductEntity> get products => _products;
 
+  void _reportPendingSync(Object error, StackTrace stackTrace) {
+    log(
+      'No se pudo confirmar el servicio o consumo',
+      error: error,
+      stackTrace: stackTrace,
+    );
+    final code = error is PostgrestException ? error.code : null;
+    final message =
+        'Hay servicios o consumos guardados en este teléfono sin confirmar'
+        '${code == null ? '' : ' (código $code)'}. '
+        'Actualiza y revisa antes de cobrar.';
+    if (catalogMessage?.contains(message) != true) {
+      catalogMessage = [
+        if (catalogMessage != null) catalogMessage!,
+        message,
+      ].join('\n');
+    }
+  }
+
   Future<void> _initialize() async {
     if (_outbox != null) return;
     if (!AccountStorage.instance.isActive) {
@@ -190,10 +209,16 @@ class StaffTableAdminAdapter {
       )) {
         try {
           await _sync!.synchronize(session, draft.id);
-        } on PostgrestException {
-          // A transactional conflict is handled by the local draft state.
-        } on StateError {
-          // The draft remains durable for explicit review.
+        } on SocketException catch (error, stackTrace) {
+          _reportPendingSync(error, stackTrace);
+        } on TimeoutException catch (error, stackTrace) {
+          _reportPendingSync(error, stackTrace);
+        } on http.ClientException catch (error, stackTrace) {
+          _reportPendingSync(error, stackTrace);
+        } on PostgrestException catch (error, stackTrace) {
+          _reportPendingSync(error, stackTrace);
+        } on StateError catch (error, stackTrace) {
+          _reportPendingSync(error, stackTrace);
         }
       }
       for (final draft in drafts.where((draft) => draft.state == 'active')) {
@@ -314,12 +339,12 @@ class StaffTableAdminAdapter {
     StaffTableServiceDraft confirmed = draft;
     try {
       confirmed = await _sync!.synchronize(session, draft.id);
-    } on SocketException {
-      // The durable draft remains pending for retry.
-    } on TimeoutException {
-      // The durable draft remains pending for retry.
-    } on http.ClientException {
-      // The durable draft remains pending for retry.
+    } on SocketException catch (error, stackTrace) {
+      _reportPendingSync(error, stackTrace);
+    } on TimeoutException catch (error, stackTrace) {
+      _reportPendingSync(error, stackTrace);
+    } on http.ClientException catch (error, stackTrace) {
+      _reportPendingSync(error, stackTrace);
     }
     return _normalized({
       ...table,
@@ -363,13 +388,17 @@ class StaffTableAdminAdapter {
     )).singleWhere((draft) => draft.id == serviceId);
     try {
       state = await _sync!.synchronizeConsumption(session, item, tableType);
-    } on SocketException {
-      // The durable item remains pending for retry.
-    } on TimeoutException {
-      // The durable item remains pending for retry.
-    } on http.ClientException {
-      // The durable item remains pending for retry.
+    } on SocketException catch (error, stackTrace) {
+      _reportPendingSync(error, stackTrace);
+    } on TimeoutException catch (error, stackTrace) {
+      _reportPendingSync(error, stackTrace);
+    } on http.ClientException catch (error, stackTrace) {
+      _reportPendingSync(error, stackTrace);
+    } on PostgrestException catch (error, stackTrace) {
+      _reportPendingSync(error, stackTrace);
+      if (error.code != 'PST04') rethrow;
     }
+    final pendingItems = await _outbox!.consumptions(session, serviceId);
     final items = List<Map<String, dynamic>>.from(
       (current['service_items'] as List? ?? const []).whereType<Map>().map(
         Map<String, dynamic>.from,
@@ -388,7 +417,8 @@ class StaffTableAdminAdapter {
       'service_items': items,
       'service_state': state.state,
       '_local_draft_state': state.state,
-      '_has_pending_consumption': state.state == 'pending' || !item.confirmed,
+      '_has_pending_consumption':
+          state.state == 'pending' || pendingItems.any((item) => !item.confirmed),
     });
   }
 }

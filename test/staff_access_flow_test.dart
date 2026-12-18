@@ -16,6 +16,7 @@ import 'package:app_integral_complete/features/inventory/presentation/pages/inve
 import 'package:app_integral_complete/features/quick_sale/presentation/pages/quick_sale_page.dart';
 import 'package:app_integral_complete/features/purchases/presentation/pages/purchases_page.dart';
 import 'package:app_integral_complete/features/reports/presentation/pages/reports_page.dart';
+import 'package:app_integral_complete/features/sales/data/repositories/staff_table_admin_adapter.dart';
 import 'package:app_integral_complete/features/sales/presentation/pages/billiard_tables_page.dart';
 import 'package:app_integral_complete/features/sales/presentation/widgets/table_status_card.dart';
 import 'package:app_integral_complete/features/special_client/presentation/pages/special_client_page.dart';
@@ -94,6 +95,7 @@ void main() {
       var reportCalls = 0;
       var serviceOpenCalls = 0;
       var serviceConsumptionCalls = 0;
+      var rejectTableConsumption = false;
       var conflictListCalls = 0;
       var conflictConsumptionCalls = 0;
       var openingReviewCalls = 0;
@@ -183,10 +185,9 @@ void main() {
         } else if (request.url.path == '/rest/v1/rpc/staff_read_report') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           expectSync(body['requested_report'], 'reports_kardex');
-          final date =
-              DateTime.parse(
-                body['start_at'] as String,
-              ).add(const Duration(hours: 1)).toIso8601String();
+          final date = DateTime.parse(
+            body['start_at'] as String,
+          ).toIso8601String();
           data = {
             'billar_id': 'A',
             'report': 'reports_kardex',
@@ -331,6 +332,14 @@ void main() {
         } else if (request.url.path ==
             '/rest/v1/rpc/staff_table_add_consumption') {
           serviceConsumptionCalls++;
+          if (rejectTableConsumption) {
+            return http.Response(
+              jsonEncode({'code': 'PST04', 'message': 'Stock insuficiente'}),
+              409,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           final item = {
             'request_id': body['requested_request_id'],
@@ -753,6 +762,50 @@ void main() {
         await tester.tap(find.text('CANCELAR'));
         await tester.pumpAndSettle();
         await waitFor(() => find.text('Mesa de personal').evaluate().isNotEmpty);
+        final tableAdapter = StaffTableAdminAdapter(
+          tableType: 'Billar',
+          allowedModules: {
+            StaffModule.billiardTablesOpen,
+            StaffModule.billiardTablesConsume,
+          },
+        );
+        rejectTableConsumption = true;
+        await tester.runAsync(() async {
+          final table = (await tableAdapter.load()).single;
+          final result = await tableAdapter.addConsumption(
+            table,
+            tableAdapter.products.first,
+          );
+          expect(result['_has_pending_consumption'], isTrue);
+          expect(tableAdapter.catalogMessage, contains('PST04'));
+          final localDb = await DatabaseHelper.instance.database;
+          var saved = await localDb.query('staff_table_service_consumptions');
+          expect(saved.single['confirmed'], 0);
+
+          final pendingTable = (await tableAdapter.load()).single;
+          expect(pendingTable['_has_pending_consumption'], isTrue);
+          expect(tableAdapter.catalogMessage, contains('PST04'));
+          saved = await localDb.query('staff_table_service_consumptions');
+          expect(saved.single['confirmed'], 0);
+
+          rejectTableConsumption = false;
+          final confirmedTable = (await tableAdapter.load()).single;
+          expect(confirmedTable['_has_pending_consumption'], isFalse);
+          expect(tableAdapter.catalogMessage, isNull);
+          saved = await localDb.query('staff_table_service_consumptions');
+          expect(saved.single['confirmed'], 1);
+          final added = await tableAdapter.addConsumption(
+            confirmedTable,
+            tableAdapter.products.first,
+          );
+          expect(added['_has_pending_consumption'], isFalse);
+
+          await localDb.delete('staff_table_service_consumptions');
+          await localDb.delete('staff_table_service_drafts');
+        });
+        activeServiceId = '';
+        activeServiceOpenedAt = '';
+        serviceItems = [];
         navigator.currentState!.pop();
         await tester.pumpAndSettle();
         await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
