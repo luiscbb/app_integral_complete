@@ -34,6 +34,12 @@
   anterior descrito más abajo, que reintentaba `PST04`, fue sustituido por la
   decisión de revisión manual. No se cambiaron promociones, cuentas del servidor
   ni las APK instaladas.
+- Siguiente integración: el catálogo de personal todavía devuelve stock físico;
+  Venta rápida descuenta localmente su carrito y la pantalla de Mesa descuenta su
+  orden. No basta con restar todas las reservas en el servidor: también se
+  descontaría dos veces la propia. Diseñar la disponibilidad por contexto,
+  manteniendo privados los detalles de otras cuentas, y comprobar productos base,
+  presentaciones y promociones compartidas antes de conectar esos cálculos.
 
 ## Reservas globales: consumos de personal y avisos, continuación del 17/12
 
