@@ -1,6 +1,37 @@
 # Avance: aislamiento por cuenta y sincronización
 
-## Estado vigente: 17/12/26, 22:36 CST
+## Prueba real posterior: 17/12/26, 22:49 CST
+
+- El usuario conectó el A60L y autorizó instalar y probar. Se instaló la misma
+  APK con `adb -s SOSPIROA60L4223004563 install -r`; ADB informó `Success`,
+  conservó la base existente y el SHA-256 instalado coincide con el del Redmi.
+  Ambas aplicaciones se abrieron con sus sesiones existentes: administrador
+  en Redmi y mesero 2 en A60L.
+- En Redmi, Mesa 1 mostró realmente el error de COCA-ADOBADA sin componentes.
+  La nueva revisión consultó el servidor y mostró **1 COCA COLA y 1 SABRITAS
+  ADOBADAS**. El primer intento de restaurar falló por `TimeoutException` de
+  8 segundos en la segunda consulta; no se escribió nada. La consulta
+  siguiente también agotó el tiempo. Tras recuperar conexión se reintentó y
+  la restauración sí terminó: Mesa 1 abrió con COCA-ADOBADA, cantidad 1 e
+  importe de consumo $55. Se salió y volvió a entrar, y la promoción seguía
+  visible con la misma cantidad. No se cobró ni se modificó la orden.
+- En A60L, el mesero abrió una Mesa 3 ya ocupada y el catálogo mostró COCA
+  COLA, SABRITAS ADOBADAS y COCA-ADOBADA sin error de formato. No se agregó ni
+  quitó ningún consumo: los consumos confirmados del personal no tienen una
+  operación simple de eliminación en esa pantalla. El A60L mostró 24
+  disponibles para la promoción en Mesa 3; el Redmi mostró 23 en Mesa 1,
+  donde ya hay una promoción en la orden. Son contextos diferentes y esta
+  observación no prueba un recálculo global correcto: las reservas globales
+  siguen sin implementar ni probar entre módulos. No presentar esta APK como
+  solución a ese pendiente.
+- Las pruebas llamadas «simuladas» son pruebas automáticas con servidor de
+  prueba; no son un modo ni una restricción de la APK instalada. La aplicación
+  instalada usa la conexión configurada real. La verificación anterior sí se
+  efectuó con los teléfonos y el servidor enlazado, cuyos datos son ficticios
+  según el usuario. Sigue pendiente probar otras operaciones y módulos, además
+  de implementar las reservas globales.
+
+## Estado anterior: 17/12/26, 22:36 CST
 
 **Continuar aquí:** probar la recuperación de COCA-ADOBADA en el Redmi con la
 APK instalada; después implementar reservas globales entre módulos. No volver a
