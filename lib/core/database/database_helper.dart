@@ -369,7 +369,7 @@ class DatabaseHelper {
     final path = await _databasePath(filePath);
     return await openDatabase(
       path,
-      version: 65,
+      version: 66,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
       singleInstance: singleInstance,
@@ -377,6 +377,9 @@ class DatabaseHelper {
   }
 
   Future<void> _upgradeDB(Database db, int oldV, int newV) async {
+    if (oldV < 66) {
+      await _createStaffQuickSaleReservationIdentity(db);
+    }
     if (oldV < 64) {
       await _createPendingManualMatches(db);
     }
@@ -1262,6 +1265,17 @@ class DatabaseHelper {
     ''');
   }
 
+  Future<void> _createStaffQuickSaleReservationIdentity(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS staff_quick_sale_reservation_identity (
+        actor_id TEXT NOT NULL,
+        billar_id TEXT NOT NULL,
+        reservation_id TEXT NOT NULL UNIQUE,
+        PRIMARY KEY (actor_id, billar_id)
+      )
+    ''');
+  }
+
   Future<void> _createPendingStaffSales(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS pending_staff_sales (
@@ -1495,6 +1509,7 @@ class DatabaseHelper {
     await _createStaffPurchaseOperations(db);
     await _createStaffProviderOperations(db);
     await _createStaffSaleCache(db);
+    await _createStaffQuickSaleReservationIdentity(db);
     await _createReconciledStaffSales(db);
     await _createStaffPersonalAccountCheckoutOutbox(db);
     await _createPendingOwnerPromos(db);

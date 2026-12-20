@@ -133,7 +133,7 @@ void main() {
 
       var db = await DatabaseHelper.instance.database;
       try {
-        expect(await db.getVersion(), 65);
+        expect(await db.getVersion(), 66);
         await db.insert('products', {
           'id': 1,
           'billar_id': 'A',

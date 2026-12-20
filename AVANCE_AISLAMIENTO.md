@@ -1,6 +1,50 @@
 # Avance: aislamiento por cuenta y sincronización
 
-## Continuidad prioritaria: cierre del 17/12/26, 23:55 CST
+## Continuidad prioritaria: cierre del 20/12/26
+
+**Frase para continuar:** «Continuar reservas globales desde el cierre del
+20/12 en AVANCE_AISLAMIENTO; respetar lo ya implementado y probado, sin
+rehacer promociones ni dar por probados los teléfonos».
+
+- **Estado:** trabajo experimental local, **no listo para producción**.
+  No se desplegó el SQL de reservas ni se instaló una APK con esta solución.
+  No se modificaron las promociones recuperadas ni se probó la reserva global
+  entre teléfonos. Las pruebas locales no sustituyen esa validación.
+- **Ya preparado:** instantánea coherente de stock y reservas por contexto,
+  identidad persistente de Venta rápida en SQLite v66 y cobros experimentales
+  protegidos de Mesa, Comanda y Cuenta personal. Los cobros protegidos no se
+  concedieron a `authenticated` ni se conectaron a la aplicación. La primera
+  integración de Venta rápida se retiró por no resolver la identidad durable,
+  las respuestas inciertas y el cobro/liberación atómicos; no volver a activarla
+  sin resolverlos. Las rutas anteriores y escrituras heredadas aún no están
+  coordinadas.
+- **Siguiente paso prioritario:** diseñar e implementar control de versión o
+  generación para Cuenta personal y una conciliación durable. Una copia
+  antigua no debe volver a registrar consumos ya cobrados; los cambios se
+  conservarán para **revisión manual**, como eligió el usuario, sin modificar
+  automáticamente la venta cerrada. Permitir abrir legítimamente una cuenta
+  nueva después del cobro. La revisión manual para este caso aún no existe.
+- **Después:** completar Venta rápida durable, coordinación de escrituras
+  administrativas, consumos tardíos, cancelaciones y cobros; integrar la
+  disponibilidad contextual sin descontar dos veces la reserva propia.
+  Comparar definiciones, permisos, RLS y rutas efectivas del servidor antes
+  de cualquier despliegue. Mantener el rechazo `PST04` de consumos para
+  revisión manual y sin reintentos automáticos; solo Venta rápida caduca
+  tras 15 minutos. La autorización del usuario permite modificar datos de
+  prueba, pero no equivale a haber desplegado ni validado la solución.
+- **Validación realizada:** pasaron cinco pruebas PGlite dirigidas de reservas,
+  servicios y cobros, y dos pruebas Flutter de migración v65 a v66 y caché.
+  PostgreSQL 17.12 aislado verificó instantáneas y carreras entre reservas y
+  cobros protegidos en ambos órdenes. No cubre todas las escrituras ni sustituye
+  las pruebas en dispositivos. Para repetir concurrencia, con Docker activo,
+  establecer `STAFF_POSTGRES_DB_CONTAINER` y ejecutar las pruebas
+  `staff_global_stock_postgres_concurrency_test.cjs` y
+  `staff_table_postgres_concurrency_test.cjs`; crean bases aisladas propias.
+- **No rehacer ni borrar:** conservar `.vscode\settings.json` y los archivos
+  no rastreados de `supabase\.temp`, ajenos a este avance. Las secciones
+  inferiores conservan el historial; prevalece este cierre ante discrepancias.
+
+## Cierre anterior: 17/12/26, 23:55 CST
 
 **Frase para continuar:** «Continuar reservas globales desde el cierre del
 17/12 en AVANCE_AISLAMIENTO; seguir las fases sin rehacer promociones ni
@@ -47,6 +91,149 @@ dar por probados los teléfonos».
   commits ni borrarlos. Las secciones inferiores son historial; ante
   contradicciones, prevalecen este cierre y las decisiones más recientes.
 
+## Preflight posterior al 17/12/26
+
+- El 19/12/26 se volvió a ejecutar el conjunto dirigido de reservas globales:
+  `node --test test/staff_global_stock_test.cjs
+  test/staff_table_service_test.cjs test/staff_personal_account_test.cjs`
+  pasó los 3 casos PGlite. La suite Flutter de acceso de personal, cuentas
+  personales, Mesa y descarga de promociones pasó las 4 pruebas ejecutadas.
+  Estos resultados siguen siendo locales y no prueban concurrencia real ni
+  teléfonos.
+- Docker Desktop no está disponible en esta sesión. El intento de
+  `supabase status` mostró que no podía conectar con el daemon; el volcado
+  remoto de esquema quedó bloqueado por la misma condición. No se creó ningún
+  archivo de esquema remoto ni se modificó el proyecto enlazado.
+- No se ejecutó SQL en producción, no se instaló APK nueva, no se cobró ni se
+  cerró una cuenta y no se rehizo ninguna promoción. Continuar por la fase 4:
+  comparar las definiciones efectivas del servidor y permisos cuando Docker o
+  una conexión PostgreSQL controlada estén disponibles; después integrar y
+  validar la solución completa antes de despliegue.
+
+## Corrección de la integración de Venta rápida: 19/12/26
+
+- PostgreSQL 17.12 aislado validó bloqueo real por negocio: con 10 unidades,
+  el primer actor reservó 6 y el segundo recibió `PST04` al competir por las
+  mismas existencias.
+- La conexión experimental a esa RPC se retiró al revisarla: no se confirmó
+  su despliegue, el UUID se perdía al reiniciar,
+  la respuesta incierta y el borrador offline no se conciliaban, y la liberación
+  después del cobro no era atómica. Las pruebas anteriores no cubrían esos
+  casos. La pantalla vuelve a su comportamiento anterior; Venta rápida no está
+  conectada a reservas globales.
+- El volcado remoto falló por autenticación; más tarde se realizó la
+  comparación parcial de funciones indicada abajo. No se reemplazó SQL remoto, no se
+  instalaron APK y no se tocaron promociones. La prueba local de concurrencia
+  no valida las otras rutas de escritura ni los teléfonos.
+
+## Continuación local: identidad y concurrencia entre módulos
+
+- Se preparó en el SQL experimental `staff_stock_reserved_other_quantities`:
+  devuelve cantidades agregadas por producto base excluyendo solo el carrito,
+  cuenta, servicio o mesa administrativa autorizados para el contexto. Una
+  consulta global no incluye identificadores ni detalles de cuentas ajenas.
+  Promociones y presentaciones se expanden a sus componentes. La función
+  comprueba permisos, usa el bloqueo por negocio y falla ante incoherencias;
+  cuando no hay todavía un contexto propio, el cliente deberá pedir `all`.
+  Esta consulta solo devuelve reservas y no debe combinarse con otra lectura
+  independiente de stock físico.
+- Las pruebas PGlite comprueban contextos propios, permisos `view_all`,
+  acceso denegado, carrito vencido, consumos tardíos y mesa reemplazada por un
+  servicio activo. PostgreSQL 17 verificó la vista propia y la agregada de
+  otro usuario; también verificó que una consulta espere una reserva en curso
+  antes de mostrar el agregado confirmado. No se conectaron pantallas ni se
+  desplegó la función; las escrituras heredadas aún no participan necesariamente
+  del bloqueo.
+- Se preparó además `staff_stock_context_snapshot`, que obtiene stock físico
+  y reservas ajenas al contexto autorizado en una sola instantánea. Reutiliza
+  una función privada de permisos y agregación; solo devuelve productos base
+  y cantidades, sin datos de cuentas ajenas. La variante global usa el mismo
+  mecanismo con contexto `all`. La reserva propia se excluye según el estado
+  confirmado en el servidor; aún falta conciliar los cambios locales offline
+  y evitar que el cliente la descuente dos veces.
+- Pasaron los tres casos PGlite dirigidos y la prueba en PostgreSQL 17.12
+  aislado. Esta última pausó la lectura mientras otra transacción modificaba
+  stock y reservas: la vista global conservó `10:4` y la posterior `4:6`;
+  la vista contextual conservó `10:2` y la posterior `4:3`. También rechazó
+  una consulta cuyos permisos se revocaron mientras esperaba el bloqueo.
+  Esto verifica coherencia de lectura, no que las escrituras heredadas o los
+  cobros respeten el bloqueo. No se desplegó ni conectó a pantallas.
+- Se preparó en SQLite v66 una identidad persistente de reserva de Venta
+  rápida, aislada por usuario y negocio en cada instalación. La migración
+  desde v65 conserva el carrito. Reabrir la base o solicitar la identidad en
+  paralelo conserva el mismo UUID. Todavía no se conecta a ninguna RPC:
+  faltan persistir y conciliar operaciones inciertas y coordinar el cobro.
+- Una prueba repetible en PostgreSQL 17.12 aislado verifica el bloqueo real
+  entre una reserva de promoción de Venta rápida y, por separado, Cuenta
+  personal, Mesa y Comanda. Se comprobó que la segunda sesión espera el
+  bloqueo y recibe `PST04`, que no se guardan esos consumos y que el stock
+  físico no cambia. No cubre escrituras administrativas, cobros ni teléfonos.
+- Se logró consultar el servidor enlazado en modo estrictamente de solo
+  lectura, sin credenciales adicionales. Las RPC de reservas globales no
+  aparecen; sí aparecen las funciones de catálogo, Cuenta personal y Mesa.
+  Se compararon los cuerpos de guardar cuenta y agregar consumo con los
+  borradores locales. Sus diferencias incluyen el bloqueo y las validaciones
+  nuevas; se debe preservar la definición efectiva al preparar el despliegue.
+- Las tablas remotas de productos, mesas y cuentas tienen RLS habilitado y
+  conceden escrituras al rol autenticado. Hay políticas permisivas y también
+  restrictivas, además de disparadores en productos y mesas: no se debe
+  concluir el alcance del acceso solo por las concesiones. Los cuerpos de
+  cuatro guardas consultadas no llaman directamente al bloqueo compartido
+  ni a la comprobación de reservas; falta evaluar llamadas indirectas y
+  coordinar las rutas administrativas heredadas. La tabla de consumos de
+  personal no concede escrituras directas a ese rol. No se modificaron
+  funciones ni datos remotos. La revisión de permisos y cobros no está completa.
+
+## Continuación local: cobro protegido de Mesa y Comanda
+
+- Se preparó `staff_table_checkout_reserved` como envoltura experimental del
+  cobro existente, sin conceder ejecución a `authenticated`. Toma el bloqueo
+  por negocio, bloquea los productos afectados, comprueba que las existencias
+  cubran las reservas totales y delega el cobro y cierre atómicos originales.
+  Así no vuelve a reservar el consumo propio y preserva las reservas ajenas.
+  Respeta la configuración de existencias negativas y conserva el rechazo de
+  pagos insuficientes. Un reintento confirmado reutiliza el recibo original.
+- PGlite comprobó instalación repetida, permisos, pago insuficiente, rechazo
+  ante reservas superiores al stock, recuperación con el mismo identificador,
+  reintento idempotente y cobro de presentación y promoción en Mesa y Comanda.
+  Las pruebas no modificaron las promociones del servidor.
+- PostgreSQL 17.12 aislado probó ambas secuencias: cobro seguido de una reserva
+  competidora y reserva confirmada antes del cobro. Con diez unidades, el
+  cobro de cuatro dejó seis disponibles para la reserva ajena; una solicitud
+  de siete esperó y recibió `PST04`, mientras una de seis se conservó.
+- **Todavía no está conectado ni habilitado para la aplicación.** La ruta
+  anterior sigue sin coordinarse; quedan Venta rápida y el resto de rutas de Cuenta personal,
+  ajustes tardíos, cancelaciones y escrituras administrativas heredadas. El
+  bloqueo solo protege las operaciones que lo usan y no sustituye la revisión
+  del SQL efectivo y permisos del servidor. No se desplegó ni se probaron
+  teléfonos. La solución completa sigue sin estar lista para producción.
+
+## Continuación local: cobro protegido de Cuenta personal
+
+- Se preparó `staff_personal_checkout_reserved`, sin conceder ejecución a
+  `authenticated`. Comprueba permisos y propiedad o `view_all`, compara los
+  consumos con la cuenta confirmada y comparte el bloqueo global antes de
+  delegar al registro atómico de la venta. La comprobación de reservas ahora
+  se comparte de forma privada con el cobro protegido de Mesas y Comandas.
+- PGlite verificó permisos, cuenta ajena, pago insuficiente, datos desactualizados,
+  reserva competidora, cierre, reintento con el mismo identificador y
+  recuperación del comprobante. También se comprobó la opción existente de
+  permitir existencias negativas. PostgreSQL 17.12 aislado verificó carreras
+  con Venta rápida en ambos órdenes y confirmó el cierre, el stock y la
+  reserva restante; se repitieron también las pruebas reales globales.
+- **Bloqueo pendiente:** guardar Cuenta personal envía una lista completa sin
+  versión esperada. Si otra pantalla cobra mientras una copia antigua sigue
+  abierta, un guardado posterior podría volver a registrar consumos ya cobrados.
+  El bloqueo serializa las operaciones, pero no identifica esa copia antigua.
+  Hace falta un protocolo de versión/generación y conciliación que también
+  permita abrir legítimamente una cuenta nueva después del cobro. El usuario
+  eligió conservar esos cambios para **revisión manual**, sin modificar
+  automáticamente la venta cobrada; todavía falta implementarlo y probarlo.
+- La RPC de venta original continúa accesible según sus concesiones existentes
+  y no usa esta envoltura. No conectar ni habilitar el cambio hasta coordinar
+  todas las rutas y comparar los permisos efectivos del servidor. No se
+  desplegó SQL, no se cambió ninguna promoción y no se probaron teléfonos.
+
 ## Revisión manual de consumos rechazados: continuación
 
 - El usuario eligió **revisión manual** cuando el servidor rechaza un consumo
@@ -84,9 +271,9 @@ dar por probados los teléfonos».
 - Siguiente integración: el catálogo de personal todavía devuelve stock físico;
   Venta rápida descuenta localmente su carrito y la pantalla de Mesa descuenta su
   orden. No basta con restar todas las reservas en el servidor: también se
-  descontaría dos veces la propia. Diseñar la disponibilidad por contexto,
-  manteniendo privados los detalles de otras cuentas, y comprobar productos base,
-  presentaciones y promociones compartidas antes de conectar esos cálculos.
+  descontaría dos veces la propia. La instantánea contextual anterior está
+  preparada localmente; falta conciliarla con los borradores y conectar los
+  cálculos de cada catálogo solo cuando las escrituras estén coordinadas.
 
 ## Historial: consumos de personal y avisos, antes de la revisión manual
 

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import '../../../core/services/sync_session.dart';
+import '../../../core/utils/uuid_v4.dart';
 import '../domain/entities/staff_sale_product.dart';
 
 class StaffSaleCache {
@@ -10,6 +11,35 @@ class StaffSaleCache {
 
   final Database database;
   final void Function(SyncSession) requireSession;
+
+  Future<String> reservationId(SyncSession session) async {
+    if (session.actorId.trim().isEmpty || session.billarId.trim().isEmpty) {
+      throw ArgumentError('La cuenta o el billar de la reserva no es válido.');
+    }
+    return database.transaction((txn) async {
+      requireSession(session);
+      final rows = await txn.query(
+        'staff_quick_sale_reservation_identity',
+        columns: ['reservation_id'],
+        where: 'actor_id = ? AND billar_id = ?',
+        whereArgs: [session.actorId, session.billarId],
+        limit: 1,
+      );
+      final String id;
+      if (rows.isEmpty) {
+        id = newUuidV4();
+        await txn.insert('staff_quick_sale_reservation_identity', {
+          'actor_id': session.actorId,
+          'billar_id': session.billarId,
+          'reservation_id': id,
+        });
+      } else {
+        id = rows.single['reservation_id'] as String;
+      }
+      requireSession(session);
+      return id;
+    });
+  }
 
   Future<void> replaceCatalog(
     SyncSession session,

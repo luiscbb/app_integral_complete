@@ -115,12 +115,34 @@ void main() {
       var cache = StaffSaleCache(db, requireSession);
       var session = capture();
       try {
-        expect(await db.getVersion(), 65);
+        expect(await db.getVersion(), 66);
         expect((await db.query('products')).single, {
           'id': 1,
           'stock': 100.0,
           'cost': 77.0,
         });
+        final identities = await Future.wait([
+          cache.reservationId(session),
+          cache.reservationId(session),
+        ]);
+        final reservationId = identities.first;
+        expect(identities.last, reservationId);
+        expect(
+          reservationId,
+          matches(
+            RegExp(
+              r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+            ),
+          ),
+        );
+        billar = 'Y';
+        generation++;
+        session = capture();
+        expect(await cache.reservationId(session), isNot(reservationId));
+        billar = 'X';
+        generation++;
+        session = capture();
+        expect(await cache.reservationId(session), reservationId);
         await cache.replaceCatalog(session, [
           product(1),
           product(2, stock: 20),
@@ -171,6 +193,8 @@ void main() {
         session = capture();
         expect(await cache.catalog(session), isEmpty);
         expect(await cache.cart(session), isEmpty);
+        expect(await cache.reservationId(session), isNot(reservationId));
+        await expectLater(cache.reservationId(stale), throwsStateError);
         await expectLater(cache.saveCart(session, {1: 1}), throwsStateError);
         await cache.replaceCatalog(session, [product(1, stock: 999)]);
         await cache.saveCart(session, {1: 2});
@@ -201,6 +225,7 @@ void main() {
         db = await ffi.databaseFactoryFfi.openDatabase(file);
         cache = StaffSaleCache(db, requireSession);
         expect(await cache.cart(session), {1: 1});
+        expect(await cache.reservationId(session), reservationId);
         expect(
           (await StaffQuickSaleOutbox.staffCache(
             cache,

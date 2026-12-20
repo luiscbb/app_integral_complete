@@ -354,6 +354,123 @@ test('table checkout is atomic, scoped and idempotent', async () => {
     assert.equal((await db.query(
       'select is_occupied from public.billiard_tables where billar_id=\'A\' and id=1',
     )).rows[0].is_occupied, 0);
+
+    await db.exec(`
+      create function public.has_billar_role(b text, roles text[]) returns boolean
+      language sql stable security definer as $$
+        select exists (select 1 from public.business_memberships m
+          where m.user_id=auth.uid() and m.billar_id=b and m.is_active
+            and not m.must_change_password and m.role=any(roles))
+      $$;
+      create function public.has_staff_module_access(b text, module text) returns boolean
+      language sql stable security definer as $$
+        select exists (select 1 from public.business_memberships m
+          where m.user_id=auth.uid() and m.billar_id=b and m.is_active
+            and not m.must_change_password
+            and (m.role='admin' or module=any(m.allowed_modules)))
+      $$;
+      create table public.personal_customer_accounts (
+        billar_id text not null, client_key text not null, actor_id uuid, items jsonb not null
+      );
+      insert into public.business_memberships values
+        ('${actor(1)}','C','manager',true,false,'mesero',
+          '{billiard_tables,billiard_tables_open,billiard_tables_consume,quick_sale,dine_in,dine_in_open,dine_in_consume}'),
+        ('${actor(6)}','C','manager',true,false,'cajero',
+          '{billiard_tables,billiard_tables_charge,billiard_tables_view_all,dine_in,dine_in_charge,dine_in_view_all}');
+      insert into public.billar_settings values ('C',0,false);
+      insert into public.billiard_tables (id,billar_id,name,table_type) values
+        (1,'C','Mesa C','Billar'),(2,'C','Comanda C','Comanda');
+      insert into public.products
+        (id,billar_id,name,cost,price,stock,is_promo,parent_id,pieces_per_unit,is_active)
+      values (101,'C','Base',1,10,10,0,null,1,true),
+             (102,'C','Caja',4,40,0,0,101,4,true),
+             (103,'C','Promo',2,15,0,1,null,1,true);
+      insert into public.promo_items values (103,101,2);
+      insert into public.personal_customer_accounts values
+        ('C','client:otro','${actor(1)}','[{"product_id":101,"quantity":1}]');
+    `);
+    for (const file of [
+      'staff_global_stock_partial.sql',
+      'staff_global_stock_table_partial.sql',
+      'staff_global_stock_table_checkout_partial.sql',
+    ]) {
+      const sql = fs.readFileSync(path.join(__dirname, '..', 'supabase', file), 'utf8');
+      await db.exec(sql);
+      await db.exec(sql);
+    }
+    const checkoutReserved = async (n, s, revision, total, paid = total, type = 'Billar') =>
+      (await db.query(
+        `select public.staff_table_checkout_reserved($1,'C',$2,$3,$4,0,$5,'Efectivo',$6) as data`,
+        [request(n), type, service(s), revision, total, paid],
+      )).rows[0].data;
+    await db.exec('set role authenticated');
+    await as(6);
+    await assert.rejects(checkoutReserved(200, 200, 0, 40), /permission denied/i);
+    await db.exec(`reset role;
+      grant execute on function public.staff_table_checkout_reserved(
+        uuid,text,text,uuid,bigint,double precision,double precision,text,double precision
+      ) to authenticated;
+      set role authenticated`);
+    await as(1);
+    await db.query(
+      `select public.staff_table_open($1,'C',1,'Billar',now())`, [service(200)],
+    );
+    await db.query(
+      `select public.staff_table_add_consumption($1,'C',$2,'Billar',102,'Caja',1,40,now())`,
+      [request(201), service(200)],
+    );
+    const quickReservation = '30000000-0000-4000-8000-000000000001';
+    await db.query(
+      `select public.staff_quick_sale_stock_reserve($1,'C','[{"product_id":101,"quantity":5}]')`,
+      [quickReservation],
+    );
+    await as(6);
+    const guardedRevision = (await db.query(
+      `select public.staff_table_checkout_snapshot('C','Billar',$1,null,null) as data`,
+      [service(200)],
+    )).rows[0].data.revision;
+    await assert.rejects(checkoutReserved(200, 200, guardedRevision, 40, 39), /debe cubrir el total/i);
+    await db.exec(`reset role;
+      update public.staff_quick_sale_stock_reservations
+      set items='[{"product_id":101,"quantity":6}]' where reservation_id='${quickReservation}';
+      set role authenticated`);
+    await assert.rejects(
+      checkoutReserved(200, 200, guardedRevision, 40),
+      error => error.code === 'PST04',
+    );
+    await db.exec(`reset role;
+      update public.staff_quick_sale_stock_reservations
+      set items='[{"product_id":101,"quantity":5}]' where reservation_id='${quickReservation}';
+      set role authenticated`);
+    const protectedSale = await checkoutReserved(200, 200, guardedRevision, 40);
+    assert.deepEqual(await checkoutReserved(200, 200, guardedRevision, 40), protectedSale);
+    await assert.rejects(checkoutReserved(200, 200, guardedRevision, 40, 41), /identificador/i);
+    await db.exec('reset role');
+    assert.equal((await db.query('select stock from public.products where id=101')).rows[0].stock, 6);
+    assert.equal((await db.query(
+      `select state from public.staff_table_service_requests where service_id=$1`, [service(200)],
+    )).rows[0].state, 'closed');
+    assert.equal((await db.query(
+      `select count(*)::int as n from public.sales_history where billar_id='C'`,
+    )).rows[0].n, 1);
+    await db.exec('set role authenticated');
+    await as(1);
+    await db.query(`select public.staff_quick_sale_stock_reserve($1,'C','[]')`, [quickReservation]);
+    await db.query(
+      `select public.staff_table_open($1,'C',2,'Comanda',now())`, [service(201)],
+    );
+    await db.query(
+      `select public.staff_table_add_consumption($1,'C',$2,'Comanda',103,'Promo',1,15,now())`,
+      [request(202), service(201)],
+    );
+    await as(6);
+    const orderRevision = (await db.query(
+      `select public.staff_table_checkout_snapshot('C','Comanda',$1,null,null) as data`,
+      [service(201)],
+    )).rows[0].data.revision;
+    assert.equal((await checkoutReserved(203, 201, orderRevision, 15, 15, 'Comanda')).total, 15);
+    await db.exec('reset role');
+    assert.equal((await db.query('select stock from public.products where id=101')).rows[0].stock, 4);
   } finally {
     await db.close();
   }

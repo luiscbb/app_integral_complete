@@ -55,8 +55,22 @@ async function mustPsql(targetDatabase, sql) {
   return result.stdout;
 }
 
+async function waitForActivity(applicationName, condition) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const count = await mustPsql(database, `
+      select count(*) from pg_stat_activity
+      where datname=current_database() and application_name='${applicationName}'
+        and ${condition};
+    `);
+    if (count === '1') return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail(`No se observó la actividad esperada: ${applicationName}`);
+}
+
 test(
-  'real PostgreSQL serializes openings, checkout races, and revocation',
+  'real PostgreSQL serializes openings, protected checkouts, reservations and revocation',
   { skip: !container && 'Set STAFF_POSTGRES_DB_CONTAINER to run this integration test.' },
   async () => {
     const actor = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -387,6 +401,295 @@ test(
         ).trim(),
         'f',
       );
+
+      await mustPsql(database, `
+        create function public.has_billar_role(b text, roles text[]) returns boolean
+        language sql stable security definer as $$
+          select exists (select 1 from public.business_memberships m
+            where m.user_id=auth.uid() and m.billar_id=b and m.is_active
+              and not m.must_change_password and m.role=any(roles))
+        $$;
+        create function public.has_staff_module_access(b text, module text) returns boolean
+        language sql stable security definer as $$
+          select exists (select 1 from public.business_memberships m
+            where m.user_id=auth.uid() and m.billar_id=b and m.is_active
+              and not m.must_change_password
+              and (m.role='admin' or module=any(m.allowed_modules)))
+        $$;
+        create table public.personal_customer_accounts (
+          billar_id text not null, client_key text not null, client_name text not null,
+          actor_id uuid, items jsonb not null, updated_at timestamptz not null default now(),
+          primary key (billar_id,client_key)
+        );
+        create table public.personal_clients (
+          billar_id text not null, client_id text not null, is_active boolean not null default true,
+          primary key (billar_id,client_id)
+        );
+        insert into public.business_memberships values
+          ('${actor(1)}','C','manager',true,false,'mesero',
+            '{billiard_tables,billiard_tables_open,billiard_tables_consume,personal_account,personal_account_consume}'),
+          ('${actor(2)}','C','manager',true,false,'venta','{quick_sale}'),
+          ('${actor(3)}','C','manager',true,false,'cajero',
+            '{billiard_tables,billiard_tables_charge,billiard_tables_view_all,personal_account,personal_account_charge,personal_account_view_all}');
+        insert into public.billar_settings values ('C',0,false);
+        insert into public.billiard_tables (id,billar_id,name,table_type)
+          values (1,'C','Mesa C','Billar');
+        insert into public.products
+          (id,billar_id,name,cost,price,stock,is_promo,parent_id,pieces_per_unit,is_active)
+          values (101,'C','Base',1,10,10,0,null,1,true);
+      `);
+      for (const file of [
+        'staff_global_stock_partial.sql',
+        'staff_global_stock_table_partial.sql',
+        'staff_global_stock_table_checkout_partial.sql',
+        'staff_global_stock_personal_partial.sql',
+        'staff_sale_recording_partial.sql',
+        'staff_global_stock_personal_checkout_partial.sql',
+      ]) {
+        await mustPsql(database, fs.readFileSync(
+          path.join(__dirname, '..', 'supabase', file), 'utf8',
+        ));
+      }
+      await mustPsql(database, `
+        grant execute on function public.staff_table_checkout_reserved(
+          uuid,text,text,uuid,bigint,double precision,double precision,text,double precision
+        ) to authenticated;
+        grant execute on function public.staff_personal_checkout_reserved(
+          uuid,text,text,text,text,double precision,double precision,text,jsonb
+        ) to authenticated;
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(1)}',false);
+        select public.staff_table_open('${service(50)}','C',1,'Billar','${openedAt}');
+        select public.staff_table_add_consumption(
+          '${request(50)}','C','${service(50)}','Billar',101,'Base',4,10,'${openedAt}'
+        );
+      `);
+      const protectedRevision = Number((await mustPsql(database, `
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(3)}',false);
+        select (public.staff_table_checkout_snapshot(
+          'C','Billar','${service(50)}',null,null
+        )->>'revision')::bigint;
+      `)).split('\n').at(-1));
+      const heldCheckout = runPsql(database, `
+        set application_name='global_checkout_holder';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(3)}',false);
+        begin;
+        select public.staff_table_checkout_reserved(
+          '${request(51)}','C','Billar','${service(50)}',
+          ${protectedRevision},0,40,'Efectivo',40
+        );
+        select pg_sleep(8);
+        commit;
+      `);
+      await waitForActivity('global_checkout_holder', "wait_event='PgSleep'");
+      const reservation = runPsql(database, `
+        set application_name='global_checkout_competitor';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(2)}',false);
+        \\set VERBOSITY verbose
+        select public.staff_quick_sale_stock_reserve(
+          '${request(52)}','C','[{"product_id":101,"quantity":7}]'
+        );
+      `);
+      await waitForActivity('global_checkout_competitor', "wait_event_type='Lock'");
+      const [checkoutResult, reservationResult] = await Promise.all([heldCheckout, reservation]);
+      assert.equal(checkoutResult.code, 0, checkoutResult.stderr);
+      assert.notEqual(reservationResult.code, 0);
+      assert.match(reservationResult.stderr, /PST04/);
+      await mustPsql(database, `
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(2)}',false);
+        select public.staff_quick_sale_stock_reserve(
+          '${request(52)}','C','[{"product_id":101,"quantity":6}]'
+        );
+      `);
+      assert.equal(await mustPsql(database, `
+        select set_config('request.jwt.claim.sub','${actor(2)}',false);
+        select (select stock from public.products where id=101),
+          (select state from public.staff_table_service_requests where service_id='${service(50)}'),
+          (select count(*) from public.sales_history where billar_id='C'),
+          (select reserved_quantity from public.staff_stock_reserved_quantities('C')
+             where product_id=101);
+      `).then(result => result.split('\n').at(-1)), '6|closed|1|6');
+
+      await mustPsql(database, `
+        insert into public.billiard_tables (id,billar_id,name,table_type)
+          values (2,'C','Mesa C2','Billar');
+        insert into public.products
+          (id,billar_id,name,cost,price,stock,is_promo,parent_id,pieces_per_unit,is_active)
+          values (102,'C','Base 2',1,10,10,0,null,1,true);
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(1)}',false);
+        select public.staff_table_open('${service(51)}','C',2,'Billar','${openedAt}');
+        select public.staff_table_add_consumption(
+          '${request(53)}','C','${service(51)}','Billar',102,'Base 2',4,10,'${openedAt}'
+        );
+      `);
+      const secondRevision = Number((await mustPsql(database, `
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(3)}',false);
+        select (public.staff_table_checkout_snapshot(
+          'C','Billar','${service(51)}',null,null
+        )->>'revision')::bigint;
+      `)).split('\n').at(-1));
+      const heldReservation = runPsql(database, `
+        set application_name='global_reservation_holder';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(2)}',false);
+        begin;
+        select public.staff_quick_sale_stock_reserve(
+          '${request(54)}','C','[{"product_id":102,"quantity":6}]'
+        );
+        select pg_sleep(8);
+        commit;
+      `);
+      await waitForActivity('global_reservation_holder', "wait_event='PgSleep'");
+      const waitingCheckout = runPsql(database, `
+        set application_name='global_checkout_waiter';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(3)}',false);
+        select public.staff_table_checkout_reserved(
+          '${request(55)}','C','Billar','${service(51)}',
+          ${secondRevision},0,40,'Efectivo',40
+        );
+      `);
+      await waitForActivity('global_checkout_waiter', "wait_event_type='Lock'");
+      const [reservationFirst, checkoutSecond] = await Promise.all([heldReservation, waitingCheckout]);
+      assert.equal(reservationFirst.code, 0, reservationFirst.stderr);
+      assert.equal(checkoutSecond.code, 0, checkoutSecond.stderr);
+      assert.equal(await mustPsql(database, `
+        select set_config('request.jwt.claim.sub','${actor(2)}',false);
+        select (select stock from public.products where id=102),
+          (select state from public.staff_table_service_requests where service_id='${service(51)}'),
+          (select reserved_quantity from public.staff_stock_reserved_quantities('C')
+             where product_id=102);
+      `).then(result => result.split('\n').at(-1)), '6|closed|6');
+
+      const personalClient = '40000000-0000-4000-8000-000000000001';
+      const personalKey = `client:${personalClient}`;
+      const personalRequest = request(60);
+      await mustPsql(database, `
+        insert into public.personal_clients values ('C','${personalClient}',true);
+        insert into public.products
+          (id,billar_id,name,cost,price,stock,is_promo,parent_id,pieces_per_unit,is_active)
+          values (103,'C','Cuenta base',1,10,10,0,null,1,true);
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(1)}',false);
+        select public.staff_personal_save_account(
+          'C','${personalKey}','Cliente C',
+          '[{"product_id":103,"product_name":"Cuenta base","quantity":4,"price":10}]'
+        );
+      `);
+      const heldPersonalCheckout = runPsql(database, `
+        set application_name='personal_checkout_holder';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(3)}',false);
+        begin;
+        select public.staff_personal_checkout_reserved(
+          '${personalRequest}','C','Cuenta personal · Cliente C','2026-01-02T00:00:00Z',
+          'Efectivo',40,40,'${personalKey}',
+          '[{"product_id":103,"product_name":"Cuenta base","quantity":4,"price_at_sale":10}]'
+        );
+        select pg_sleep(8);
+        commit;
+      `);
+      await waitForActivity('personal_checkout_holder', "wait_event='PgSleep'");
+      const waitingQuickSale = runPsql(database, `
+        set application_name='personal_checkout_competitor';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(2)}',false);
+        \\set VERBOSITY verbose
+        select public.staff_quick_sale_stock_reserve(
+          '${request(61)}','C','[{"product_id":103,"quantity":7}]'
+        );
+      `);
+      await waitForActivity('personal_checkout_competitor', "wait_event_type='Lock'");
+      const [personalCheckoutResult, quickSaleResult] =
+        await Promise.all([heldPersonalCheckout, waitingQuickSale]);
+      assert.equal(personalCheckoutResult.code, 0, personalCheckoutResult.stderr);
+      assert.notEqual(quickSaleResult.code, 0);
+      assert.match(quickSaleResult.stderr, /PST04/);
+      await mustPsql(database, `
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(2)}',false);
+        select public.staff_quick_sale_stock_reserve(
+          '${request(61)}','C','[{"product_id":103,"quantity":6}]'
+        );
+      `);
+      const retryPersonal = await mustPsql(database, `
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(3)}',false);
+        select public.staff_personal_checkout_reserved(
+          '${personalRequest}','C','Cuenta personal · Cliente C','2026-01-02T00:00:00Z',
+          'Efectivo',40,40,'${personalKey}',
+          '[{"product_id":103,"product_name":"Cuenta base","quantity":4,"price_at_sale":10}]'
+        );
+      `);
+      assert.equal(
+        retryPersonal.split('\n').at(-1),
+        personalCheckoutResult.stdout.split('\n').at(-1),
+      );
+      assert.equal(await mustPsql(database, `
+        select set_config('request.jwt.claim.sub','${actor(2)}',false);
+        select (select stock from public.products where id=103),
+          (select jsonb_array_length(items) from public.personal_customer_accounts
+             where billar_id='C' and client_key='${personalKey}'),
+          (select count(*) from public.sales_history where billar_id='C' and source_module='personal_account'),
+          (select reserved_quantity from public.staff_stock_reserved_quantities('C')
+             where product_id=103);
+      `).then(result => result.split('\n').at(-1)), '6|0|1|6');
+
+      const secondClient = '40000000-0000-4000-8000-000000000002';
+      const secondKey = `client:${secondClient}`;
+      await mustPsql(database, `
+        insert into public.personal_clients values ('C','${secondClient}',true);
+        insert into public.products
+          (id,billar_id,name,cost,price,stock,is_promo,parent_id,pieces_per_unit,is_active)
+          values (104,'C','Cuenta base 2',1,10,10,0,null,1,true);
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(1)}',false);
+        select public.staff_personal_save_account(
+          'C','${secondKey}','Cliente D',
+          '[{"product_id":104,"product_name":"Cuenta base 2","quantity":4,"price":10}]'
+        );
+      `);
+      const heldQuickSale = runPsql(database, `
+        set application_name='personal_reservation_holder';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(2)}',false);
+        begin;
+        select public.staff_quick_sale_stock_reserve(
+          '${request(62)}','C','[{"product_id":104,"quantity":6}]'
+        );
+        select pg_sleep(8);
+        commit;
+      `);
+      await waitForActivity('personal_reservation_holder', "wait_event='PgSleep'");
+      const waitingPersonalCheckout = runPsql(database, `
+        set application_name='personal_checkout_waiter';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(3)}',false);
+        select public.staff_personal_checkout_reserved(
+          '${request(63)}','C','Cuenta personal · Cliente D','2026-01-02T00:00:00Z',
+          'Efectivo',40,40,'${secondKey}',
+          '[{"product_id":104,"product_name":"Cuenta base 2","quantity":4,"price_at_sale":10}]'
+        );
+      `);
+      await waitForActivity('personal_checkout_waiter', "wait_event_type='Lock'");
+      const [quickSaleFirst, personalCheckoutSecond] =
+        await Promise.all([heldQuickSale, waitingPersonalCheckout]);
+      assert.equal(quickSaleFirst.code, 0, quickSaleFirst.stderr);
+      assert.equal(personalCheckoutSecond.code, 0, personalCheckoutSecond.stderr);
+      assert.equal(await mustPsql(database, `
+        select set_config('request.jwt.claim.sub','${actor(2)}',false);
+        select (select stock from public.products where id=104),
+          (select jsonb_array_length(items) from public.personal_customer_accounts
+             where billar_id='C' and client_key='${secondKey}'),
+          (select reserved_quantity from public.staff_stock_reserved_quantities('C')
+             where product_id=104);
+      `).then(result => result.split('\n').at(-1)), '6|0|6');
     } finally {
       await runPsql(
         'postgres',

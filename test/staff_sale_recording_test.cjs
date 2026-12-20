@@ -418,6 +418,151 @@ test('staff sale recording is atomic, attributed and idempotent', async () => {
     assert.equal(audit.length, 7);
     assert.equal(audit[0].actor_id, '00000000-0000-0000-0000-000000000002');
     assert.equal(audit[0].sale_id, first);
+
+    await db.exec(`reset role;
+      create table public.billiard_tables (
+        id bigint not null, billar_id text not null, is_occupied integer not null,
+        is_deleted integer not null default 0, orders text
+      );
+      create table public.staff_table_service_requests (
+        service_id uuid primary key, billar_id text not null, table_id bigint not null,
+        state text not null, actor_id uuid, table_type text
+      );
+      create table public.staff_table_service_consumptions (
+        request_id uuid primary key, billar_id text not null, service_id uuid not null,
+        product_id bigint not null, quantity double precision not null, late boolean not null default false
+      );
+      insert into public.business_memberships values
+        ('00000000-0000-0000-0000-000000000002','C','manager',true,'mesero',
+          '{personal_account,personal_account_consume}',false),
+        ('00000000-0000-0000-0000-000000000003','C','manager',true,'venta',
+          '{quick_sale}',false),
+        ('00000000-0000-0000-0000-000000000008','C','manager',true,'cajero',
+          '{personal_account,personal_account_charge,personal_account_view_all}',false),
+        ('00000000-0000-0000-0000-000000000009','C','manager',true,'limitado',
+          '{personal_account,personal_account_charge}',false);
+      insert into public.billar_settings values ('C',false);
+      insert into public.products
+        (id,billar_id,name,cost,price,stock,is_promo,parent_id,pieces_per_unit,is_active)
+      values (101,'C','Base',1,10,10,0,null,1,true),
+             (102,'C','Caja',4,40,0,0,101,4,true);
+      insert into public.personal_clients (billar_id,client_id,name)
+        values ('C','40000000-0000-4000-8000-000000000001','Cliente C');
+      insert into public.staff_table_service_requests values
+        ('20000000-0000-4000-8000-000000000001','C',1,'active',
+         '00000000-0000-0000-0000-000000000002','Billar');
+      insert into public.staff_table_service_consumptions values
+        ('30000000-0000-4000-8000-000000000001','C',
+         '20000000-0000-4000-8000-000000000001',101,1,false);
+    `);
+    for (const file of [
+      'staff_global_stock_partial.sql',
+      'staff_global_stock_personal_partial.sql',
+      'staff_global_stock_personal_checkout_partial.sql',
+    ]) {
+      const sql = fs.readFileSync(path.join(__dirname, '..', 'supabase', file), 'utf8');
+      await db.exec(sql);
+      await db.exec(sql);
+    }
+    assert.equal((await db.query(`
+      select has_function_privilege(
+        'authenticated','public.staff_stock_assert_reserved_checkout(text,jsonb)','execute'
+      ) as allowed
+    `)).rows[0].allowed, false);
+    const guardedKey = 'client:40000000-0000-4000-8000-000000000001';
+    const guardedRequest = '50000000-0000-4000-8000-000000000001';
+    const quickReservation = '60000000-0000-4000-8000-000000000001';
+    const guardedItems = [{ product_id: 102, product_name: 'Caja', quantity: 1, price_at_sale: 40 }];
+    const guardedCheckout = async (id, items = guardedItems, paid = 40) =>
+      (await db.query(`
+        select public.staff_personal_checkout_reserved(
+          $1,'C','Cuenta personal · Cliente C','2026-01-02T00:00:00Z',
+          'Efectivo',40,$2,$3,$4::jsonb
+        ) as id
+      `, [id, paid, guardedKey, JSON.stringify(items)])).rows[0].id;
+    await db.exec('set role authenticated');
+    await asUser(8);
+    await assert.rejects(guardedCheckout(guardedRequest), /permission denied/i);
+    await db.exec(`reset role;
+      grant execute on function public.staff_personal_checkout_reserved(
+        uuid,text,text,text,text,double precision,double precision,text,jsonb
+      ) to authenticated;
+      set role authenticated`);
+    await db.exec('reset role; set role anon');
+    await assert.rejects(guardedCheckout(guardedRequest), /permission denied/i);
+    await db.exec('reset role; set role authenticated');
+    await asUser(2);
+    await db.query(`
+      select public.staff_personal_save_account(
+        'C',$1,'Cliente C','[{"product_id":102,"product_name":"Caja","quantity":1,"price":40}]'
+      )
+    `, [guardedKey]);
+    await asUser(3);
+    await db.query(`
+      select public.staff_quick_sale_stock_reserve(
+        $1,'C','[{"product_id":101,"quantity":5}]'
+      )
+    `, [quickReservation]);
+    await asUser(9);
+    await assert.rejects(guardedCheckout(guardedRequest), /otro personal/i);
+    await asUser(8);
+    await assert.rejects(guardedCheckout(guardedRequest, guardedItems, 39), /permiso/i);
+    await assert.rejects(
+      guardedCheckout(guardedRequest, [{ ...guardedItems[0], quantity: 2 }]),
+      error => error.code === 'PST02',
+    );
+    await db.exec(`reset role;
+      update public.staff_quick_sale_stock_reservations
+      set items='[{"product_id":101,"quantity":6}]' where reservation_id='${quickReservation}';
+      set role authenticated`);
+    await assert.rejects(guardedCheckout(guardedRequest), error => error.code === 'PST04');
+    await db.exec(`reset role;
+      update public.staff_quick_sale_stock_reservations
+      set items='[{"product_id":101,"quantity":5}]' where reservation_id='${quickReservation}';
+      set role authenticated`);
+    const protectedPersonalSale = await guardedCheckout(guardedRequest);
+    assert.equal(await guardedCheckout(guardedRequest), protectedPersonalSale);
+    await assert.rejects(guardedCheckout(guardedRequest, guardedItems, 41), /identificador/i);
+    await db.exec('reset role');
+    assert.equal((await db.query('select stock from public.products where id=101')).rows[0].stock, 6);
+    assert.deepEqual((await db.query(
+      `select items from public.personal_customer_accounts where billar_id='C' and client_key=$1`,
+      [guardedKey],
+    )).rows[0].items, []);
+    assert.equal((await db.query(
+      `select count(*)::int as n from public.sales_history where billar_id='C'`,
+    )).rows[0].n, 1);
+    await db.exec('set role authenticated');
+    await asUser(8);
+    const personalReconciliation = (await db.query(
+      `select public.get_staff_sale_reconciliation($1,'C') as receipt`, [guardedRequest],
+    )).rows[0].receipt;
+    assert.equal(Number(personalReconciliation.sale_id), Number(protectedPersonalSale));
+    assert.equal(personalReconciliation.stock[0].stock, 6);
+    await db.exec(`reset role;
+      insert into public.personal_clients (billar_id,client_id,name)
+        values ('C','40000000-0000-4000-8000-000000000002','Cliente D');
+      update public.billar_settings set allow_negative_stock_sales=true where billar_id='C';
+      update public.products set stock=1,stock_revision=stock_revision+1 where id=101;
+      set role authenticated`);
+    await asUser(2);
+    await db.query(`
+      select public.staff_personal_save_account(
+        'C','client:40000000-0000-4000-8000-000000000002','Cliente D',
+        '[{"product_id":101,"product_name":"Base","quantity":2,"price":10}]'
+      )
+    `);
+    await asUser(8);
+    await db.query(`
+      select public.staff_personal_checkout_reserved(
+        '50000000-0000-4000-8000-000000000002','C','Cuenta personal · Cliente D',
+        '2026-01-02T00:00:00Z','Efectivo',20,20,
+        'client:40000000-0000-4000-8000-000000000002',
+        '[{"product_id":101,"product_name":"Base","quantity":2,"price_at_sale":10}]'
+      )
+    `);
+    await db.exec('reset role');
+    assert.equal((await db.query('select stock from public.products where id=101')).rows[0].stock, -1);
   } finally {
     await db.close();
   }

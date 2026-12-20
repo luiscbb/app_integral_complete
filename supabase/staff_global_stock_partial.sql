@@ -112,6 +112,88 @@ $$;
 revoke all on function public.staff_stock_requirements(text,bigint,double precision)
     from public, anon, authenticated;
 
+create or replace function public.staff_stock_reservation_lines(
+    requested_billar_id text,
+    reservation_cutoff timestamptz
+)
+returns table (
+    context_type text, context_id text, actor_id uuid,
+    sale_product_id bigint, quantity double precision
+)
+language sql stable security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+    select 'personal_account'::text, account.client_key, account.actor_id,
+           (item.value ->> 'product_id')::bigint,
+           (item.value ->> 'quantity')::double precision
+    from public.personal_customer_accounts account
+    cross join lateral jsonb_array_elements(account.items) item(value)
+    where account.billar_id = requested_billar_id
+      and jsonb_typeof(account.items) = 'array'
+      and jsonb_typeof(item.value -> 'quantity') = 'number'
+      and (item.value ->> 'quantity')::double precision > 0
+
+    union all
+
+    select 'owner_table'::text, table_row.id::text, null::uuid,
+           (item.value ->> 'productId')::bigint,
+           (item.value ->> 'quantity')::double precision
+    from public.billiard_tables table_row
+    cross join lateral jsonb_array_elements(table_row.orders::jsonb) item(value)
+    where table_row.billar_id = requested_billar_id
+      and table_row.is_occupied = 1 and table_row.is_deleted = 0
+      and not exists (
+          select 1 from public.staff_table_service_requests service
+          where service.billar_id = table_row.billar_id
+            and service.table_id = table_row.id and service.state = 'active'
+      )
+      and jsonb_typeof(item.value -> 'quantity') = 'number'
+      and (item.value ->> 'quantity')::double precision > 0
+
+    union all
+
+    select 'table_service'::text, service.service_id::text, service.actor_id,
+           consumption.product_id, consumption.quantity
+    from public.staff_table_service_consumptions consumption
+    join public.staff_table_service_requests service
+      on service.billar_id = consumption.billar_id
+     and service.service_id = consumption.service_id
+    where consumption.billar_id = requested_billar_id
+      and service.state in ('active', 'conflict')
+      and not consumption.late and consumption.quantity > 0
+
+    union all
+
+    select 'quick_sale'::text, reservation.reservation_id::text, reservation.actor_id,
+           (item.value ->> 'product_id')::bigint,
+           (item.value ->> 'quantity')::double precision
+    from public.staff_quick_sale_stock_reservations reservation
+    cross join lateral jsonb_array_elements(reservation.items) item(value)
+    where reservation.billar_id = requested_billar_id
+      and reservation.expires_at > reservation_cutoff
+      and jsonb_typeof(item.value -> 'quantity') = 'number'
+      and (item.value ->> 'quantity')::double precision > 0;
+$$;
+revoke all on function public.staff_stock_reservation_lines(text,timestamptz)
+    from public, anon, authenticated;
+
+create or replace function public.staff_stock_can_read(requested_billar_id text)
+returns boolean language sql stable security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+    select requested_billar_id is not null and btrim(requested_billar_id) <> ''
+       and (
+           public.has_billar_role(requested_billar_id, array['admin']::text[])
+           or public.has_staff_module_access(requested_billar_id, 'quick_sale')
+           or public.has_staff_module_access(requested_billar_id, 'billiard_tables')
+           or public.has_staff_module_access(requested_billar_id, 'dine_in')
+           or public.has_staff_module_access(requested_billar_id, 'personal_account')
+           or public.has_staff_module_access(requested_billar_id, 'inventory')
+       );
+$$;
+revoke all on function public.staff_stock_can_read(text)
+    from public, anon, authenticated;
+
 create or replace function public.staff_stock_reserved_quantities(
     requested_billar_id text
 )
@@ -120,73 +202,16 @@ language plpgsql volatile security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
 begin
-    if requested_billar_id is null or btrim(requested_billar_id) = ''
-       or not (
-           public.has_billar_role(requested_billar_id, array['admin']::text[])
-           or public.has_staff_module_access(requested_billar_id, 'quick_sale')
-           or public.has_staff_module_access(requested_billar_id, 'billiard_tables')
-           or public.has_staff_module_access(requested_billar_id, 'dine_in')
-           or public.has_staff_module_access(requested_billar_id, 'personal_account')
-           or public.has_staff_module_access(requested_billar_id, 'inventory')
-       ) then
+    if public.staff_stock_can_read(requested_billar_id) is not true then
         raise exception 'Sin permiso para consultar existencias reservadas.'
             using errcode = '42501';
     end if;
 
     return query
-    with sale_lines as (
-        select (item.value ->> 'product_id')::bigint as sale_product_id,
-               (item.value ->> 'quantity')::double precision as quantity
-        from public.personal_customer_accounts account
-        cross join lateral jsonb_array_elements(account.items) item(value)
-        where account.billar_id = requested_billar_id
-          and jsonb_typeof(account.items) = 'array'
-          and jsonb_typeof(item.value -> 'quantity') = 'number'
-          and (item.value ->> 'quantity')::double precision > 0
-
-        union all
-
-        select (item.value ->> 'productId')::bigint,
-               (item.value ->> 'quantity')::double precision
-        from public.billiard_tables table_row
-        cross join lateral jsonb_array_elements(table_row.orders::jsonb) item(value)
-        where table_row.billar_id = requested_billar_id
-          and table_row.is_occupied = 1
-          and table_row.is_deleted = 0
-          and not exists (
-              select 1 from public.staff_table_service_requests service
-              where service.billar_id = table_row.billar_id
-                and service.table_id = table_row.id
-                and service.state = 'active'
-          )
-          and jsonb_typeof(item.value -> 'quantity') = 'number'
-          and (item.value ->> 'quantity')::double precision > 0
-
-        union all
-
-        select consumption.product_id, consumption.quantity
-        from public.staff_table_service_consumptions consumption
-        join public.staff_table_service_requests service
-          on service.billar_id = consumption.billar_id
-         and service.service_id = consumption.service_id
-        where consumption.billar_id = requested_billar_id
-          and service.state in ('active', 'conflict')
-          and not consumption.late
-          and consumption.quantity > 0
-
-        union all
-
-        select (item.value ->> 'product_id')::bigint,
-               (item.value ->> 'quantity')::double precision
-        from public.staff_quick_sale_stock_reservations reservation
-        cross join lateral jsonb_array_elements(reservation.items) item(value)
-        where reservation.billar_id = requested_billar_id
-          and reservation.expires_at > clock_timestamp()
-          and jsonb_typeof(item.value -> 'quantity') = 'number'
-          and (item.value ->> 'quantity')::double precision > 0
-    )
     select requirement.product_id, sum(requirement.quantity)
-    from sale_lines line
+    from public.staff_stock_reservation_lines(
+        requested_billar_id, clock_timestamp()
+    ) line
     cross join lateral public.staff_stock_requirements(
         requested_billar_id, line.sale_product_id, line.quantity
     ) requirement
@@ -197,6 +222,338 @@ $$;
 revoke all on function public.staff_stock_reserved_quantities(text)
     from public, anon, authenticated;
 grant execute on function public.staff_stock_reserved_quantities(text)
+    to authenticated;
+
+create or replace function public.staff_stock_global_snapshot(
+    requested_billar_id text
+)
+returns table (
+    product_id bigint, physical_stock double precision,
+    reserved_quantity double precision
+)
+language plpgsql volatile security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+begin
+    return query select * from public.staff_stock_context_snapshot(
+        requested_billar_id, 'all', null
+    );
+end;
+$$;
+revoke all on function public.staff_stock_global_snapshot(text)
+    from public, anon, authenticated;
+grant execute on function public.staff_stock_global_snapshot(text)
+    to authenticated;
+
+create or replace function public.staff_stock_context_quantities(
+    requested_billar_id text,
+    requested_context text,
+    requested_context_id text
+)
+returns table (product_id bigint, reserved_quantity double precision)
+language plpgsql stable security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+declare
+    actor uuid := auth.uid();
+    is_admin boolean;
+    total_items jsonb;
+    own_items jsonb := '[]'::jsonb;
+    own_resources jsonb;
+    item jsonb;
+    existing_actor uuid;
+    service_type text;
+    service_state text;
+    module_name text;
+    reservation_cutoff timestamptz := clock_timestamp();
+begin
+    if actor is null or requested_billar_id is null
+       or btrim(requested_billar_id) = ''
+       or requested_context is null
+       or requested_context not in ('all', 'quick_sale', 'personal_account', 'table_service', 'owner_table')
+       or (requested_context = 'all' and requested_context_id is not null)
+       or (requested_context <> 'all' and
+           (requested_context_id is null or btrim(requested_context_id) = '')) then
+        raise exception 'El contexto de existencias no es válido.'
+            using errcode = '22023';
+    end if;
+
+    is_admin := public.has_billar_role(requested_billar_id, array['admin']::text[]);
+    if public.staff_stock_can_read(requested_billar_id) is not true then
+        raise exception 'Sin permiso para consultar existencias reservadas.'
+            using errcode = '42501';
+    end if;
+    select coalesce(jsonb_agg(jsonb_build_object(
+        'product_id', total.product_id, 'quantity', total.quantity
+    )), '[]'::jsonb) into total_items
+    from (
+        select requirement.product_id, sum(requirement.quantity) as quantity
+        from public.staff_stock_reservation_lines(
+            requested_billar_id, reservation_cutoff
+        ) line
+        cross join lateral public.staff_stock_requirements(
+            requested_billar_id, line.sale_product_id, line.quantity
+        ) requirement
+        group by requirement.product_id
+    ) total;
+
+    if requested_context = 'quick_sale' then
+        if requested_context_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+           or not (is_admin or public.has_staff_module_access(requested_billar_id, 'quick_sale')) then
+            raise exception 'El contexto de existencias no está disponible.'
+                using errcode = '42501';
+        end if;
+        select reservation.actor_id,
+               case when reservation.expires_at > reservation_cutoff
+                    then reservation.items else '[]'::jsonb end
+        into existing_actor, own_items
+        from public.staff_quick_sale_stock_reservations reservation
+        where reservation.reservation_id = requested_context_id::uuid
+          and reservation.billar_id = requested_billar_id;
+        if found and existing_actor is distinct from actor then
+            raise exception 'El contexto de existencias no está disponible.'
+                using errcode = '42501';
+        end if;
+        own_items := coalesce(own_items, '[]'::jsonb);
+    elsif requested_context = 'personal_account' then
+        if not (is_admin or public.has_staff_module_access(requested_billar_id, 'personal_account')) then
+            raise exception 'El contexto de existencias no está disponible.'
+                using errcode = '42501';
+        end if;
+        select account.actor_id, account.items into existing_actor, own_items
+        from public.personal_customer_accounts account
+        where account.billar_id = requested_billar_id
+          and account.client_key = requested_context_id;
+        if not found or (
+            existing_actor is distinct from actor and not is_admin
+            and not public.has_staff_module_access(requested_billar_id, 'personal_account_view_all')
+        ) then
+            raise exception 'El contexto de existencias no está disponible.'
+                using errcode = '42501';
+        end if;
+    elsif requested_context = 'table_service' then
+        if requested_context_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+            raise exception 'El contexto de existencias no está disponible.'
+                using errcode = '42501';
+        end if;
+        select service.actor_id, service.table_type, service.state
+        into existing_actor, service_type, service_state
+        from public.staff_table_service_requests service
+        where service.billar_id = requested_billar_id
+          and service.service_id = requested_context_id::uuid;
+        if not found or service_type is null
+           or service_type not in ('Billar', 'Comanda')
+           or service_state is null or service_state not in ('active', 'conflict') then
+            raise exception 'El contexto de existencias no está disponible.'
+                using errcode = '42501';
+        end if;
+        module_name := case service_type when 'Billar'
+            then 'billiard_tables' else 'dine_in' end;
+        if not is_admin and (
+            not public.has_staff_module_access(requested_billar_id, module_name)
+            or (existing_actor is distinct from actor
+                and not public.has_staff_module_access(requested_billar_id, module_name || '_view_all'))
+        ) then
+            raise exception 'El contexto de existencias no está disponible.'
+                using errcode = '42501';
+        end if;
+        select coalesce(jsonb_agg(jsonb_build_object(
+            'product_id', consumption.product_id, 'quantity', consumption.quantity
+        )), '[]'::jsonb) into own_items
+        from public.staff_table_service_consumptions consumption
+        where consumption.billar_id = requested_billar_id
+          and consumption.service_id = requested_context_id::uuid
+          and not consumption.late
+          and consumption.quantity > 0;
+    elsif requested_context = 'owner_table' then
+        if not is_admin or requested_context_id !~ '^[0-9]{1,18}$' then
+            raise exception 'El contexto de existencias no está disponible.'
+                using errcode = '42501';
+        end if;
+        select coalesce((
+            select jsonb_agg(jsonb_build_object(
+                'product_id', item.value -> 'productId',
+                'quantity', item.value -> 'quantity'
+            ))
+            from jsonb_array_elements(table_row.orders::jsonb) item(value)
+        ), '[]'::jsonb) into own_items
+        from public.billiard_tables table_row
+        where table_row.billar_id = requested_billar_id
+          and table_row.id = requested_context_id::bigint
+          and table_row.is_occupied = 1 and table_row.is_deleted = 0
+          and not exists (
+              select 1 from public.staff_table_service_requests service
+              where service.billar_id = table_row.billar_id
+                and service.table_id = table_row.id and service.state = 'active'
+          );
+        if not found then
+            raise exception 'El contexto de existencias no está disponible.'
+                using errcode = '42501';
+        end if;
+    end if;
+
+    if jsonb_typeof(own_items) is distinct from 'array' then
+        raise exception 'La reserva del contexto no es válida.'
+            using errcode = 'PST01';
+    end if;
+    for item in select value from jsonb_array_elements(own_items)
+    loop
+        if jsonb_typeof(item) is distinct from 'object'
+           or coalesce(item ->> 'product_id', '') !~ '^[0-9]+$'
+           or jsonb_typeof(item -> 'quantity') is distinct from 'number'
+           or ((item ->> 'quantity')::double precision > 0
+               and (item ->> 'quantity')::double precision < 'Infinity'::double precision)
+               is not true then
+            raise exception 'La reserva del contexto no es válida.'
+                using errcode = 'PST01';
+        end if;
+    end loop;
+    select coalesce(jsonb_agg(jsonb_build_object(
+        'product_id', expanded.product_id, 'quantity', expanded.quantity
+    )), '[]'::jsonb) into own_resources
+    from (
+        select requirement.product_id, sum(requirement.quantity) as quantity
+        from jsonb_array_elements(own_items) line(value)
+        cross join lateral public.staff_stock_requirements(
+            requested_billar_id, (line.value ->> 'product_id')::bigint,
+            (line.value ->> 'quantity')::double precision
+        ) requirement
+        group by requirement.product_id
+    ) expanded;
+    if exists (
+        select 1
+        from jsonb_array_elements(total_items || own_resources) resource(value)
+        where ((resource.value ->> 'quantity')::double precision > 0
+               and (resource.value ->> 'quantity')::double precision <
+                   'Infinity'::double precision) is not true
+    ) then
+        raise exception 'Las reservas contienen existencias no válidas.'
+            using errcode = 'PST01';
+    end if;
+    if exists (
+        select 1
+        from jsonb_array_elements(own_resources) own(value)
+        left join jsonb_array_elements(total_items) total(value)
+          on total.value ->> 'product_id' = own.value ->> 'product_id'
+        where (own.value ->> 'quantity')::double precision >
+              coalesce((total.value ->> 'quantity')::double precision, 0)
+              + 0.000000001 * greatest(
+                  1, (own.value ->> 'quantity')::double precision
+              )
+    ) then
+        raise exception 'Las reservas cambiaron durante la consulta. Vuelve a intentar.'
+            using errcode = 'PST01';
+    end if;
+
+    return query
+    with totals as (
+        select (item.value ->> 'product_id')::bigint as product_id,
+               (item.value ->> 'quantity')::double precision as quantity
+        from jsonb_array_elements(total_items) item(value)
+    ), own as (
+        select (item.value ->> 'product_id')::bigint as product_id,
+               (item.value ->> 'quantity')::double precision as quantity
+        from jsonb_array_elements(own_resources) item(value)
+    )
+    select totals.product_id, totals.quantity - coalesce(own.quantity, 0)
+    from totals left join own using (product_id)
+    where totals.quantity - coalesce(own.quantity, 0) > 0
+    order by totals.product_id;
+end;
+$$;
+revoke all on function public.staff_stock_context_quantities(text,text,text)
+    from public, anon, authenticated;
+
+create or replace function public.staff_stock_reserved_other_quantities(
+    requested_billar_id text, requested_context text, requested_context_id text
+)
+returns table (product_id bigint, reserved_quantity double precision)
+language plpgsql volatile security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+begin
+    if public.staff_stock_can_read(requested_billar_id) is not true then
+        raise exception 'Sin permiso para consultar existencias reservadas.'
+            using errcode = '42501';
+    end if;
+    perform pg_advisory_xact_lock(hashtext(requested_billar_id));
+    return query select * from public.staff_stock_context_quantities(
+        requested_billar_id, requested_context, requested_context_id
+    );
+end;
+$$;
+revoke all on function public.staff_stock_reserved_other_quantities(text,text,text)
+    from public, anon, authenticated;
+grant execute on function public.staff_stock_reserved_other_quantities(text,text,text)
+    to authenticated;
+
+create or replace function public.staff_stock_context_snapshot(
+    requested_billar_id text, requested_context text, requested_context_id text
+)
+returns table (
+    product_id bigint, physical_stock double precision,
+    reserved_quantity double precision
+)
+language plpgsql volatile security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+declare
+    snapshot jsonb;
+begin
+    if public.staff_stock_can_read(requested_billar_id) is not true then
+        raise exception 'Sin permiso para consultar existencias reservadas.'
+            using errcode = '42501';
+    end if;
+    perform pg_advisory_xact_lock(hashtext(requested_billar_id));
+
+    with reservations as materialized (
+        select coalesce(jsonb_agg(jsonb_build_object(
+            'product_id', r.product_id, 'quantity', r.reserved_quantity
+        )), '[]'::jsonb) as items
+        from public.staff_stock_context_quantities(
+            requested_billar_id, requested_context, requested_context_id
+        ) r
+    )
+    select jsonb_build_object(
+        'items', coalesce(jsonb_agg(jsonb_build_object(
+            'product_id', p.id,
+            'physical_stock', p.stock::double precision,
+            'reserved_quantity', coalesce(
+                (r.value ->> 'quantity')::double precision, 0
+            )
+        ) order by p.id) filter (where p.id is not null), '[]'::jsonb)
+    ) into snapshot
+    from reservations
+    left join public.products p on p.billar_id = requested_billar_id
+        and p.is_active and p.parent_id is null and p.is_promo = 0
+    left join lateral jsonb_array_elements(reservations.items) r(value)
+        on (r.value ->> 'product_id')::bigint = p.id;
+
+    if exists (
+        select 1 from jsonb_array_elements(snapshot -> 'items') item(value)
+        where ((item.value ->> 'physical_stock')::double precision >
+                   '-Infinity'::double precision
+               and (item.value ->> 'physical_stock')::double precision <
+                   'Infinity'::double precision) is not true
+           or ((item.value ->> 'reserved_quantity')::double precision >= 0
+               and (item.value ->> 'reserved_quantity')::double precision <
+                   'Infinity'::double precision) is not true
+    ) then
+        raise exception 'Las existencias de la instantánea no son válidas.'
+            using errcode = 'PST01';
+    end if;
+
+    return query
+    select (item.value ->> 'product_id')::bigint,
+           (item.value ->> 'physical_stock')::double precision,
+           (item.value ->> 'reserved_quantity')::double precision
+    from jsonb_array_elements(snapshot -> 'items') item(value)
+    order by (item.value ->> 'product_id')::bigint;
+end;
+$$;
+revoke all on function public.staff_stock_context_snapshot(text,text,text)
+    from public, anon, authenticated;
+grant execute on function public.staff_stock_context_snapshot(text,text,text)
     to authenticated;
 
 create or replace function public.staff_stock_assert_change(
@@ -286,6 +643,99 @@ begin
 end;
 $$;
 revoke all on function public.staff_stock_assert_change(text,jsonb,jsonb)
+    from public, anon, authenticated;
+
+-- Only callers that have locked and verified the authoritative own reservation
+-- may pass its items here.
+create or replace function public.staff_stock_assert_reserved_checkout(
+    requested_billar_id text, own_items jsonb
+)
+returns void language plpgsql security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+declare
+    item jsonb;
+    allow_negative boolean;
+    resource record;
+begin
+    if requested_billar_id is null or btrim(requested_billar_id) = ''
+       or jsonb_typeof(own_items) is distinct from 'array' then
+        raise exception 'La reserva del cobro no es válida.' using errcode = '22023';
+    end if;
+    perform pg_advisory_xact_lock(hashtext(requested_billar_id));
+    for item in select value from jsonb_array_elements(own_items)
+    loop
+        if jsonb_typeof(item) is distinct from 'object'
+           or coalesce(item ->> 'product_id', '') !~ '^[0-9]+$'
+           or jsonb_typeof(item -> 'quantity') is distinct from 'number'
+           or ((item ->> 'quantity')::double precision > 0
+               and (item ->> 'quantity')::double precision < 'Infinity'::double precision)
+               is not true then
+            raise exception 'La reserva del cobro no es válida.' using errcode = 'PST01';
+        end if;
+    end loop;
+    if (select count(*) from public.billar_settings s
+        where s.billar_id = requested_billar_id) <> 1 then
+        raise exception 'No hay una configuración única para este billar.' using errcode = '55000';
+    end if;
+    select s.allow_negative_stock_sales into strict allow_negative
+    from public.billar_settings s where s.billar_id = requested_billar_id for share;
+    if allow_negative is null then
+        raise exception 'La configuración del billar no es válida.' using errcode = '55000';
+    end if;
+
+    perform p.id from public.products p
+    where p.billar_id = requested_billar_id and p.id in (
+        select (line.value ->> 'product_id')::bigint
+        from jsonb_array_elements(own_items) line(value)
+    )
+    order by p.id for update;
+    perform p.id from public.products p
+    where p.billar_id = requested_billar_id and p.id in (
+        select requirement.product_id
+        from jsonb_array_elements(own_items) line(value)
+        cross join lateral public.staff_stock_requirements(
+            requested_billar_id, (line.value ->> 'product_id')::bigint,
+            (line.value ->> 'quantity')::double precision
+        ) requirement
+    )
+    order by p.id for update;
+
+    for resource in
+        with own as (
+            select requirement.product_id, sum(requirement.quantity) as quantity
+            from jsonb_array_elements(own_items) line(value)
+            cross join lateral public.staff_stock_requirements(
+                requested_billar_id, (line.value ->> 'product_id')::bigint,
+                (line.value ->> 'quantity')::double precision
+            ) requirement
+            group by requirement.product_id
+        ), totals as (
+            select * from public.staff_stock_reserved_quantities(requested_billar_id)
+        )
+        select own.quantity as own_quantity, totals.reserved_quantity, p.stock
+        from own
+        left join totals on totals.product_id = own.product_id
+        left join public.products p
+          on p.id = own.product_id and p.billar_id = requested_billar_id
+    loop
+        if (resource.own_quantity > 0 and resource.own_quantity < 'Infinity'::double precision)
+               is not true
+           or (resource.reserved_quantity +
+                   0.000000001 * greatest(1, resource.own_quantity) >= resource.own_quantity
+               and resource.reserved_quantity < 'Infinity'::double precision) is not true
+           or (resource.stock > '-Infinity'::double precision
+               and resource.stock < 'Infinity'::double precision) is not true then
+            raise exception 'Las reservas del cobro requieren revisión.' using errcode = 'PST01';
+        end if;
+        if not allow_negative and resource.stock < resource.reserved_quantity then
+            raise exception 'No hay existencias suficientes para respetar las reservas.'
+                using errcode = 'PST04';
+        end if;
+    end loop;
+end;
+$$;
+revoke all on function public.staff_stock_assert_reserved_checkout(text,jsonb)
     from public, anon, authenticated;
 
 create or replace function public.staff_quick_sale_stock_reserve(

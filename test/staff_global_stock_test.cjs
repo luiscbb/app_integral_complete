@@ -108,6 +108,7 @@ test('global stock requirements share promo and presentation components', async 
       'utf8',
     );
     await db.exec(migration);
+    await db.exec(migration);
     await db.exec(fs.readFileSync(
       path.join(__dirname, '..', 'supabase', 'staff_global_stock_personal_partial.sql'),
       'utf8',
@@ -120,6 +121,22 @@ test('global stock requirements share promo and presentation components', async 
       (await db.query(
         `select has_function_privilege(
            'authenticated', 'public.staff_stock_assert_change(text,jsonb,jsonb)', 'execute'
+         ) as allowed`,
+      )).rows[0].allowed,
+      false,
+    );
+    assert.equal(
+      (await db.query(
+        `select has_function_privilege(
+           'authenticated', 'public.staff_stock_reservation_lines(text,timestamp with time zone)', 'execute'
+         ) as allowed`,
+      )).rows[0].allowed,
+      false,
+    );
+    assert.equal(
+      (await db.query(
+        `select has_function_privilege(
+           'authenticated', 'public.staff_stock_context_quantities(text,text,text)', 'execute'
          ) as allowed`,
       )).rows[0].allowed,
       false,
@@ -182,6 +199,218 @@ test('global stock requirements share promo and presentation components', async 
       { product_id: 1, reserved_quantity: 8 },
       { product_id: 2, reserved_quantity: 2 },
     ]);
+    await db.exec(`
+      insert into public.products (id,billar_id,name,stock) values
+        (5,'B','Sin reservar',7), (6,'otro','Ajeno',11);
+    `);
+    const snapshot = () => db.query(
+      `select * from public.staff_stock_global_snapshot('B')`,
+    );
+    assert.deepEqual((await snapshot()).rows, [
+      { product_id: 1, physical_stock: 18, reserved_quantity: 8 },
+      { product_id: 2, physical_stock: 20, reserved_quantity: 2 },
+      { product_id: 5, physical_stock: 7, reserved_quantity: 0 },
+    ]);
+    await db.exec(`set role authenticated`);
+    assert.deepEqual((await snapshot()).rows[0], {
+      product_id: 1, physical_stock: 18, reserved_quantity: 8,
+    });
+    assert.deepEqual(
+      (await db.query(
+        `select * from public.staff_stock_context_snapshot('B','all',null)`,
+      )).rows,
+      (await snapshot()).rows,
+    );
+    await assert.rejects(
+      db.query(`select * from public.staff_stock_global_snapshot('otro')`),
+      (error) => error.code === '42501',
+    );
+    await db.exec(`reset role; set role anon`);
+    await assert.rejects(snapshot(), /permission denied/i);
+    await db.exec(`reset role`);
+    await db.query(
+      `insert into public.business_memberships values ($1,'empty','manager',true,array['quick_sale'])`,
+      [actorOne],
+    );
+    assert.deepEqual(
+      (await db.query(
+        `select * from public.staff_stock_context_snapshot('empty','all',null)`,
+      )).rows,
+      [],
+    );
+    await assert.rejects(
+      db.query(`select * from public.staff_stock_context_snapshot('empty','owner_table','1')`),
+      (error) => error.code === '42501',
+    );
+    await db.exec(`update public.products set stock='Infinity' where id=5`);
+    await assert.rejects(snapshot(), (error) => error.code === 'PST01');
+    await db.exec(`delete from public.products where id in (5,6)`);
+
+    const ownReservation = '10000000-0000-0000-0000-000000000099';
+    const ownService = '20000000-0000-0000-0000-000000000099';
+    const admin = '00000000-0000-0000-0000-000000000003';
+    const otherReservations = async (context, contextId) =>
+      (await db.query(
+        `select * from public.staff_stock_reserved_other_quantities('B', $1, $2)`,
+        [context, contextId],
+      )).rows;
+    const contextSnapshot = async (context, contextId) =>
+      (await db.query(
+        `select * from public.staff_stock_context_snapshot('B', $1, $2)`,
+        [context, contextId],
+      )).rows;
+    await db.query(
+      `update public.personal_customer_accounts set actor_id=$1
+       where billar_id='B' and client_key='client:one'`, [actorOne],
+    );
+    await db.query(
+      `insert into public.business_memberships values ($1,'B','admin',true,'{}')`,
+      [admin],
+    );
+    await db.query(
+      `select public.staff_quick_sale_stock_reserve($1,'B',$2::jsonb)`,
+      [ownReservation, '[{"product_id":1,"quantity":2}]'],
+    );
+    assert.deepEqual(await otherReservations('all', null), [
+      { product_id: 1, reserved_quantity: 10 },
+      { product_id: 2, reserved_quantity: 2 },
+    ]);
+    assert.deepEqual(await otherReservations('quick_sale', ownReservation), reservations.rows);
+    assert.deepEqual(await contextSnapshot('quick_sale', ownReservation), [
+      { product_id: 1, physical_stock: 18, reserved_quantity: 8 },
+      { product_id: 2, physical_stock: 20, reserved_quantity: 2 },
+    ]);
+    assert.deepEqual(await contextSnapshot('all', null), [
+      { product_id: 1, physical_stock: 18, reserved_quantity: 10 },
+      { product_id: 2, physical_stock: 20, reserved_quantity: 2 },
+    ]);
+    assert.deepEqual(await otherReservations('personal_account', 'client:one'), [
+      { product_id: 1, reserved_quantity: 8 },
+    ]);
+    assert.deepEqual(await contextSnapshot('personal_account', 'client:one'), [
+      { product_id: 1, physical_stock: 18, reserved_quantity: 8 },
+      { product_id: 2, physical_stock: 20, reserved_quantity: 0 },
+    ]);
+    await db.exec(`
+      update public.personal_customer_accounts
+      set items='[{"product_id":3,"quantity":0}]'::jsonb
+      where billar_id='B' and client_key='client:one';
+    `);
+    await assert.rejects(
+      otherReservations('personal_account', 'client:one'),
+      (error) => error.code === 'PST01',
+    );
+    await assert.rejects(
+      contextSnapshot('personal_account', 'client:one'),
+      (error) => error.code === 'PST01',
+    );
+    await db.exec(`
+      update public.personal_customer_accounts
+      set items='[{"product_id":3,"quantity":2}]'::jsonb
+      where billar_id='B' and client_key='client:one';
+    `);
+    await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [actorTwo]);
+    await assert.rejects(otherReservations('quick_sale', ownReservation), /no está disponible/);
+    await assert.rejects(otherReservations('personal_account', 'client:one'), /no está disponible/);
+    await assert.rejects(otherReservations('owner_table', '1'), /no está disponible/);
+    await assert.rejects(contextSnapshot('quick_sale', ownReservation), /no está disponible/);
+    await assert.rejects(contextSnapshot('personal_account', 'client:one'), /no está disponible/);
+    await assert.rejects(
+      db.query(`select * from public.staff_stock_reserved_other_quantities('other','all',null)`),
+      (error) => error.code === '42501',
+    );
+    await db.query(
+      `update public.business_memberships
+       set allowed_modules = array_append(allowed_modules,'personal_account_view_all')
+       where user_id=$1 and billar_id='B'`, [actorTwo],
+    );
+    assert.deepEqual(await otherReservations('personal_account', 'client:one'), [
+      { product_id: 1, reserved_quantity: 8 },
+    ]);
+    await db.query(
+      `update public.business_memberships
+       set allowed_modules = array_remove(allowed_modules,'personal_account_view_all')
+       where user_id=$1 and billar_id='B'`, [actorTwo],
+    );
+    await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [admin]);
+    assert.deepEqual(await otherReservations('owner_table', '1'), [
+      { product_id: 1, reserved_quantity: 4 },
+      { product_id: 2, reserved_quantity: 2 },
+    ]);
+    assert.deepEqual(await contextSnapshot('owner_table', '1'), [
+      { product_id: 1, physical_stock: 18, reserved_quantity: 4 },
+      { product_id: 2, physical_stock: 20, reserved_quantity: 2 },
+    ]);
+    await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [actorOne]);
+    await db.exec(`
+      insert into public.staff_table_service_requests
+        (service_id,billar_id,table_id,state,actor_id,table_type)
+      values ('${ownService}','B',2,'active','${actorOne}','Billar');
+      insert into public.staff_table_service_consumptions
+        (request_id,billar_id,service_id,product_id,quantity,late)
+      values ('30000000-0000-0000-0000-000000000099','B','${ownService}',3,2,false),
+             ('30000000-0000-0000-0000-000000000098','B','${ownService}',1,5,true);
+    `);
+    assert.deepEqual(await otherReservations('table_service', ownService), [
+      { product_id: 1, reserved_quantity: 10 },
+      { product_id: 2, reserved_quantity: 2 },
+    ]);
+    assert.deepEqual(await contextSnapshot('table_service', ownService), [
+      { product_id: 1, physical_stock: 18, reserved_quantity: 10 },
+      { product_id: 2, physical_stock: 20, reserved_quantity: 2 },
+    ]);
+    await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [actorTwo]);
+    await assert.rejects(otherReservations('table_service', ownService), /no está disponible/);
+    await assert.rejects(otherReservations('table_service', 'not-a-uuid'), /no está disponible/);
+    await assert.rejects(otherReservations('all', 'unexpected'), /no es válido/);
+    await db.query(
+      `update public.business_memberships
+       set allowed_modules = array_append(allowed_modules,'billiard_tables_view_all')
+       where user_id=$1 and billar_id='B'`, [actorTwo],
+    );
+    await db.exec(`set role authenticated`);
+    assert.deepEqual(await otherReservations('table_service', ownService), [
+      { product_id: 1, reserved_quantity: 10 },
+      { product_id: 2, reserved_quantity: 2 },
+    ]);
+    await db.exec(`reset role`);
+    await db.query(
+      `update public.staff_table_service_requests set table_id=1 where service_id=$1`,
+      [ownService],
+    );
+    await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [admin]);
+    await assert.rejects(otherReservations('owner_table', '1'), /no está disponible/);
+    await db.query(
+      `update public.staff_table_service_requests set table_id=2 where service_id=$1`,
+      [ownService],
+    );
+    await db.exec(`set role anon`);
+    await assert.rejects(otherReservations('all', null), /permission denied/i);
+    await assert.rejects(contextSnapshot('all', null), /permission denied/i);
+    await db.exec(`reset role`);
+    await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [actorOne]);
+    await db.exec(`
+      delete from public.staff_table_service_consumptions where service_id='${ownService}';
+      delete from public.staff_table_service_requests where service_id='${ownService}';
+      update public.personal_customer_accounts set actor_id=null
+        where billar_id='B' and client_key='client:one';
+      update public.staff_quick_sale_stock_reservations
+        set expires_at=clock_timestamp()-interval '1 second'
+        where reservation_id='${ownReservation}';
+    `);
+    assert.deepEqual(await otherReservations('quick_sale', ownReservation), reservations.rows);
+    assert.deepEqual(await contextSnapshot('quick_sale', ownReservation), [
+      { product_id: 1, physical_stock: 18, reserved_quantity: 8 },
+      { product_id: 2, physical_stock: 20, reserved_quantity: 2 },
+    ]);
+    assert.deepEqual(
+      await contextSnapshot('quick_sale', '10000000-0000-0000-0000-000000000098'),
+      await contextSnapshot('all', null),
+    );
+    await db.query(
+      `delete from public.staff_quick_sale_stock_reservations where reservation_id=$1`,
+      [ownReservation],
+    );
 
     await db.exec(`
       insert into public.staff_table_service_requests
