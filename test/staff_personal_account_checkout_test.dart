@@ -23,9 +23,11 @@ void main() {
   late SupabaseClient client;
   late MockClient transport;
   late SyncSession session;
+  late void Function(SyncSession) requireSession;
   late StaffPersonalAccountCheckout checkout;
   late Map<String, Object?> membership;
   late List<Map<String, dynamic>> submissions;
+  late List<String> checkoutRpcPaths;
   var loseSaleResponse = false;
   var currentBillar = 'A';
 
@@ -53,6 +55,7 @@ void main() {
       'allowed_modules': ['personal_account', 'personal_account_charge'],
     };
     submissions = [];
+    checkoutRpcPaths = [];
     loseSaleResponse = false;
     currentBillar = 'A';
     transport = MockClient((request) async {
@@ -85,8 +88,11 @@ void main() {
         expect(request.url.queryParameters['user_id'], 'eq.$actor');
         expect(request.url.queryParameters['billar_id'], 'eq.A');
         data = membership;
-      } else if (request.url.path == '/rest/v1/rpc/record_staff_sale') {
+      } else if (request.url.path == '/rest/v1/rpc/record_staff_sale' ||
+          request.url.path ==
+              '/rest/v1/rpc/staff_personal_checkout_versioned') {
         final payload = jsonDecode(request.body) as Map<String, dynamic>;
+        checkoutRpcPaths.add(request.url.path);
         submissions.add(payload);
         if (loseSaleResponse) {
           throw http.ClientException('Respuesta perdida');
@@ -152,13 +158,13 @@ void main() {
       authSession: auth,
       scopeGeneration: 1,
     );
-    void requireSession(SyncSession expected) {
+    requireSession = (SyncSession expected) {
       if (expected.billarId != currentBillar ||
           expected.actorId != client.auth.currentUser?.id ||
           !identical(expected.authSession, client.auth.currentSession)) {
         throw StateError('La sesión o el billar cambió.');
       }
-    }
+    };
 
     checkout = StaffPersonalAccountCheckout(
       client: client,
@@ -278,6 +284,149 @@ void main() {
         )).single['items_json'],
         '[]',
       );
+    },
+  );
+
+  test(
+    'versioned checkout recovers through the versioned RPC with the same snapshot',
+    () async {
+      loseSaleResponse = true;
+      await expectLater(
+        checkout.checkoutVersioned(
+          session: session,
+          snapshotId: '20000000-0000-4000-8000-000000000001',
+          clientKey: clientKey,
+          clientName: 'Cliente Uno',
+          accountItems: [
+            {
+              'product_id': 1,
+              'product_name': 'Agua',
+              'quantity': 1,
+              'price': 10,
+            },
+          ],
+          paymentMethod: 'Efectivo',
+          total: 10,
+          paid: 20,
+        ),
+        throwsA(isA<http.ClientException>()),
+      );
+      final requestId =
+          (await database.query(
+            'staff_personal_account_checkout_outbox',
+          )).single['request_id'];
+
+      loseSaleResponse = false;
+      final databasePath = database.path;
+      await database.close();
+      database = await openDatabase(databasePath);
+      checkout = StaffPersonalAccountCheckout(
+        client: client,
+        requireSession: requireSession,
+        database: database,
+      );
+      await checkout.recover(session);
+
+      expect(checkoutRpcPaths, [
+        '/rest/v1/rpc/staff_personal_checkout_versioned',
+        '/rest/v1/rpc/staff_personal_checkout_versioned',
+      ]);
+      expect(submissions.first['p_request_id'], requestId);
+      expect(submissions.last, submissions.first);
+      expect(
+        submissions.first['p_snapshot_id'],
+        '20000000-0000-4000-8000-000000000001',
+      );
+      expect(submissions.first.containsKey('p_source_module'), isFalse);
+      expect(await database.query('sales_history'), hasLength(1));
+      expect(
+        await database.query('staff_personal_account_checkout_outbox'),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'checkout works when the staff screen has no local account cache',
+    () async {
+      await database.delete('personal_customer_accounts');
+      await database.delete('temp_reservations');
+
+      final localSaleId = await charge();
+
+      expect(await database.query('sales_history'), hasLength(1));
+      expect((await database.query('sales_history')).single['id'], localSaleId);
+      expect(await database.query('personal_customer_accounts'), isEmpty);
+    },
+  );
+
+  test(
+    'recovery does not clear an account reopened after the checkout request',
+    () async {
+      loseSaleResponse = true;
+      await expectLater(charge(), throwsA(isA<http.ClientException>()));
+
+      final reopenedItems = [
+        {'product_id': 1, 'product_name': 'Agua', 'quantity': 1, 'price': 10},
+      ];
+      await database.update(
+        'personal_customer_accounts',
+        {
+          'client_name': 'Cliente Uno',
+          'items_json': jsonEncode(reopenedItems),
+          'updated_at': '2026-02-01T00:00:00Z',
+          'synced': 1,
+        },
+        where: 'client_key = ? AND billar_id = ?',
+        whereArgs: [clientKey, 'A'],
+      );
+      await database.update(
+        'temp_reservations',
+        {'quantity': 1},
+        where: 'source = ? AND source_key = ?',
+        whereArgs: ['customer', clientKey],
+      );
+
+      loseSaleResponse = false;
+      await checkout.recover(session);
+
+      final account =
+          (await database.query('personal_customer_accounts')).single;
+      expect(account['client_name'], 'Cliente Uno');
+      expect(account['items_json'], jsonEncode(reopenedItems));
+      expect(account['updated_at'], '2026-02-01T00:00:00Z');
+      expect((await database.query('temp_reservations')).single['quantity'], 1);
+      expect(await database.query('sales_history'), hasLength(1));
+      expect(
+        await database.query('staff_personal_account_checkout_outbox'),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'legacy pending checkout recovery does not clear the local account',
+    () async {
+      loseSaleResponse = true;
+      await expectLater(charge(), throwsA(isA<http.ClientException>()));
+      await database.update('staff_personal_account_checkout_outbox', {
+        'account_snapshot_json': null,
+        'account_updated_at': null,
+      });
+
+      loseSaleResponse = false;
+      await checkout.recover(session);
+
+      expect(
+        (await database.query(
+          'personal_customer_accounts',
+        )).single['items_json'],
+        jsonEncode([
+          {'product_id': 1, 'product_name': 'Agua', 'quantity': 1, 'price': 10},
+        ]),
+      );
+      expect(await database.query('temp_reservations'), hasLength(1));
+      expect(await database.query('sales_history'), hasLength(1));
     },
   );
 

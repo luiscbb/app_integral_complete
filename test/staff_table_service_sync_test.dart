@@ -195,7 +195,7 @@ void main() {
 
       var db = await DatabaseHelper.instance.database;
       try {
-        expect(await db.getVersion(), 66);
+        expect(await db.getVersion(), 68);
         expect((await db.query('existing_data')).single['value'], 'preserved');
         final migrated =
             (await db.query(

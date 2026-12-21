@@ -690,6 +690,158 @@ test(
           (select reserved_quantity from public.staff_stock_reserved_quantities('C')
              where product_id=104);
       `).then(result => result.split('\n').at(-1)), '6|0|6');
+
+      await mustPsql(database, fs.readFileSync(
+        path.join(__dirname, '..', 'supabase', 'staff_personal_account_versioned_partial.sql'),
+        'utf8',
+      ));
+      const versionedClient = '40000000-0000-4000-8000-000000000003';
+      const versionedKey = `client:${versionedClient}`;
+      await mustPsql(database, `
+        grant execute on function public.staff_personal_account_checkpoint(text,text) to authenticated;
+        grant execute on function public.staff_personal_save_versioned(uuid,text,text,uuid,text,jsonb) to authenticated;
+        grant execute on function public.staff_personal_checkout_versioned(
+          uuid,uuid,text,text,text,text,double precision,double precision,text,jsonb
+        ) to authenticated;
+        grant execute on function public.staff_personal_review_pending(text,bigint) to authenticated;
+        insert into public.business_memberships values
+          ('${actor(4)}','C','manager',true,false,'mesero nuevo',
+            '{personal_account,personal_account_consume}');
+        insert into public.personal_clients values ('C','${versionedClient}',true);
+        insert into public.products
+          (id,billar_id,name,cost,price,stock,is_promo,parent_id,pieces_per_unit,is_active)
+          values (105,'C','Cuenta versionada',1,10,10,0,null,1,true);
+      `);
+      const versionedCheckpoint = async (actorNumber, key) => JSON.parse(
+        (await mustPsql(database, `
+          set role authenticated;
+          select set_config('request.jwt.claim.sub','${actor(actorNumber)}',false);
+          select public.staff_personal_account_checkpoint('C','${key}');
+        `)).split('\n').at(-1),
+      );
+      const emptyVersioned = await versionedCheckpoint(1, versionedKey);
+      const originalItem = '[{"product_id":105,"product_name":"Cuenta versionada","quantity":4,"price":10}]';
+      const savedVersioned = JSON.parse((await mustPsql(database, `
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(1)}',false);
+        select public.staff_personal_save_versioned(
+          '${request(70)}','C','${versionedKey}','${emptyVersioned.snapshot_id}',
+          'Cliente V','${originalItem}'
+        );
+      `)).split('\n').at(-1));
+      const staleVersioned = savedVersioned.checkpoint;
+      const cashierVersioned = await versionedCheckpoint(3, versionedKey);
+      const heldVersionedCheckout = runPsql(database, `
+        set application_name='versioned_checkout_holder';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(3)}',false);
+        begin;
+        select public.staff_personal_checkout_versioned(
+          '${request(71)}','${cashierVersioned.snapshot_id}','C',
+          'Cuenta personal · Cliente V','2026-01-02T00:00:00Z','Efectivo',40,40,
+          '${versionedKey}',
+          '[{"product_id":105,"product_name":"Cuenta versionada","quantity":4,"price_at_sale":10}]'
+        );
+        select pg_sleep(8);
+        commit;
+      `);
+      await waitForActivity('versioned_checkout_holder', "wait_event='PgSleep'");
+      const staleSave = runPsql(database, `
+        set application_name='versioned_stale_waiter';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(1)}',false);
+        select public.staff_personal_save_versioned(
+          '${request(72)}','C','${versionedKey}','${staleVersioned.snapshot_id}',
+          'Cliente V','[{"product_id":105,"product_name":"Cuenta versionada","quantity":5,"price":10}]'
+        );
+      `);
+      await waitForActivity('versioned_stale_waiter', "wait_event_type='Lock'");
+      const [versionedCheckoutResult, staleSaveResult] =
+        await Promise.all([heldVersionedCheckout, staleSave]);
+      assert.equal(versionedCheckoutResult.code, 0, versionedCheckoutResult.stderr);
+      assert.equal(staleSaveResult.code, 0, staleSaveResult.stderr);
+      assert.equal(JSON.parse(staleSaveResult.stdout.split('\n').at(-1)).status, 'review_required');
+      const storedReview = JSON.parse((await mustPsql(database, `
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(1)}',false);
+        select public.staff_personal_review_pending('C');
+      `)).split('\n').at(-1));
+      assert.equal(storedReview.items.length, 1);
+      assert.equal(storedReview.items[0].base_items[0].quantity, 4);
+      assert.equal(storedReview.items[0].requested_items[0].quantity, 5);
+      const freshVersioned = await versionedCheckpoint(4, versionedKey);
+      assert.deepEqual(freshVersioned.items, []);
+      assert.equal(Number(freshVersioned.revision), 2);
+      const reopenedVersioned = JSON.parse((await mustPsql(database, `
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(4)}',false);
+        select public.staff_personal_save_versioned(
+          '${request(73)}','C','${versionedKey}','${freshVersioned.snapshot_id}',
+          'Cliente V','[{"product_id":105,"product_name":"Cuenta versionada","quantity":1,"price":10}]'
+        );
+      `)).split('\n').at(-1));
+      assert.equal(reopenedVersioned.status, 'applied');
+      assert.equal(await mustPsql(database, `
+        select (select stock from public.products where id=105),
+          (select actor_id from public.personal_customer_accounts
+             where billar_id='C' and client_key='${versionedKey}'),
+          (select count(*) from public.sales_history where billar_id='C' and customer_key='${versionedKey}');
+      `), `6|${actor(4)}|1`);
+
+      const raceClient = '40000000-0000-4000-8000-000000000004';
+      const raceKey = `client:${raceClient}`;
+      await mustPsql(database, `
+        insert into public.personal_clients values ('C','${raceClient}',true);
+        insert into public.products
+          (id,billar_id,name,cost,price,stock,is_promo,parent_id,pieces_per_unit,is_active)
+          values (106,'C','Cuenta carrera',1,10,10,0,null,1,true);
+      `);
+      const emptyRace = await versionedCheckpoint(1, raceKey);
+      const savedRace = JSON.parse((await mustPsql(database, `
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(1)}',false);
+        select public.staff_personal_save_versioned(
+          '${request(74)}','C','${raceKey}','${emptyRace.snapshot_id}','Cliente W',
+          '[{"product_id":106,"product_name":"Cuenta carrera","quantity":1,"price":10}]'
+        );
+      `)).split('\n').at(-1));
+      const cashierRace = await versionedCheckpoint(3, raceKey);
+      const heldVersionedSave = runPsql(database, `
+        set application_name='versioned_save_holder';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(1)}',false);
+        begin;
+        select public.staff_personal_save_versioned(
+          '${request(75)}','C','${raceKey}','${savedRace.checkpoint.snapshot_id}','Cliente W',
+          '[{"product_id":106,"product_name":"Cuenta carrera","quantity":2,"price":10}]'
+        );
+        select pg_sleep(8);
+        commit;
+      `);
+      await waitForActivity('versioned_save_holder', "wait_event='PgSleep'");
+      const staleCheckout = runPsql(database, `
+        set application_name='versioned_checkout_waiter';
+        set role authenticated;
+        select set_config('request.jwt.claim.sub','${actor(3)}',false);
+        \\set VERBOSITY verbose
+        select public.staff_personal_checkout_versioned(
+          '${request(76)}','${cashierRace.snapshot_id}','C',
+          'Cuenta personal · Cliente W','2026-01-02T00:00:00Z','Efectivo',10,10,
+          '${raceKey}',
+          '[{"product_id":106,"product_name":"Cuenta carrera","quantity":1,"price_at_sale":10}]'
+        );
+      `);
+      await waitForActivity('versioned_checkout_waiter', "wait_event_type='Lock'");
+      const [savedFirst, checkoutRejected] = await Promise.all([heldVersionedSave, staleCheckout]);
+      assert.equal(savedFirst.code, 0, savedFirst.stderr);
+      assert.notEqual(checkoutRejected.code, 0);
+      assert.match(checkoutRejected.stderr, /PST02/);
+      assert.equal(await mustPsql(database, `
+        select (select stock from public.products where id=106),
+          (select (items->0->>'quantity')::int from public.personal_customer_accounts
+             where billar_id='C' and client_key='${raceKey}'),
+          (select count(*) from public.sales_history where billar_id='C' and customer_key='${raceKey}');
+      `), '10|2|0');
     } finally {
       await runPsql(
         'postgres',

@@ -10,7 +10,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
-    'SQLite 61 upgrades the personal account checkout outbox to 64',
+    'SQLite 61 upgrades the personal account checkout outbox with snapshots',
     () async {
       final directory = await Directory.systemTemp.createTemp(
         'staff_checkout_migration_',
@@ -45,7 +45,7 @@ void main() {
           (await database.rawQuery(
             'PRAGMA user_version',
           )).single['user_version'],
-          64,
+          68,
         );
         expect((await database.query('preserved')).single['value'], 'kept');
         final columns = await database.rawQuery(
@@ -60,6 +60,8 @@ void main() {
             'client_key',
             'payload',
             'remote_sale_id',
+            'account_snapshot_json',
+            'account_updated_at',
           ]),
         );
       } finally {

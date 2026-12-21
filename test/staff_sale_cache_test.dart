@@ -115,7 +115,7 @@ void main() {
       var cache = StaffSaleCache(db, requireSession);
       var session = capture();
       try {
-        expect(await db.getVersion(), 66);
+        expect(await db.getVersion(), 68);
         expect((await db.query('products')).single, {
           'id': 1,
           'stock': 100.0,

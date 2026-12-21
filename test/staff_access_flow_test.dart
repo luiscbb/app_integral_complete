@@ -187,9 +187,8 @@ void main() {
         } else if (request.url.path == '/rest/v1/rpc/staff_read_report') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           expectSync(body['requested_report'], 'reports_kardex');
-          final date = DateTime.parse(
-            body['start_at'] as String,
-          ).toIso8601String();
+          final date =
+              DateTime.parse(body['start_at'] as String).toIso8601String();
           data = {
             'billar_id': 'A',
             'report': 'reports_kardex',
@@ -241,14 +240,24 @@ void main() {
                 'billar_id': 'A',
                 'name': type == 'Billar' ? 'Mesa de personal' : 'Comanda libre',
                 'table_type': type,
-                'is_occupied': type == 'Comanda' || activeServiceId.isEmpty ? 0 : 1,
+                'is_occupied':
+                    type == 'Comanda' || activeServiceId.isEmpty ? 0 : 1,
                 'start_time':
-                    type == 'Comanda' || activeServiceId.isEmpty ? null : activeServiceOpenedAt,
+                    type == 'Comanda' || activeServiceId.isEmpty
+                        ? null
+                        : activeServiceOpenedAt,
                 'orders': jsonEncode(type == 'Comanda' ? [] : serviceItems),
                 'is_deleted': 0,
-                'service_id': type == 'Comanda' || activeServiceId.isEmpty ? null : activeServiceId,
-                'service_actor_id': type == 'Comanda' || activeServiceId.isEmpty ? null : actor,
-                'service_state': type == 'Comanda' || activeServiceId.isEmpty ? null : 'active',
+                'service_id':
+                    type == 'Comanda' || activeServiceId.isEmpty
+                        ? null
+                        : activeServiceId,
+                'service_actor_id':
+                    type == 'Comanda' || activeServiceId.isEmpty ? null : actor,
+                'service_state':
+                    type == 'Comanda' || activeServiceId.isEmpty
+                        ? null
+                        : 'active',
                 'service_items': type == 'Comanda' ? [] : serviceItems,
               },
             ],
@@ -296,7 +305,9 @@ void main() {
           final key = body['requested_client_key'];
           final items = body['requested_items'] as List;
           personalAccounts = [
-            ...personalAccounts.where((account) => account['client_key'] != key),
+            ...personalAccounts.where(
+              (account) => account['client_key'] != key,
+            ),
             if (items.isNotEmpty)
               {
                 'client_key': key,
@@ -776,7 +787,9 @@ void main() {
         expect(find.text('2 DISP.'), findsOneWidget);
         await tester.tap(find.text('CANCELAR'));
         await tester.pumpAndSettle();
-        await waitFor(() => find.text('Mesa de personal').evaluate().isNotEmpty);
+        await waitFor(
+          () => find.text('Mesa de personal').evaluate().isNotEmpty,
+        );
         final tableAdapter = StaffTableAdminAdapter(
           tableType: 'Billar',
           allowedModules: {
@@ -842,7 +855,10 @@ void main() {
           );
           expect(confirmedTable['_has_pending_consumption'], isFalse);
           expect(tableAdapter.catalogMessage, isNull);
-          expect(await localDb.query('staff_table_service_consumptions'), isEmpty);
+          expect(
+            await localDb.query('staff_table_service_consumptions'),
+            isEmpty,
+          );
           final added = await tableAdapter.addConsumption(
             confirmedTable,
             tableAdapter.products.first,
@@ -859,7 +875,9 @@ void main() {
         final refreshCount = catalogCalls;
         await tester.tap(find.byIcon(Icons.refresh));
         await waitFor(() => catalogCalls > refreshCount);
-        await waitFor(() => find.text('Mesa de personal').evaluate().isNotEmpty);
+        await waitFor(
+          () => find.text('Mesa de personal').evaluate().isNotEmpty,
+        );
         await tester.tap(find.text('Mesa de personal'));
         await waitFor(() => find.text('INICIAR TIEMPO').evaluate().isNotEmpty);
         await tester.tap(find.text('INICIAR TIEMPO'));
@@ -869,23 +887,42 @@ void main() {
           of: find.text('AGUA CATÁLOGO'),
           matching: find.byType(ProductSaleCard),
         );
-        await tester.tap(find.descendant(of: waterCard, matching: find.byIcon(Icons.add_circle)));
+        await tester.tap(
+          find.descendant(
+            of: waterCard,
+            matching: find.byIcon(Icons.add_circle),
+          ),
+        );
         await waitFor(() => find.textContaining('PST04').evaluate().isNotEmpty);
         expect(tester.takeException(), isNull);
         cancellationResponse = 'cancelled';
-        await tester.tap(find.descendant(of: waterCard, matching: find.byIcon(Icons.remove_circle)));
-        await waitFor(() => find.text('VERIFICAR Y RETIRAR').evaluate().isNotEmpty);
+        await tester.tap(
+          find.descendant(
+            of: waterCard,
+            matching: find.byIcon(Icons.remove_circle),
+          ),
+        );
+        await waitFor(
+          () => find.text('VERIFICAR Y RETIRAR').evaluate().isNotEmpty,
+        );
         expect(tester.takeException(), isNull);
         await tester.tap(find.text('VERIFICAR Y RETIRAR'));
         await waitFor(
-          () => find.textContaining('Consumo rechazado retirado').evaluate().isNotEmpty,
+          () =>
+              find
+                  .textContaining('Consumo rechazado retirado')
+                  .evaluate()
+                  .isNotEmpty,
         );
         expect(find.textContaining('PST04'), findsNothing);
         navigator.currentState!.pop();
         await tester.pumpAndSettle();
         await tester.runAsync(() async {
           final localDb = await DatabaseHelper.instance.database;
-          expect(await localDb.query('staff_table_service_consumptions'), isEmpty);
+          expect(
+            await localDb.query('staff_table_service_consumptions'),
+            isEmpty,
+          );
           await localDb.delete('staff_table_service_drafts');
         });
         activeServiceId = '';
@@ -901,12 +938,21 @@ void main() {
         await waitFor(() => find.text('COMANDAS').evaluate().isNotEmpty);
         await tester.tap(find.text('COMANDAS'));
         await waitFor(() => find.text('Comanda libre').evaluate().isNotEmpty);
-        expect(find.textContaining('No se pudo cargar el catálogo'), findsOneWidget);
+        expect(
+          find.textContaining('No se pudo cargar el catálogo'),
+          findsOneWidget,
+        );
         expect(find.textContaining('(código 42501)'), findsOneWidget);
         catalogRejected = false;
         final catalogCallsBeforeRetry = catalogCalls;
         await tester.tap(find.text('ACTUALIZAR').last);
-        await waitFor(() => find.textContaining('No se pudo cargar el catálogo').evaluate().isEmpty);
+        await waitFor(
+          () =>
+              find
+                  .textContaining('No se pudo cargar el catálogo')
+                  .evaluate()
+                  .isEmpty,
+        );
         expect(catalogCalls, catalogCallsBeforeRetry + 1);
         await tester.tap(find.text('Comanda libre'));
         await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
@@ -927,7 +973,9 @@ void main() {
         await tester.tap(find.byTooltip('Actualizar permisos'));
         await waitFor(() => find.text('MESAS\nBILLAR').evaluate().isNotEmpty);
         await tester.tap(find.text('MESAS\nBILLAR'));
-        await waitFor(() => find.text('Mesa de personal').evaluate().isNotEmpty);
+        await waitFor(
+          () => find.text('Mesa de personal').evaluate().isNotEmpty,
+        );
         activeServiceId = '10000000-0000-4000-8000-000000000017';
         activeServiceOpenedAt = DateTime.now().toUtc().toIso8601String();
         serviceItems = [
@@ -1041,12 +1089,27 @@ void main() {
         rejectPersonalAccountSave = true;
         await tester.tap(find.text('PROMO PRUEBA'));
         await waitFor(() => personalAccountSaves == 2);
-        await waitFor(() => find.textContaining('No se pudo confirmar').evaluate().isNotEmpty);
-        expect(find.textContaining('\$110.00'), findsWidgets);
-        expect((personalAccounts.single['items'] as List).single['quantity'], 2);
+        await waitFor(
+          () =>
+              find.textContaining('No se pudo confirmar').evaluate().isNotEmpty,
+        );
+        expect(find.textContaining('\$165.00'), findsWidgets);
+        expect(
+          find.textContaining('BORRADOR LOCAL SIN CONFIRMAR'),
+          findsOneWidget,
+        );
+        await tester.tap(find.byTooltip('Actualizar'));
+        await waitFor(() => personalAccountReads >= 3);
+        expect(find.textContaining('\$165.00'), findsWidgets);
+        expect(
+          (personalAccounts.single['items'] as List).single['quantity'],
+          2,
+        );
         rejectPersonalAccountSave = false;
         await tester.tap(find.byTooltip('Administrar clientes'));
-        await waitFor(() => find.text('CLIENTES FRECUENTES').evaluate().isNotEmpty);
+        await waitFor(
+          () => find.text('CLIENTES FRECUENTES').evaluate().isNotEmpty,
+        );
         expect(find.text('CLIENTE PRUEBA'), findsWidgets);
         await tester.tap(find.text('AGREGAR'));
         await tester.pumpAndSettle();
@@ -1069,8 +1132,13 @@ void main() {
         expect(find.text('PROMO PRUEBA'), findsOneWidget);
         await tester.tap(find.text('PRODUCTO PRUEBA'));
         await waitFor(() => personalAccountSaves == 3);
-        expect((personalAccounts.last['items'] as List).single['product_id'], 902);
-        await waitFor(() => find.textContaining('\$35.00').evaluate().isNotEmpty);
+        expect(
+          (personalAccounts.last['items'] as List).single['product_id'],
+          902,
+        );
+        await waitFor(
+          () => find.textContaining('\$35.00').evaluate().isNotEmpty,
+        );
         await tester.tap(find.text('CONSUMO (1)'));
         await tester.pumpAndSettle();
         await tester.tap(find.byIcon(Icons.remove_circle_outline));
@@ -1215,10 +1283,14 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('REGISTRAR COMPRA'));
         await tester.pump();
-        expect(find.text('Ingresa un costo válido para cada producto.'), findsOneWidget);
+        expect(
+          find.text('Ingresa un costo válido para cada producto.'),
+          findsOneWidget,
+        );
         expect(find.text('CONFIRMAR Y REGISTRAR'), findsNothing);
-        ScaffoldMessenger.of(tester.element(find.byType(PurchasesPage)))
-            .hideCurrentSnackBar();
+        ScaffoldMessenger.of(
+          tester.element(find.byType(PurchasesPage)),
+        ).hideCurrentSnackBar();
         await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const ValueKey('purchase-cost-1')),
@@ -1226,9 +1298,13 @@ void main() {
         );
         await tester.tap(find.text('REGISTRAR COMPRA'));
         await tester.pump();
-        expect(find.text('Ingresa un costo válido para cada producto.'), findsOneWidget);
-        ScaffoldMessenger.of(tester.element(find.byType(PurchasesPage)))
-            .hideCurrentSnackBar();
+        expect(
+          find.text('Ingresa un costo válido para cada producto.'),
+          findsOneWidget,
+        );
+        ScaffoldMessenger.of(
+          tester.element(find.byType(PurchasesPage)),
+        ).hideCurrentSnackBar();
         await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const ValueKey('purchase-cost-1')),
@@ -1236,7 +1312,10 @@ void main() {
         );
         await tester.pump();
         expect(find.text('\$0.00'), findsWidgets);
-        await tester.enterText(find.byKey(const ValueKey('purchase-cost-1')), '7');
+        await tester.enterText(
+          find.byKey(const ValueKey('purchase-cost-1')),
+          '7',
+        );
         await tester.pump();
         await tester.tap(find.text('REGISTRAR COMPRA'));
         await waitFor(

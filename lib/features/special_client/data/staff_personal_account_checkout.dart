@@ -10,18 +10,28 @@ import '../../../core/database/database_helper.dart';
 import '../../../core/services/sync_session.dart';
 import '../../../core/utils/uuid_v4.dart';
 
+final _uuidV4 = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+);
+
 class PendingStaffPersonalAccountCheckout {
   const PendingStaffPersonalAccountCheckout({
     required this.requestId,
     required this.clientKey,
     required this.payload,
     required this.remoteSaleId,
+    required this.accountSnapshotJson,
+    required this.accountUpdatedAt,
+    required this.versionedSnapshotId,
   });
 
   final String requestId;
   final String clientKey;
   final Map<String, dynamic> payload;
   final int? remoteSaleId;
+  final String? accountSnapshotJson;
+  final String? accountUpdatedAt;
+  final String? versionedSnapshotId;
 }
 
 class StaffPersonalAccountCheckout {
@@ -50,12 +60,42 @@ class StaffPersonalAccountCheckout {
     if (decoded is! Map<String, dynamic>) {
       throw StateError('El cobro pendiente de Cuenta personal no es válido.');
     }
+    final snapshotJson = row['account_snapshot_json'] as String?;
+    final snapshot = snapshotJson == null ? null : jsonDecode(snapshotJson);
+    if (snapshot != null && snapshot is! Map<String, dynamic>) {
+      throw StateError('La instantánea local del cobro no es válida.');
+    }
     return PendingStaffPersonalAccountCheckout(
       requestId: row['request_id'] as String,
       clientKey: row['client_key'] as String,
       payload: decoded,
       remoteSaleId: row['remote_sale_id'] as int?,
+      accountSnapshotJson: snapshotJson,
+      accountUpdatedAt: row['account_updated_at'] as String?,
+      versionedSnapshotId:
+          (snapshot as Map<String, dynamic>?)?['versioned_snapshot_id']
+              as String?,
     );
+  }
+
+  bool _matchesAccountItems(
+    String itemsJson,
+    List<Map<String, Object>> expected,
+  ) {
+    final decoded = jsonDecode(itemsJson);
+    if (decoded is! List || decoded.length != expected.length) return false;
+    for (var index = 0; index < decoded.length; index++) {
+      final item = decoded[index];
+      final expectedItem = expected[index];
+      if (item is! Map ||
+          item['product_id'] != expectedItem['product_id'] ||
+          item['product_name'] != expectedItem['product_name'] ||
+          item['quantity'] != expectedItem['quantity'] ||
+          item['price'] != expectedItem['price_at_sale']) {
+        return false;
+      }
+    }
+    return true;
   }
 
   Future<PendingStaffPersonalAccountCheckout?> pending(
@@ -94,6 +134,33 @@ class StaffPersonalAccountCheckout {
     return _complete(session, request);
   }
 
+  Future<int> checkoutVersioned({
+    required SyncSession session,
+    required String snapshotId,
+    required String clientKey,
+    required String clientName,
+    required List<Map<String, dynamic>> accountItems,
+    required String paymentMethod,
+    required double total,
+    required double paid,
+  }) async {
+    await _requireAccess(session);
+    if (!_uuidV4.hasMatch(snapshotId)) {
+      throw ArgumentError('La instantánea del cobro no es válida.');
+    }
+    final request = await _prepare(
+      session: session,
+      clientKey: clientKey,
+      clientName: clientName,
+      accountItems: accountItems,
+      paymentMethod: paymentMethod,
+      total: total,
+      paid: paid,
+      versionedSnapshotId: snapshotId,
+    );
+    return _complete(session, request);
+  }
+
   Future<int?> recover(SyncSession session) async {
     await _requireAccess(session);
     final request = await pending(session);
@@ -109,6 +176,7 @@ class StaffPersonalAccountCheckout {
     required String paymentMethod,
     required double total,
     required double paid,
+    String? versionedSnapshotId,
   }) async {
     final items = <Map<String, Object>>[];
     for (final item in accountItems) {
@@ -202,6 +270,41 @@ class StaffPersonalAccountCheckout {
           'Hay una venta rápida pendiente; recupérala antes de cobrar la cuenta.',
         );
       }
+      final accountRows = await txn.query(
+        'personal_customer_accounts',
+        where: 'client_key = ? AND billar_id = ?',
+        whereArgs: [clientKey, session.billarId],
+        limit: 1,
+      );
+      final accountSnapshot = <String, Object?>{};
+      String? accountUpdatedAt;
+      if (accountRows.isNotEmpty) {
+        final account = accountRows.single;
+        final savedName = account['client_name'];
+        final savedItemsJson = account['items_json'];
+        final savedUpdatedAt = account['updated_at'];
+        final savedSynced = account['synced'];
+        if (savedName != clientName.trim() ||
+            savedItemsJson is! String ||
+            !_matchesAccountItems(savedItemsJson, items) ||
+            savedUpdatedAt is! String ||
+            savedSynced is! int) {
+          throw StateError(
+            'La cuenta local cambió; vuelve a consultarla antes de cobrar.',
+          );
+        }
+        accountSnapshot.addAll({
+          'client_name': savedName,
+          'items_json': savedItemsJson,
+          'synced': savedSynced,
+        });
+        accountUpdatedAt = savedUpdatedAt;
+      }
+      if (versionedSnapshotId != null) {
+        accountSnapshot['versioned_snapshot_id'] = versionedSnapshotId;
+      }
+      final accountSnapshotJson =
+          accountSnapshot.isEmpty ? null : jsonEncode(accountSnapshot);
       final requestId = newUuidV4();
       await txn.insert('staff_personal_account_checkout_outbox', {
         'actor_id': session.actorId,
@@ -209,6 +312,8 @@ class StaffPersonalAccountCheckout {
         'request_id': requestId,
         'client_key': clientKey,
         'payload': encoded,
+        'account_snapshot_json': accountSnapshotJson,
+        'account_updated_at': accountUpdatedAt,
       });
       requireSession(session);
       return PendingStaffPersonalAccountCheckout(
@@ -216,6 +321,9 @@ class StaffPersonalAccountCheckout {
         clientKey: clientKey,
         payload: Map<String, dynamic>.from(payload),
         remoteSaleId: null,
+        accountSnapshotJson: accountSnapshotJson,
+        accountUpdatedAt: accountUpdatedAt,
+        versionedSnapshotId: versionedSnapshotId,
       );
     });
   }
@@ -228,16 +336,37 @@ class StaffPersonalAccountCheckout {
     if (queued == null ||
         queued.requestId != request.requestId ||
         queued.clientKey != request.clientKey ||
-        jsonEncode(queued.payload) != jsonEncode(request.payload)) {
+        jsonEncode(queued.payload) != jsonEncode(request.payload) ||
+        queued.accountSnapshotJson != request.accountSnapshotJson ||
+        queued.accountUpdatedAt != request.accountUpdatedAt) {
       throw StateError('El cobro pendiente cambió durante la operación.');
     }
     if (queued.remoteSaleId != null) return queued.remoteSaleId!;
-    final response = await client
-        .rpc(
-          'record_staff_sale',
-          params: {...request.payload, 'p_request_id': request.requestId},
-        )
-        .setHeader('Authorization', 'Bearer ${session.token}');
+    final versionedSnapshotId = request.versionedSnapshotId;
+    final requestPayload = Map<String, dynamic>.from(request.payload);
+    final versionedPayload = Map<String, dynamic>.from(requestPayload)
+      ..remove('p_source_module');
+    final response =
+        versionedSnapshotId == null
+            ? await client
+                .rpc(
+                  'record_staff_sale',
+                  params: {
+                    ...requestPayload,
+                    'p_request_id': request.requestId,
+                  },
+                )
+                .setHeader('Authorization', 'Bearer ${session.token}')
+            : await client
+                .rpc(
+                  'staff_personal_checkout_versioned',
+                  params: {
+                    ...versionedPayload,
+                    'p_request_id': request.requestId,
+                    'p_snapshot_id': versionedSnapshotId,
+                  },
+                )
+                .setHeader('Authorization', 'Bearer ${session.token}');
     requireSession(session);
     if (response is! num ||
         !response.isFinite ||
@@ -316,7 +445,11 @@ class StaffPersonalAccountCheckout {
       );
       if (pendingRows.length != 1 ||
           pendingRows.single['payload'] != jsonEncode(request.payload) ||
-          pendingRows.single['remote_sale_id'] != remoteSaleId) {
+          pendingRows.single['remote_sale_id'] != remoteSaleId ||
+          pendingRows.single['account_snapshot_json'] !=
+              request.accountSnapshotJson ||
+          pendingRows.single['account_updated_at'] !=
+              request.accountUpdatedAt) {
         throw StateError('El cobro pendiente cambió durante la conciliación.');
       }
 
@@ -448,19 +581,41 @@ class StaffPersonalAccountCheckout {
         'remote_sale_id': remoteSaleId,
         'local_sale_id': localSaleId,
       });
-      await txn.update(
-        'personal_customer_accounts',
-        {'items_json': '[]', 'updated_at': receipt.date, 'synced': 1},
-        where: 'client_key = ? AND billar_id = ? AND synced = 1',
-        whereArgs: [request.clientKey, session.billarId],
-      );
-      await txn.delete(
-        'temp_reservations',
-        where:
-            "source = ? AND source_key = ? AND product_id IN "
-            "(SELECT id FROM products WHERE billar_id = ?)",
-        whereArgs: ['customer', request.clientKey, session.billarId],
-      );
+      final snapshotJson = request.accountSnapshotJson;
+      final snapshotUpdatedAt = request.accountUpdatedAt;
+      if (snapshotJson != null && snapshotUpdatedAt != null) {
+        final snapshot = jsonDecode(snapshotJson);
+        if (snapshot is! Map<String, dynamic> ||
+            snapshot['client_name'] is! String ||
+            snapshot['items_json'] is! String ||
+            snapshot['synced'] is! int) {
+          throw StateError('La instantánea local del cobro no es válida.');
+        }
+        final cleared = await txn.update(
+          'personal_customer_accounts',
+          {'items_json': '[]', 'updated_at': receipt.date, 'synced': 1},
+          where:
+              'client_key = ? AND billar_id = ? AND client_name = ? '
+              'AND items_json = ? AND updated_at = ? AND synced = ?',
+          whereArgs: [
+            request.clientKey,
+            session.billarId,
+            snapshot['client_name'],
+            snapshot['items_json'],
+            snapshotUpdatedAt,
+            snapshot['synced'],
+          ],
+        );
+        if (cleared == 1) {
+          await txn.delete(
+            'temp_reservations',
+            where:
+                "source = ? AND source_key = ? AND product_id IN "
+                "(SELECT id FROM products WHERE billar_id = ?)",
+            whereArgs: ['customer', request.clientKey, session.billarId],
+          );
+        }
+      }
       final deleted = await txn.delete(
         'staff_personal_account_checkout_outbox',
         where: 'actor_id = ? AND billar_id = ? AND request_id = ?',

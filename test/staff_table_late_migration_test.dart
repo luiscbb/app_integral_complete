@@ -67,7 +67,7 @@ void main() {
       await previous.close();
       final db = await DatabaseHelper.instance.database;
       try {
-        expect(await db.getVersion(), 66);
+        expect(await db.getVersion(), 68);
         final items = await db.query(
           'staff_table_service_consumptions',
           orderBy: 'sequence',

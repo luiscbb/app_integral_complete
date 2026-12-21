@@ -1,29 +1,154 @@
 # Avance: aislamiento por cuenta y sincronización
 
-## Continuidad prioritaria: cierre del 20/12/26
+## Estado más reciente: refresco tras conflicto de Cuenta personal
 
-**Frase para continuar:** «Continuar reservas globales desde el cierre del
-20/12 en AVANCE_AISLAMIENTO; respetar lo ya implementado y probado, sin
-rehacer promociones ni dar por probados los teléfonos».
+- **Pausa acordada con el usuario:** no tuvo acceso desde web y ambos teléfonos
+  están cargando. No se considera validado el flujo web ni se continuará con
+  consumos o cobros hasta retomar las pruebas en los teléfonos.
+- **Punto exacto para retomar:** comprobar primero que ambos abran la app e
+  iniciar sesión con el rol Mesero de prueba. Después consultar la misma cuenta,
+  su disponibilidad y la bandeja de revisión, sin reenviar, aplicar o descartar
+  la propuesta de 3 unidades. La cuenta vigente confirmada tenía 4 unidades:
+  con stock físico de 20 y sin otras reservas, el disponible esperado es 16.
+  El borrador local de A60L puede haberse perdido por la desinstalación anterior;
+  su existencia debe verificarse, no suponerse.
+- **Servidor y piloto actuales:** con autorización del usuario se concedió
+  `EXECUTE` a `authenticated` para `staff_personal_account_checkpoint`,
+  `staff_personal_save_versioned`, `staff_personal_checkout_versioned` y
+  `staff_personal_review_pending`; se verificó que `anon` siguiera sin acceso.
+  Los APK de ensayo llevan ambos flags activados, pero el modo versionado sigue
+  apagado por defecto en el código. El proyecto compartido está etiquetado
+  como producción y también se utiliza para estas pruebas; no usar datos de
+  operación normal. Esta fase todavía no está lista para producción.
+- La prueba en dos teléfonos confirmó el conflicto remoto: base obsoleta de 2,
+  propuesta de 3 y cuenta vigente de 4 unidades; el servidor dejó la propuesta
+  en `review_required`, sin aplicarla ni cobrarla.
+- En `special_client_page.dart`, al recibir ese estado se conserva primero el
+  borrador local y luego se recargan la cuenta vigente, las reservas y la
+  bandeja remota. No se aplica ni descarta la propuesta. Así se evita seguir
+  mostrando disponibilidad calculada desde la copia antigua.
+- Pasaron 15 pruebas Flutter dirigidas, el análisis Dart de la pantalla,
+  `dart format --output=none --set-exit-if-changed` y `git diff --check`.
+  El APK debug dual ARM se compiló con `STAFF_PILOT_ENABLED=true` y
+  `STAFF_PERSONAL_ACCOUNT_VERSIONED=true`.
+- La primera actualización con `flutter install` informó que desinstaló la
+  versión anterior; eso pudo borrar datos locales. Después, `adb install -r`
+  instaló el mismo APK en ambos teléfonos sin solicitar otra desinstalación y
+  el comando de inicio terminó correctamente. A60L quedó verificado en
+  `MainActivity`; M2004J19C se desconectó de ADB antes de poder verificar su
+  pantalla. Confirmar en ambos si el borrador local sigue visible.
+- La propuesta remota `review_required` permanece confirmada en el servidor;
+  no se ha hecho otro consumo ni cobro. No dar por preservado el outbox local
+  hasta comprobarlo en pantalla. Para próximas actualizaciones, no permitir una
+  desinstalación automática; `adb install -r` debe fallar sin borrar datos si
+  existe incompatibilidad de firma.
+- Como ambos teléfonos se quedaron sin batería, se levantó la app web con
+  `STAFF_PILOT_ENABLED=true` y `STAFF_PERSONAL_ACCOUNT_VERSIONED=true`. El
+  navegador integrado muestra la pantalla de login en `http://127.0.0.1:8765`;
+  no se inició sesión ni se escribió información. El almacenamiento del
+  navegador es independiente y no verifica el outbox local de A60L. El usuario
+  informó después que no tiene acceso desde web; no se investigó esa causa y
+  se decidió esperar a los teléfonos.
+- **Windows:** el EXE actualizado sigue pendiente; la compilación anterior se
+  bloqueó por componentes faltantes de MSBuild. Verificar la instalación de
+  Visual Studio con desarrollo de escritorio C++, MSVC y Windows SDK antes de
+  reintentarlo. No confundir este pendiente con la validación Android.
+- **Validación antes del commit de la pausa:** pasaron 25 pruebas Flutter
+  dirigidas de migraciones, recuperación del cobro, cola versionada, acceso de
+  personal y visualización de stock; `git diff --check` pasó. Se detuvo el
+  servidor web local al acordar esperar a los teléfonos. No se diagnosticó ni
+  corrigió el acceso web, ni se dio por terminada la validación en dispositivos.
 
-- **Estado:** trabajo experimental local, **no listo para producción**.
-  No se desplegó el SQL de reservas ni se instaló una APK con esta solución.
-  No se modificaron las promociones recuperadas ni se probó la reserva global
-  entre teléfonos. Las pruebas locales no sustituyen esa validación.
+## Estado previo (histórico): cierre del 20/12/26
+
+Los pendientes y estados de instalación que siguen corresponden a este corte;
+el bloque más reciente de arriba los reemplaza cuando haya diferencias.
+
+- **Continuación posterior — bandeja y control de revisiones:** la pantalla
+  opt-in consulta la bandeja remota paginada en bloques de 50, comprueba los
+  cursores y conserva el acceso a la bandeja local. Muestra lado a lado la
+  base y la propuesta, deduplica las propuestas que aparecen en ambas fuentes
+  y no las aplica ni descarta automáticamente.
+- **Escrituras coordinadas:** la instalación de prueba añade un trigger a
+  `personal_customer_accounts`; inserciones, actualizaciones y eliminaciones
+  incrementan la revisión usada por checkpoints, también desde las RPC
+  heredadas y las escrituras directas. Se quitaron los incrementos manuales de
+  las RPC versionadas para no duplicar revisiones dentro de una transacción.
+  La identidad compuesta de la cuenta queda inmutable. Si una escritura
+  heredada coincide con una operación versionada en curso, el trigger rechaza
+  la escritura con `PST02` para evitar invertir el orden de bloqueo.
+- **Verificación de esta continuación:** pasaron las pruebas dirigidas de la
+  cola y flujo de pantalla, análisis Dart y PGlite. En la base de prueba real
+  se confirmó que una escritura concurrente falla con `PST02`; las filas
+  sintéticas se eliminaron y se verificó que no quedaran. También se verificó
+  que los RPC versionados siguen sin permiso para `authenticated` y `anon`.
+- **Pendiente de decisión y validación:** no se añadió una acción para aplicar
+  o descartar propuestas. El usuario eligió conservarlas solo para revisión
+  manual; no se aplican ni se descartan. Falta comparar permisos y funciones
+  efectivas del servidor, probar concurrencia/recuperación en PostgreSQL
+  aislado y validar en dos dispositivos.
+- **Instalación en la base indicada como prueba:** el usuario confirmó que el
+  proyecto enlazado es su base de prueba y autorizó continuar. Se instalaron
+  en una sola transacción las dependencias de reservas globales, el guardado y
+  cobro personal con stock y el protocolo versionado. Supabase etiqueta el
+  proyecto enlazado como `production` y no tiene ramas de vista previa; esa
+  etiqueta no demuestra por sí sola que existan datos reales. No se cambió
+  ninguna cuenta existente.
+- **Continuación posterior:** se preparó la migración SQLite v66 a v67 y una
+  cola local para cambios versionados de Cuenta personal. Conserva la solicitud
+  antes de enviarla, la recupera con el mismo UUID y separa los conflictos y
+  rechazos de stock para revisión manual. Valida identidad, contenido y
+  revisión de la respuesta; no sustituye una instantánea más reciente.
+  Las recuperaciones simultáneas de la misma solicitud se concilian sin borrar
+  otros cambios. Se conectó al flujo original de pantalla y al cobro como
+  experimento opt-in, apagado por defecto.
+- **Protección de recuperación del cobro:** SQLite v68 conserva en el outbox
+  una instantánea local de la cuenta al iniciar el cobro. La conciliación solo
+  vacía la cuenta y libera sus reservas si nombre, consumos, fecha de edición
+  y estado sincronizado siguen coincidiendo; una cuenta reabierta después de
+  perderse la respuesta se conserva. Cobros pendientes creados antes de v68 se
+  concilian sin limpiar la cuenta ni sus reservas.
+- **Verificación posterior:** el análisis dirigido de Dart pasó. Pasaron 57
+  pruebas Flutter dirigidas de cobro, cola versionada, migraciones y bandejas
+  de SQLite afectadas; también pasó `node --test
+  test\staff_sale_recording_test.cjs` con PGlite. Las RPC simuladas no prueban
+  una integración con el servidor desplegado ni con teléfonos.
+- **Integración experimental en pantalla:** la pantalla original puede usar
+  checkpoints, guardados y cobros versionados si se compila con
+  `STAFF_PERSONAL_ACCOUNT_VERSIONED=true`; el valor predeterminado es `false`.
+  La recuperación reutiliza el mismo UUID, muestra cambios locales para
+  revisión manual y no reintenta automáticamente rechazos de stock. Los
+  borradores se conservan al actualizar la pantalla; mientras haya uno sin
+  confirmar se bloquean nuevas ediciones, cobro y transferencia.
+- **Límites pendientes:** la bandeja remota es de solo lectura y las
+  propuestas no se pueden resolver ni descartar. La coordinación por trigger
+  y su conflicto concurrente ya se validaron en la base indicada como prueba.
+  Los RPC versionados permanecen sin conceder y el flag de la app sigue
+  apagado. Falta validar el flujo con sesión real y en los dos dispositivos.
+- **Verificación de integración:** pasaron 22 pruebas Flutter dirigidas de
+  Cuenta personal, cola versionada y stock; también pasó
+  `test\staff_access_flow_test.dart`, el análisis Dart y la prueba PGlite de
+  `test\staff_sale_recording_test.cjs`. No sustituyen pruebas con SQL instalado
+  en un entorno de ensayo ni validación en teléfonos.
+- **Estado:** trabajo experimental en la base indicada como prueba, **no listo
+  para producción**. No se instalaron APKs con esta solución ni se habilitaron
+  los RPC versionados. No se modificaron promociones existentes ni se probó la
+  reserva global entre teléfonos.
 - **Ya preparado:** instantánea coherente de stock y reservas por contexto,
-  identidad persistente de Venta rápida en SQLite v66 y cobros experimentales
-  protegidos de Mesa, Comanda y Cuenta personal. Los cobros protegidos no se
-  concedieron a `authenticated` ni se conectaron a la aplicación. La primera
+  identidad persistente de Venta rápida en SQLite y cobros experimentales
+  protegidos de Mesa, Comanda y Cuenta personal. Se instaló en la base indicada
+  como prueba un protocolo versionado de Cuenta personal con cola durable de
+  revisión manual. Las RPC versionadas no se concedieron a `authenticated`;
+  la integración de aplicación queda apagada por defecto. La primera
   integración de Venta rápida se retiró por no resolver la identidad durable,
   las respuestas inciertas y el cobro/liberación atómicos; no volver a activarla
   sin resolverlos. Las rutas anteriores y escrituras heredadas aún no están
   coordinadas.
-- **Siguiente paso prioritario:** diseñar e implementar control de versión o
-  generación para Cuenta personal y una conciliación durable. Una copia
-  antigua no debe volver a registrar consumos ya cobrados; los cambios se
-  conservarán para **revisión manual**, como eligió el usuario, sin modificar
-  automáticamente la venta cerrada. Permitir abrir legítimamente una cuenta
-  nueva después del cobro. La revisión manual para este caso aún no existe.
+- **Siguiente paso prioritario:** probar el flujo en la app de ensayo con las
+  concesiones mínimas necesarias, primero solo lectura de la bandeja. Después
+  validar guardado y recuperación en los dos dispositivos; mantener la
+  política de propuestas solo para revisión y el flag apagado hasta completar
+  esas pruebas.
 - **Después:** completar Venta rápida durable, coordinación de escrituras
   administrativas, consumos tardíos, cancelaciones y cobros; integrar la
   disponibilidad contextual sin descontar dos veces la reserva propia.
@@ -35,7 +160,8 @@ rehacer promociones ni dar por probados los teléfonos».
 - **Validación realizada:** pasaron cinco pruebas PGlite dirigidas de reservas,
   servicios y cobros, y dos pruebas Flutter de migración v65 a v66 y caché.
   PostgreSQL 17.12 aislado verificó instantáneas y carreras entre reservas y
-  cobros protegidos en ambos órdenes. No cubre todas las escrituras ni sustituye
+  cobros protegidos en ambos órdenes; también comprobó guardados y cobros de
+  Cuenta personal con versiones en ambos órdenes. No cubre todas las escrituras ni sustituye
   las pruebas en dispositivos. Para repetir concurrencia, con Docker activo,
   establecer `STAFF_POSTGRES_DB_CONTAINER` y ejecutar las pruebas
   `staff_global_stock_postgres_concurrency_test.cjs` y
@@ -228,11 +354,39 @@ dar por probados los teléfonos».
   Hace falta un protocolo de versión/generación y conciliación que también
   permita abrir legítimamente una cuenta nueva después del cobro. El usuario
   eligió conservar esos cambios para **revisión manual**, sin modificar
-  automáticamente la venta cobrada; todavía falta implementarlo y probarlo.
+  automáticamente la venta cobrada. La preparación experimental posterior
+  se describe en la siguiente sección.
 - La RPC de venta original continúa accesible según sus concesiones existentes
   y no usa esta envoltura. No conectar ni habilitar el cambio hasta coordinar
   todas las rutas y comparar los permisos efectivos del servidor. No se
   desplegó SQL, no se cambió ninguna promoción y no se probaron teléfonos.
+
+## Continuación local: versiones y revisión de Cuenta personal
+
+- `staff_personal_account_versioned_partial.sql` prepara instantáneas
+  asociadas al actor, negocio, cliente y revisión, y solicita un UUID estable
+  por guardado. Un guardado de una revisión anterior conserva en el servidor
+  tanto la lista original como la propuesta y devuelve `review_required`;
+  no modifica la cuenta ni la venta. Repetir el mismo UUID y contenido devuelve
+  el resultado original; reutilizarlo con otro contenido se rechaza.
+- El cobro protegido versionado comprueba la revisión, cierra la cuenta y
+  avanza la versión en la misma transacción. Tras el cobro deja libre la
+  cuenta vacía para que otro mesero pueda abrir una nueva; repetir el cobro
+  no vuelve a vaciar una cuenta reabierta. La consulta de revisiones es
+  paginada y limita los datos al autor o al personal con `view_all`.
+- Las pruebas PGlite comprueban permisos, aislamiento, revisión durable,
+  reapertura, idempotencia, paginación y choque con un identificador de venta
+  anterior. PostgreSQL 17.12 aislado comprobó dos carreras: un guardado antiguo
+  esperando al cobro queda para revisión; un cobro esperando a un guardado
+  más reciente falla con `PST02` sin cerrar ni descontar.
+- **Limitaciones decisivas:** las versiones solo avanzan por las nuevas RPC;
+  las rutas anteriores, transferencias y escrituras administrativas pueden
+  eludirlas. Antes de habilitar hay que coordinarlas y cerrar los accesos
+  alternativos tras comparar el servidor real. La cola durable local
+  experimental ya está preparada, pero no conectada a la pantalla ni al cobro;
+  tampoco existe una acción para resolver las revisiones. Si el dispositivo
+  está desconectado, estas pruebas no garantizan la conservación local. No
+  desplegar ni presentar la revisión manual como terminada.
 
 ## Revisión manual de consumos rechazados: continuación
 

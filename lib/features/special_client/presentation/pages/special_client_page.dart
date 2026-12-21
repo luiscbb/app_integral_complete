@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../../core/database/database_helper.dart';
 import '../../../../core/services/sync_session.dart';
 import '../../../../core/storage/preferences_service.dart';
 import '../../../auth/domain/staff_access.dart';
@@ -18,16 +19,23 @@ import '../../../sales/presentation/services/ticket_service.dart';
 import '../../data/personal_client_repository.dart';
 import '../../data/staff_personal_account_adapter.dart';
 import '../../data/staff_personal_account_checkout.dart';
+import '../../data/staff_personal_account_versioned.dart';
+
+const _versionedPersonalAccountDefault = bool.fromEnvironment(
+  'STAFF_PERSONAL_ACCOUNT_VERSIONED',
+);
 
 class SpecialClientPage extends StatefulWidget {
   const SpecialClientPage({
     super.key,
     this.staffIntegration = false,
     this.staffModules = const {},
+    this.versionedAccountEnabled = _versionedPersonalAccountDefault,
   });
 
   final bool staffIntegration;
   final Set<StaffModule> staffModules;
+  final bool versionedAccountEnabled;
 
   @override
   State<SpecialClientPage> createState() => _SpecialClientPageState();
@@ -56,6 +64,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   final _searchController = TextEditingController();
   StaffPersonalAccountAdapter? _staffAdapter;
   StaffPersonalAccountCheckout? _staffCheckout;
+  StaffPersonalAccountVersioned? _staffVersioned;
 
   List<ProductEntity> _products = [];
   Map<int, Map<int, int>> _promoComponents = {};
@@ -63,8 +72,15 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   List<PersonalClient> _clients = [];
   List<StaffPersonalAccountTarget> _transferTargets = const [];
   final Map<String, PersonalCustomerAccount> _openAccounts = {};
+  final Map<String, StaffPersonalCheckpoint> _accountCheckpoints = {};
+  final Map<String, List<Map<String, dynamic>>> _unsavedDrafts = {};
   Map<int, double> _reservedStock = {};
   List<SaleItemEntity> _items = [];
+  List<StaffPersonalChange> _personalChanges = const [];
+  List<StaffPersonalReview> _remoteReviews = const [];
+  int? _reviewBeforeOrdinal;
+  bool _hasMoreRemoteReviews = false;
+  bool _isLoadingReviews = false;
   PendingStaffPersonalAccountCheckout? _pendingCheckout;
   String? _selectedKey;
   String? _selectedName;
@@ -88,6 +104,23 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
   bool get _canTransfer =>
       widget.staffIntegration &&
       widget.staffModules.contains(StaffModule.personalAccountTransfer);
+  bool get _useVersionedAccount =>
+      widget.staffIntegration && widget.versionedAccountEnabled;
+
+  Future<StaffPersonalAccountVersioned> _versionedAccount() async {
+    final existing = _staffVersioned;
+    if (existing != null) return existing;
+    final adapter = _staffAdapter;
+    if (adapter == null) {
+      throw StateError('La cuenta versionada requiere una sesión de personal.');
+    }
+    final versioned = StaffPersonalAccountVersioned(
+      client: Supabase.instance.client,
+      database: await DatabaseHelper.instance.database,
+      requireSession: adapter.requireSession,
+    );
+    return _staffVersioned ??= versioned;
+  }
 
   @override
   void initState() {
@@ -147,6 +180,30 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       if (staffAdapter != null && _canCharge) {
         pendingCheckout = await _staffCheckout!.pending(staffAdapter.capture());
       }
+      final personalChanges =
+          _useVersionedAccount && staffAdapter != null
+              ? await (await _versionedAccount()).changes(
+                staffAdapter.capture(),
+              )
+              : const <StaffPersonalChange>[];
+      final reviewPage =
+          _useVersionedAccount && staffAdapter != null
+              ? await (await _versionedAccount()).reviewPending(
+                staffAdapter.capture(),
+              )
+              : const StaffPersonalReviewPage(items: [], hasMore: false);
+      for (final change in personalChanges) {
+        final requested = change.payload['requested_items'];
+        if (requested is List && requested.every((item) => item is Map)) {
+          _unsavedDrafts.putIfAbsent(
+            change.clientKey,
+            () =>
+                requested
+                    .map((item) => Map<String, dynamic>.from(item as Map))
+                    .toList(),
+          );
+        }
+      }
       final loadedAccounts = <String, PersonalCustomerAccount>{};
       for (final account in accounts) {
         loadedAccounts[account.clientKey] = account;
@@ -172,10 +229,20 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
         _clients = clients;
         _reservedStock = reserved;
         _pendingCheckout = pendingCheckout;
+        _personalChanges = personalChanges;
+        _remoteReviews = reviewPage.items;
+        _reviewBeforeOrdinal = reviewPage.beforeOrdinal;
+        _hasMoreRemoteReviews = reviewPage.hasMore;
+        _isLoadingReviews = false;
         if (_selectedKey != null) {
           final account = _openAccounts[_selectedKey];
+          final draft = _unsavedDrafts[_selectedKey];
           _items =
-              account == null ? [] : _itemsFromMap(account.items, products);
+              draft != null
+                  ? _itemsFromMap(draft, products)
+                  : account == null
+                  ? []
+                  : _itemsFromMap(account.items, products);
           _selectedName =
               _customerOptions
                   .where((option) => option.key == _selectedKey)
@@ -191,7 +258,10 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
         '[SpecialClientPage] Could not load point of sale: $error\n$stackTrace',
       );
       if (mounted) {
-        setState(() => _isLoading = false);
+        setState(() {
+          _isLoading = false;
+          _isLoadingReviews = false;
+        });
         _showMessage(
           'No se pudo cargar el punto de venta: $error',
           isError: true,
@@ -229,6 +299,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       }
       if (pending != null) {
         _openAccounts.remove(pending.clientKey);
+        _accountCheckpoints.remove(pending.clientKey);
       }
       if (!mounted) return;
       setState(() {
@@ -255,6 +326,230 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
+  }
+
+  Future<void> _recoverPersonalChange(StaffPersonalChange change) async {
+    if (_isSaving || !_useVersionedAccount || change.status != 'pending') {
+      return;
+    }
+    final adapter = _staffAdapter!;
+    setState(() => _isSaving = true);
+    try {
+      final queue = await _versionedAccount();
+      final result = await queue.recover(adapter.capture(), change.requestId);
+      if (result.status == 'applied' && result.checkpoint != null) {
+        _accountCheckpoints[change.clientKey] = result.checkpoint!;
+        _unsavedDrafts.remove(change.clientKey);
+      }
+      _personalChanges = await queue.changes(adapter.capture());
+      await _load();
+      if (mounted) {
+        _showMessage(
+          result.status == 'applied'
+              ? 'Cambio confirmado y cuenta actualizada.'
+              : 'La cuenta cambió. La propuesta permanece para revisión manual.',
+          isError: result.status != 'applied',
+        );
+      }
+    } catch (error, stackTrace) {
+      debugPrint(
+        '[SpecialClientPage] Could not recover personal account change: '
+        '$error\n$stackTrace',
+      );
+      if (mounted) {
+        _showMessage(
+          'No se pudo recuperar el cambio: $error. El borrador se conserva.',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _loadMorePersonalReviews(
+    StateSetter setDialogState,
+    BuildContext dialogContext,
+  ) async {
+    if (_isLoadingReviews || !_hasMoreRemoteReviews) return;
+    final adapter = _staffAdapter;
+    if (adapter == null) return;
+    setState(() => _isLoadingReviews = true);
+    setDialogState(() {});
+    try {
+      final page = await (await _versionedAccount()).reviewPending(
+        adapter.capture(),
+        beforeOrdinal: _reviewBeforeOrdinal,
+      );
+      if (!mounted) return;
+      setState(() {
+        final seen = _remoteReviews.map((review) => review.requestId).toSet();
+        _remoteReviews = [
+          ..._remoteReviews,
+          ...page.items.where((review) => seen.add(review.requestId)),
+        ];
+        _reviewBeforeOrdinal = page.beforeOrdinal ?? _reviewBeforeOrdinal;
+        _hasMoreRemoteReviews = page.hasMore;
+        _isLoadingReviews = false;
+      });
+    } catch (error, stackTrace) {
+      debugPrint(
+        '[SpecialClientPage] Could not load personal account reviews: '
+        '$error\n$stackTrace',
+      );
+      if (mounted) {
+        setState(() => _isLoadingReviews = false);
+        _showMessage(
+          'No se pudieron cargar más revisiones: $error',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted && dialogContext.mounted) setDialogState(() {});
+    }
+  }
+
+  Future<void> _showPersonalChanges() async {
+    await showDialog<void>(
+      context: context,
+      builder:
+          (dialogContext) => StatefulBuilder(
+            builder: (context, setDialogState) {
+              final changes = _personalChanges
+                  .where(
+                    (change) =>
+                        change.status != 'review_required' &&
+                        !_remoteReviews.any(
+                          (review) => review.requestId == change.requestId,
+                        ),
+                  )
+                  .toList(growable: false);
+              final itemCount = _remoteReviews.length + changes.length;
+              String details(List<Map<String, dynamic>> items) =>
+                  items.isEmpty
+                      ? 'cuenta vacía'
+                      : items
+                          .map(
+                            (item) =>
+                                '${item['product_name'] ?? 'Producto'} × '
+                                '${item['quantity'] ?? '?'}',
+                          )
+                          .join(', ');
+              return AlertDialog(
+                title: const Text('REVISIÓN MANUAL DE CUENTA'),
+                content: SizedBox(
+                  width: 480,
+                  child:
+                      itemCount == 0
+                          ? const Text('No hay cambios pendientes de revisión.')
+                          : ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: itemCount,
+                            separatorBuilder: (_, _) => const Divider(),
+                            itemBuilder: (context, index) {
+                              if (index < _remoteReviews.length) {
+                                final review = _remoteReviews[index];
+                                return ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(
+                                    '${review.clientName} · REVISIÓN REMOTA',
+                                  ),
+                                  subtitle: Text(
+                                    'Base: ${details(review.baseItems)}\n'
+                                    'Propuesta: ${details(review.requestedItems)}\n'
+                                    '${review.createdAt.toLocal()}\n'
+                                    'No se aplica automáticamente ni modifica un cobro cerrado.',
+                                  ),
+                                );
+                              }
+                              final change =
+                                  changes[index - _remoteReviews.length];
+                              final clientName =
+                                  change.payload['requested_client_name']
+                                      ?.toString() ??
+                                  change.clientKey;
+                              final requested =
+                                  change.payload['requested_items'];
+                              final requestedItems =
+                                  requested is List
+                                      ? requested
+                                          .whereType<Map>()
+                                          .map(
+                                            (item) =>
+                                                Map<String, dynamic>.from(item),
+                                          )
+                                          .toList()
+                                      : <Map<String, dynamic>>[];
+                              final currentItems =
+                                  _openAccounts[change.clientKey]?.items ??
+                                  const <Map<String, dynamic>>[];
+                              final status = switch (change.status) {
+                                'pending' => 'CONFIRMACIÓN INCIERTA',
+                                'review_required' => 'REQUIERE REVISIÓN',
+                                'stock_rejected' => 'RECHAZADO POR EXISTENCIAS',
+                                _ =>
+                                  'RECHAZADO · ${change.errorCode ?? 'sin código'}',
+                              };
+                              return ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: Text('$clientName · $status'),
+                                subtitle: Text(
+                                  'Actual: ${details(currentItems)}\n'
+                                  'Propuesta: ${details(requestedItems)}\n'
+                                  'No se aplica automáticamente ni modifica un cobro cerrado.',
+                                ),
+                                trailing:
+                                    change.status == 'pending'
+                                        ? TextButton(
+                                          onPressed:
+                                              _isSaving
+                                                  ? null
+                                                  : () {
+                                                    Navigator.pop(
+                                                      dialogContext,
+                                                    );
+                                                    _recoverPersonalChange(
+                                                      change,
+                                                    );
+                                                  },
+                                          child: const Text('RECUPERAR'),
+                                        )
+                                        : null,
+                              );
+                            },
+                          ),
+                ),
+                actions: [
+                  if (_hasMoreRemoteReviews)
+                    TextButton.icon(
+                      onPressed:
+                          _isLoadingReviews
+                              ? null
+                              : () => _loadMorePersonalReviews(
+                                setDialogState,
+                                dialogContext,
+                              ),
+                      icon:
+                          _isLoadingReviews
+                              ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                              : const Icon(Icons.expand_more),
+                      label: const Text('CARGAR MÁS'),
+                    ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('CERRAR'),
+                  ),
+                ],
+              );
+            },
+          ),
+    );
   }
 
   List<_PersonalCustomerOption> get _customerOptions => [
@@ -420,12 +715,62 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     }
     final selected = result.$2;
     if (selected == null) return;
-    final account = _openAccounts[selected.key];
-    setState(() {
-      _selectedKey = selected.key;
-      _selectedName = selected.name;
-      _items = account == null ? [] : _itemsFromMap(account.items, _products);
-    });
+    setState(() => _isSaving = true);
+    try {
+      if (_useVersionedAccount) {
+        final adapter = _staffAdapter!;
+        final session = adapter.capture();
+        final queue = await _versionedAccount();
+        final changes = await queue.changes(session);
+        final hasPendingSave = changes.any(
+          (change) =>
+              change.clientKey == selected.key && change.status == 'pending',
+        );
+        final checkpoint =
+            hasPendingSave
+                ? await queue.cachedCheckpoint(session, selected.key)
+                : await queue.checkpoint(session, selected.key);
+        if (checkpoint == null) {
+          throw StateError(
+            'No existe una instantánea local para recuperar el cambio.',
+          );
+        }
+        _accountCheckpoints[selected.key] = checkpoint;
+        if (checkpoint.items.isEmpty) {
+          _openAccounts.remove(selected.key);
+        } else {
+          _openAccounts[selected.key] = PersonalCustomerAccount(
+            clientKey: selected.key,
+            clientName: checkpoint.clientName ?? selected.name,
+            items: checkpoint.items,
+          );
+        }
+      }
+      final account = _openAccounts[selected.key];
+      final draft = _unsavedDrafts[selected.key];
+      if (mounted) {
+        setState(() {
+          _selectedKey = selected.key;
+          _selectedName = selected.name;
+          _items =
+              draft != null
+                  ? _itemsFromMap(draft, _products)
+                  : account == null
+                  ? []
+                  : _itemsFromMap(account.items, _products);
+        });
+      }
+    } catch (error, stackTrace) {
+      debugPrint(
+        '[SpecialClientPage] Could not load account checkpoint: '
+        '$error\n$stackTrace',
+      );
+      if (mounted) {
+        _showMessage('No se pudo consultar la cuenta: $error', isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
   }
 
   Future<PersonalClient?> _showClientForm({PersonalClient? client}) async {
@@ -753,6 +1098,13 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       );
       return;
     }
+    if (_unsavedDrafts.containsKey(_selectedKey)) {
+      _showMessage(
+        'Hay un borrador sin confirmar. Recupéralo o revísalo antes de editar.',
+        isError: true,
+      );
+      return;
+    }
     if (!_prefs.allowNegativeStockSales && _availableStock(product) <= 0) {
       _showMessage(
         'Existencias insuficientes: ${product.name}.',
@@ -780,6 +1132,13 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
 
   Future<void> _changeQuantity(int index, int delta) async {
     if (_isSaving) return;
+    if (_selectedKey != null && _unsavedDrafts.containsKey(_selectedKey)) {
+      _showMessage(
+        'Hay un borrador sin confirmar. Recupéralo o revísalo antes de editar.',
+        isError: true,
+      );
+      return;
+    }
     if (!_canConsume) {
       _showMessage('No tienes permiso para anotar consumos.', isError: true);
       return;
@@ -811,28 +1170,58 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     final name = _selectedName;
     if (key == null || name == null) return;
     setState(() => _isSaving = true);
+    final draft = _itemsToMap(_items);
+    var serverConfirmed = false;
+    var reviewRequired = false;
     try {
       final staffAdapter = _staffAdapter;
-      if (staffAdapter != null) {
+      if (_useVersionedAccount) {
+        final checkpoint = _accountCheckpoints[key];
+        if (checkpoint == null) {
+          throw StateError(
+            'Consulta la versión actual de la cuenta antes de guardar.',
+          );
+        }
+        final queue = await _versionedAccount();
+        final result = await queue.save(
+          session: staffAdapter!.capture(),
+          checkpoint: checkpoint,
+          clientName: name,
+          items: draft,
+        );
+        if (result.status != 'applied' || result.checkpoint == null) {
+          reviewRequired = result.status == 'review_required';
+          _personalChanges = await queue.changes(staffAdapter.capture());
+          throw StateError(
+            'La cuenta cambió mientras la editabas. El borrador quedó para revisión manual.',
+          );
+        }
+        _accountCheckpoints[key] = result.checkpoint!;
+        serverConfirmed = true;
+        _personalChanges = await queue.changes(staffAdapter.capture());
+      } else if (staffAdapter != null) {
         await staffAdapter.saveAccount(
           clientKey: key,
           clientName: name,
-          items: _itemsToMap(_items),
+          items: draft,
         );
+        serverConfirmed = true;
       } else {
         await _clientRepository.saveAccount(
           clientKey: key,
           clientName: name,
-          items: _itemsToMap(_items),
+          items: draft,
         );
+        serverConfirmed = true;
       }
+      _unsavedDrafts.remove(key);
       if (_items.isEmpty) {
         _openAccounts.remove(key);
       } else {
         _openAccounts[key] = PersonalCustomerAccount(
           clientKey: key,
           clientName: name,
-          items: _itemsToMap(_items),
+          items: draft,
         );
       }
       final Map<int, double> reserved;
@@ -852,13 +1241,31 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
       debugPrint(
         '[SpecialClientPage] Could not save open account: $error\n$stackTrace',
       );
+      if (!serverConfirmed) {
+        _unsavedDrafts[key] = draft;
+        if (_useVersionedAccount) {
+          if (reviewRequired) {
+            await _load();
+          } else {
+            try {
+              _personalChanges = await (await _versionedAccount()).changes(
+                _staffAdapter!.capture(),
+              );
+            } catch (changesError, changesStackTrace) {
+              debugPrint(
+                '[SpecialClientPage] Could not refresh account changes: '
+                '$changesError\n$changesStackTrace',
+              );
+            }
+          }
+        }
+      }
       if (mounted) {
-        await _load();
-        if (!mounted) return;
         setState(() => _isSaving = false);
         _showMessage(
-          'No se pudo confirmar el consumo: $error. '
-          'Revisa la cuenta antes de reintentar.',
+          serverConfirmed
+              ? 'El consumo se guardó, pero no se pudo actualizar la pantalla: $error.'
+              : 'No se pudo confirmar el consumo: $error. El borrador se conservó; revisa el estado antes de reintentar.',
           isError: true,
         );
       }
@@ -941,6 +1348,13 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     final clientKey = _selectedKey;
     final clientName = _selectedName;
     if (!_canTransfer || clientKey == null || clientName == null) return;
+    if (_unsavedDrafts.containsKey(clientKey)) {
+      _showMessage(
+        'Hay un borrador sin confirmar. Revísalo antes de pasar la cuenta.',
+        isError: true,
+      );
+      return;
+    }
     if (_transferTargets.isEmpty) {
       _showMessage(
         'No hay otro personal activo con acceso a Cuenta personal.',
@@ -1107,6 +1521,13 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
 
   Future<void> _checkout() async {
     if (_isSaving || _selectedKey == null || _items.isEmpty) return;
+    if (_unsavedDrafts.containsKey(_selectedKey)) {
+      _showMessage(
+        'Hay un borrador sin confirmar. Recupéralo o revísalo antes de cobrar.',
+        isError: true,
+      );
+      return;
+    }
     if (!_canCharge) {
       _showMessage(
         'No tienes permiso para cobrar cuentas personales.',
@@ -1139,19 +1560,38 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
     final customerName = _selectedName ?? '';
     try {
       if (widget.staffIntegration) {
-        final localSaleId = await _staffCheckout!.checkout(
-          session: session!,
-          clientKey: customerKey,
-          clientName: customerName,
-          accountItems: _itemsToMap(items),
-          paymentMethod: payment.$2,
-          total: total,
-          paid: payment.$1,
-        );
+        final checkoutItems = _itemsToMap(items);
+        final localSaleId =
+            _useVersionedAccount
+                ? await _staffCheckout!.checkoutVersioned(
+                  session: session!,
+                  snapshotId:
+                      _accountCheckpoints[customerKey]?.snapshotId ??
+                      (throw StateError(
+                        'Consulta la versión actual antes de cobrar.',
+                      )),
+                  clientKey: customerKey,
+                  clientName: customerName,
+                  accountItems: checkoutItems,
+                  paymentMethod: payment.$2,
+                  total: total,
+                  paid: payment.$1,
+                )
+                : await _staffCheckout!.checkout(
+                  session: session!,
+                  clientKey: customerKey,
+                  clientName: customerName,
+                  accountItems: checkoutItems,
+                  paymentMethod: payment.$2,
+                  total: total,
+                  paid: payment.$1,
+                );
         if (!mounted) return;
         setState(() {
           _items = [];
           _openAccounts.remove(customerKey);
+          _accountCheckpoints.remove(customerKey);
+          _unsavedDrafts.remove(customerKey);
           _selectedKey = null;
           _selectedName = null;
           _pendingCheckout = null;
@@ -1258,6 +1698,13 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
               onPressed: _isSaving ? null : _recoverPendingCheckout,
               icon: const Icon(Icons.cloud_sync_outlined),
             ),
+          if (_useVersionedAccount &&
+              (_personalChanges.isNotEmpty || _remoteReviews.isNotEmpty))
+            IconButton(
+              tooltip: 'Revisión manual de cambios',
+              onPressed: _isSaving ? null : _showPersonalChanges,
+              icon: const Icon(Icons.rule_folder_outlined),
+            ),
           if (_canOpen)
             IconButton(
               tooltip: 'Administrar clientes',
@@ -1342,13 +1789,18 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                       child: Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          _items.isEmpty
+                          _unsavedDrafts.containsKey(_selectedKey)
+                              ? 'BORRADOR LOCAL SIN CONFIRMAR · '
+                                  '${_items.length} productos'
+                              : _items.isEmpty
                               ? 'Sin consumo pendiente'
                               : 'CUENTA ABIERTA · ${_items.length} productos · '
                                   '\$${_total.toStringAsFixed(2)}',
                           style: TextStyle(
                             color:
-                                _items.isEmpty
+                                _unsavedDrafts.containsKey(_selectedKey)
+                                    ? Colors.orangeAccent
+                                    : _items.isEmpty
                                     ? Colors.white54
                                     : Colors.greenAccent,
                             fontWeight: FontWeight.bold,
@@ -1470,7 +1922,11 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                       const SizedBox(width: 8),
                       if (_canCharge)
                         ElevatedButton.icon(
-                          onPressed: _isSaving ? null : _checkout,
+                          onPressed:
+                              _isSaving ||
+                                      _unsavedDrafts.containsKey(_selectedKey)
+                                  ? null
+                                  : _checkout,
                           icon:
                               _isSaving
                                   ? const SizedBox(
@@ -1485,7 +1941,11 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                         ),
                       if (widget.staffIntegration && _canTransfer)
                         ElevatedButton.icon(
-                          onPressed: _isSaving ? null : _transferAccount,
+                          onPressed:
+                              _isSaving ||
+                                      _unsavedDrafts.containsKey(_selectedKey)
+                                  ? null
+                                  : _transferAccount,
                           icon: const Icon(Icons.swap_horiz),
                           label: const Text('PASAR CUENTA'),
                         ),

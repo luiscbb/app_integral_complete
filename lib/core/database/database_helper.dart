@@ -369,7 +369,7 @@ class DatabaseHelper {
     final path = await _databasePath(filePath);
     return await openDatabase(
       path,
-      version: 66,
+      version: 68,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
       singleInstance: singleInstance,
@@ -377,6 +377,9 @@ class DatabaseHelper {
   }
 
   Future<void> _upgradeDB(Database db, int oldV, int newV) async {
+    if (oldV < 67) {
+      await _createStaffPersonalVersionedOutbox(db);
+    }
     if (oldV < 66) {
       await _createStaffQuickSaleReservationIdentity(db);
     }
@@ -421,6 +424,9 @@ class DatabaseHelper {
     }
     if (oldV < 62) {
       await _createStaffPersonalAccountCheckoutOutbox(db);
+    }
+    if (oldV < 68) {
+      await _addStaffPersonalAccountCheckoutSnapshot(db);
     }
     if (oldV < 54) {
       await _createPendingCashRequests(db);
@@ -1314,8 +1320,66 @@ class DatabaseHelper {
         client_key TEXT NOT NULL,
         payload TEXT NOT NULL,
         remote_sale_id INTEGER,
+        account_snapshot_json TEXT,
+        account_updated_at TEXT,
         PRIMARY KEY (actor_id, billar_id)
       )
+    ''');
+  }
+
+  Future<void> _addStaffPersonalAccountCheckoutSnapshot(Database db) async {
+    await _createStaffPersonalAccountCheckoutOutbox(db);
+    if (!await _hasColumn(
+      db,
+      'staff_personal_account_checkout_outbox',
+      'account_snapshot_json',
+    )) {
+      await db.execute(
+        'ALTER TABLE staff_personal_account_checkout_outbox '
+        'ADD COLUMN account_snapshot_json TEXT',
+      );
+    }
+    if (!await _hasColumn(
+      db,
+      'staff_personal_account_checkout_outbox',
+      'account_updated_at',
+    )) {
+      await db.execute(
+        'ALTER TABLE staff_personal_account_checkout_outbox '
+        'ADD COLUMN account_updated_at TEXT',
+      );
+    }
+  }
+
+  Future<void> _createStaffPersonalVersionedOutbox(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS staff_personal_account_checkpoints (
+        actor_id TEXT NOT NULL,
+        billar_id TEXT NOT NULL,
+        client_key TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL,
+        checkpoint_json TEXT NOT NULL,
+        PRIMARY KEY (actor_id, billar_id, client_key)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS staff_personal_account_change_outbox (
+        request_id TEXT PRIMARY KEY,
+        actor_id TEXT NOT NULL,
+        billar_id TEXT NOT NULL,
+        client_key TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN
+          ('pending', 'review_required', 'stock_rejected', 'rejected')),
+        error_code TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_personal_change_pending
+      ON staff_personal_account_change_outbox (actor_id, billar_id, client_key)
+      WHERE status = 'pending'
     ''');
   }
 
@@ -1512,6 +1576,7 @@ class DatabaseHelper {
     await _createStaffQuickSaleReservationIdentity(db);
     await _createReconciledStaffSales(db);
     await _createStaffPersonalAccountCheckoutOutbox(db);
+    await _createStaffPersonalVersionedOutbox(db);
     await _createPendingOwnerPromos(db);
     await db.execute('''
       CREATE TABLE products (

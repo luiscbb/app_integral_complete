@@ -563,6 +563,208 @@ test('staff sale recording is atomic, attributed and idempotent', async () => {
     `);
     await db.exec('reset role');
     assert.equal((await db.query('select stock from public.products where id=101')).rows[0].stock, -1);
+
+    await db.exec(`
+      insert into public.business_memberships values
+        ('00000000-0000-0000-0000-000000000002','D','manager',true,'mesero',
+          '{personal_account,personal_account_consume}',false),
+        ('00000000-0000-0000-0000-000000000008','D','manager',true,'cajero',
+          '{personal_account,personal_account_charge,personal_account_view_all}',false),
+        ('00000000-0000-0000-0000-000000000009','D','manager',true,'otro',
+          '{personal_account,personal_account_consume}',false);
+      insert into public.billar_settings values ('D',false);
+      insert into public.products
+        (id,billar_id,name,cost,price,stock,is_promo,parent_id,pieces_per_unit,is_active)
+      values (201,'D','Agua D',1,10,10,0,null,1,true);
+      insert into public.personal_clients (billar_id,client_id,name)
+        values ('D','40000000-0000-4000-8000-000000000003','Cliente V');
+    `);
+    const versionedSql = fs.readFileSync(
+      path.join(__dirname, '..', 'supabase', 'staff_personal_account_versioned_partial.sql'),
+      'utf8',
+    );
+    await db.exec(versionedSql);
+    await db.exec(versionedSql);
+    const versionedKey = 'client:40000000-0000-4000-8000-000000000003';
+    const versionedItem = { product_id: 201, product_name: 'Agua D', quantity: 1, price: 10 };
+    const versionedRequest = n => `70000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const checkpoint = async () => (await db.query(
+      `select public.staff_personal_account_checkpoint('D',$1) as data`, [versionedKey],
+    )).rows[0].data;
+    const saveVersioned = async (n, token, items) => (await db.query(
+      `select public.staff_personal_save_versioned($1,'D',$2,$3,'Cliente V',$4::jsonb) as data`,
+      [versionedRequest(n), versionedKey, token, JSON.stringify(items)],
+    )).rows[0].data;
+    const checkoutVersioned = async (n, token) => (await db.query(
+      `select public.staff_personal_checkout_versioned(
+        $1,$2,'D','Cuenta personal · Cliente V','2026-01-02T00:00:00Z',
+        'Efectivo',10,10,$3,
+        '[{"product_id":201,"product_name":"Agua D","quantity":1,"price_at_sale":10}]'
+      ) as id`,
+      [versionedRequest(n), token, versionedKey],
+    )).rows[0].id;
+    const reviews = async (before = null) => (await db.query(
+      `select public.staff_personal_review_pending('D',$1) as data`, [before],
+    )).rows[0].data;
+    await db.exec('set role authenticated');
+    await asUser(2);
+    await assert.rejects(checkpoint(), /permission denied/i);
+    await assert.rejects(reviews(), /permission denied/i);
+    await db.exec(`reset role;
+      grant execute on function public.staff_personal_account_checkpoint(text,text) to authenticated;
+      grant execute on function public.staff_personal_save_versioned(uuid,text,text,uuid,text,jsonb) to authenticated;
+      grant execute on function public.staff_personal_checkout_versioned(
+        uuid,uuid,text,text,text,text,double precision,double precision,text,jsonb
+      ) to authenticated;
+      grant execute on function public.staff_personal_review_pending(text,bigint) to authenticated;
+      set role authenticated`);
+    await assert.rejects(
+      db.query('select * from public.staff_personal_account_changes'),
+      /permission denied/i,
+    );
+    await db.exec('reset role; set role anon');
+    await assert.rejects(checkpoint(), /permission denied/i);
+    await assert.rejects(reviews(), /permission denied/i);
+    await db.exec('reset role; set role authenticated');
+    await asUser(2);
+    const emptyCheckpoint = await checkpoint();
+    assert.equal(Number(emptyCheckpoint.revision), 0);
+    assert.deepEqual(emptyCheckpoint.items, []);
+    const firstSave = await saveVersioned(1, emptyCheckpoint.snapshot_id, [versionedItem]);
+    assert.equal(firstSave.status, 'applied');
+    assert.equal(Number(firstSave.checkpoint.revision), 1);
+    assert.deepEqual(await saveVersioned(1, emptyCheckpoint.snapshot_id, [versionedItem]), firstSave);
+    await assert.rejects(
+      saveVersioned(1, emptyCheckpoint.snapshot_id, [{ ...versionedItem, quantity: 2 }]),
+      error => error.code === '23505',
+    );
+    const staleCheckpoint = await checkpoint();
+    await asUser(9);
+    await assert.rejects(checkpoint(), error => error.code === '42501');
+    await assert.rejects(
+      saveVersioned(2, staleCheckpoint.snapshot_id, [versionedItem]),
+      error => error.code === '42501',
+    );
+    await asUser(8);
+    const cashierCheckpoint = await checkpoint();
+    const versionedSale = await checkoutVersioned(3, cashierCheckpoint.snapshot_id);
+    assert.equal(await checkoutVersioned(3, cashierCheckpoint.snapshot_id), versionedSale);
+    await asUser(2);
+    const proposedItems = [{ ...versionedItem, quantity: 2 }];
+    const review = await saveVersioned(4, staleCheckpoint.snapshot_id, proposedItems);
+    assert.deepEqual(review, { status: 'review_required', request_id: versionedRequest(4) });
+    assert.deepEqual(await saveVersioned(4, staleCheckpoint.snapshot_id, proposedItems), review);
+    const ownReviews = await reviews();
+    assert.equal(ownReviews.items.length, 1);
+    assert.deepEqual(ownReviews.items[0].base_items, [versionedItem]);
+    assert.deepEqual(ownReviews.items[0].requested_items, proposedItems);
+    await asUser(9);
+    assert.deepEqual((await reviews()).items, []);
+    await asUser(8);
+    assert.equal((await reviews()).items.length, 1);
+    await db.exec('reset role');
+    assert.equal((await db.query('select stock from public.products where id=201')).rows[0].stock, 9);
+    assert.deepEqual((await db.query(
+      `select items from public.personal_customer_accounts where billar_id='D' and client_key=$1`,
+      [versionedKey],
+    )).rows[0].items, []);
+    assert.equal((await db.query(
+      `select count(*)::int as n from public.sales_history where billar_id='D'`,
+    )).rows[0].n, 1);
+    await db.exec('set role authenticated');
+    await asUser(9);
+    const afterCheckout = await checkpoint();
+    assert.equal(Number(afterCheckout.revision), 2);
+    assert.deepEqual(afterCheckout.items, []);
+    const reopened = await saveVersioned(5, afterCheckout.snapshot_id, proposedItems);
+    assert.equal(reopened.status, 'applied');
+    assert.equal(Number(reopened.checkpoint.revision), 3);
+    await asUser(8);
+    await assert.rejects(checkoutVersioned(6, cashierCheckpoint.snapshot_id), error => error.code === 'PST02');
+    assert.equal(await checkoutVersioned(3, cashierCheckpoint.snapshot_id), versionedSale);
+    await asUser(2);
+    assert.equal((await reviews()).items.length, 1);
+    await db.exec('reset role');
+    const reopenedAccount = (await db.query(
+      `select items, actor_id from public.personal_customer_accounts
+       where billar_id='D' and client_key=$1`,
+      [versionedKey],
+    )).rows[0];
+    assert.deepEqual(reopenedAccount.items, proposedItems);
+    assert.equal(reopenedAccount.actor_id, '00000000-0000-0000-0000-000000000009');
+    await db.query(`
+      insert into public.staff_personal_account_changes (
+        request_id,billar_id,client_key,actor_id,snapshot_id,client_name,requested_items,result
+      )
+      select gen_random_uuid(),'D',$1,'00000000-0000-0000-0000-000000000002',
+        $2,'Cliente V','[]','{"status":"review_required"}'
+      from generate_series(1,51)
+    `, [versionedKey, staleCheckpoint.snapshot_id]);
+    await db.exec('set role authenticated');
+    await asUser(2);
+    const firstPage = await reviews();
+    assert.equal(firstPage.items.length, 50);
+    assert.equal(firstPage.has_more, true);
+    const secondPage = await reviews(firstPage.items.at(-1).ordinal);
+    assert.equal(secondPage.items.length, 2);
+    assert.equal(secondPage.has_more, false);
+    assert.equal(new Set([...firstPage.items, ...secondPage.items].map(r => r.request_id)).size, 52);
+    await asUser(8);
+    await db.query(`
+      select public.record_staff_sale(
+        $1,'D','personal_account','Cuenta personal · Cliente V','2026-01-03T00:00:00Z',
+        'Efectivo',20,20,$2,
+        '[{"product_id":201,"product_name":"Agua D","quantity":2,"price_at_sale":10}]'
+      )
+    `, [versionedRequest(7), versionedKey]);
+    const afterLegacySale = await checkpoint();
+    await assert.rejects(db.query(`
+      select public.staff_personal_checkout_versioned(
+        $1,$2,'D','Cuenta personal · Cliente V','2026-01-03T00:00:00Z','Efectivo',
+        20,20,$3,
+        '[{"product_id":201,"product_name":"Agua D","quantity":2,"price_at_sale":10}]'
+      )
+    `, [versionedRequest(7), afterLegacySale.snapshot_id, versionedKey]),
+    error => error.code === '23505');
+    await asUser(9);
+    const beforeLegacySave = await checkpoint();
+    await db.query(`
+      select public.staff_personal_save_account(
+        'D',$1,'Cliente V',
+        '[{"product_id":201,"product_name":"Agua D","quantity":1,"price":10}]'
+      )
+    `, [versionedKey]);
+    const afterLegacySave = await checkpoint();
+    assert.equal(
+      Number(afterLegacySave.revision),
+      Number(afterLegacySale.revision) + 1,
+    );
+    const staleLegacySave = await saveVersioned(
+      8,
+      beforeLegacySave.snapshot_id,
+      proposedItems,
+    );
+    assert.equal(staleLegacySave.status, 'review_required');
+    const beforeDirectWrite = await checkpoint();
+    await db.exec('reset role');
+    await db.query(`
+      update public.personal_customer_accounts
+      set client_name='Cliente V actualizado'
+      where billar_id='D' and client_key=$1
+    `, [versionedKey]);
+    await db.exec('set role authenticated');
+    await asUser(9);
+    const afterDirectWrite = await checkpoint();
+    assert.equal(
+      Number(afterDirectWrite.revision),
+      Number(beforeDirectWrite.revision) + 1,
+    );
+    const staleDirectWrite = await saveVersioned(
+      9,
+      beforeDirectWrite.snapshot_id,
+      proposedItems,
+    );
+    assert.equal(staleDirectWrite.status, 'review_required');
   } finally {
     await db.close();
   }
