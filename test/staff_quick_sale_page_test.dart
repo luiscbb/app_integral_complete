@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:app_integral_complete/core/database/database_helper.dart';
 import 'package:app_integral_complete/core/services/sync_session.dart';
+import 'package:app_integral_complete/core/utils/smart_image.dart';
+import 'package:app_integral_complete/features/inventory/presentation/widgets/product_sale_card.dart';
 import 'package:app_integral_complete/features/quick_sale/data/staff_quick_sale_outbox.dart';
 import 'package:app_integral_complete/features/quick_sale/data/staff_sale_cache.dart';
 import 'package:app_integral_complete/features/quick_sale/presentation/controllers/staff_quick_sale_controller.dart';
@@ -330,6 +332,56 @@ void main() {
     expect(catalogCalls, 0);
     expect(submissions, isEmpty);
     expect(await tester.runAsync(() => cache.cart(session)), isEmpty);
+  });
+
+  testWidgets('quick sale shows the full product image in grid and list', (
+    tester,
+  ) async {
+    await tester.pumpWidget(integratedQuickSalePage());
+    await tester.runAsync(() async {
+      await (() async {
+        while (controller.busy) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+      })().timeout(const Duration(seconds: 10));
+    });
+    await tester.pumpAndSettle();
+
+    final cards = find.byType(ProductSaleCard);
+    expect(cards, findsNWidgets(2));
+    expect(
+      tester
+          .widgetList<ProductSaleCard>(cards)
+          .every((card) => card.showButtons),
+      isTrue,
+    );
+    expect(find.byIcon(Icons.add_circle), findsNWidgets(2));
+    expect(find.byIcon(Icons.remove_circle), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+
+    final gridImage = find.descendant(
+      of: cards,
+      matching: find.byType(SmartImage),
+    );
+    expect(gridImage, findsNWidgets(2));
+    expect(
+      tester
+          .widgetList<SmartImage>(gridImage)
+          .every((image) => image.fit == BoxFit.contain),
+      isTrue,
+    );
+
+    await tester.tap(find.byIcon(Icons.view_list));
+    await tester.pumpAndSettle();
+    final listImage = find.byType(SmartImage);
+    expect(listImage, findsNWidgets(2));
+    expect(
+      tester
+          .widgetList<SmartImage>(listImage)
+          .every((image) => image.fit == BoxFit.contain),
+      isTrue,
+    );
   });
 
   testWidgets('global reservation is confirmed before reserved checkout', (

@@ -892,9 +892,9 @@ class _QuickSalePageState extends State<QuickSalePage> {
                       gridDelegate:
                           const SliverGridDelegateWithMaxCrossAxisExtent(
                             maxCrossAxisExtent: 190,
-                            mainAxisSpacing: 12,
-                            crossAxisSpacing: 12,
-                            childAspectRatio: 0.95,
+                            mainAxisSpacing: 10,
+                            crossAxisSpacing: 10,
+                            childAspectRatio: 0.9,
                           ),
                       itemCount: _filtered.length,
                       itemBuilder: (_, i) {
@@ -915,6 +915,7 @@ class _QuickSalePageState extends State<QuickSalePage> {
                               showButtons: true,
                               stockIsSaleUnits: p.parentId != null,
                               allowOutOfStock: _allowNegativeStock,
+                              imageFit: BoxFit.contain,
                             ),
                           ),
                         );
@@ -944,6 +945,7 @@ class _QuickSalePageState extends State<QuickSalePage> {
                                 child: SmartImage(
                                   imagePath: p.imagePath,
                                   borderRadius: BorderRadius.circular(8),
+                                  fit: BoxFit.contain,
                                   placeholderIcon: Icons.inventory_2,
                                 ),
                               ),

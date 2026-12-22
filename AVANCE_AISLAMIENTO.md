@@ -93,6 +93,15 @@
   `account_type=staff`, rol `manager` y el módulo permitido. Por eso una cuenta
   Admin/propietario, aunque tenga acceso general, no valida este flag. Se debe
   usar una de las dos membresías Encargado/`manager` con `quick_sale`.
+- **Ajuste visual de Venta rápida tras revisión del usuario:** las fotos de
+  todas las tarjetas se veían recortadas. La cuadrícula ahora usa las mismas
+  dimensiones que Cuenta personal (máximo 190, separaciones 10 y proporción
+  0.9), conserva los botones `+`/`-` y muestra la foto completa en cuadrícula y
+  lista. El ajuste de `ProductSaleCard` es opcional y los demás módulos
+  conservan su comportamiento anterior. Pasaron las diez pruebas de
+  `staff_quick_sale_page_test.dart`; el APK debug se recompiló con ambos flags.
+  SHA-256: `F65CC47BE29AB989360D87A2F7170C86D59CB575169FF6CCF304AD4343055836`.
+  Esta revisión aún no se instala; M2004J19C conserva la versión anterior.
 - **Siguiente paso:** usar una de las cuentas de Encargado/`manager` existentes
   con `quick_sale` en el teléfono elegido y revisar solo la pantalla. El usuario
   inicia sesión en el teléfono; no compartir contraseña. No agregar consumos,

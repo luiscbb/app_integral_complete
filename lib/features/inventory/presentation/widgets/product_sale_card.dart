@@ -11,6 +11,7 @@ class ProductSaleCard extends StatelessWidget {
   final bool showOutOfStock;
   final bool allowOutOfStock;
   final bool stockIsSaleUnits;
+  final BoxFit imageFit;
 
   const ProductSaleCard({
     super.key,
@@ -22,6 +23,7 @@ class ProductSaleCard extends StatelessWidget {
     this.showOutOfStock = true,
     this.allowOutOfStock = false,
     this.stockIsSaleUnits = false,
+    this.imageFit = BoxFit.cover,
   });
 
   Color _stockColor() {
@@ -96,6 +98,7 @@ class ProductSaleCard extends StatelessWidget {
                         clipBehavior: Clip.antiAlias,
                         child: SmartImage(
                           imagePath: product.imagePath,
+                          fit: imageFit,
                           placeholderIcon: Icons.inventory_2,
                         ),
                       ),
