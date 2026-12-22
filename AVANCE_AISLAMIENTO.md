@@ -17,8 +17,11 @@
   activados solo en esta compilación. Ruta:
   `build/app/outputs/flutter-apk/app-debug.apk`; SHA-256:
   `F7986AC75BC3DBDE712E3F8A092002926E730E5935E4F527171E36B8B35627DD`.
-- Esta revisión todavía no está instalada; requiere autorización antes de
-  actualizar M2004J19C. A60L no se ha tocado.
+- Tras autorización, esta revisión se instaló solo en M2004J19C y el SHA-256
+  instalado coincide. El usuario confirmó que la imagen conserva el tamaño
+  esperado y que los controles de Cuenta personal aparecen deshabilitados. Eso
+  respeta el permiso de consumo; no se cambió ningún permiso, no se agregó
+  producto ni se cobró. A60L no se ha tocado.
 
 ## Continuación: cableado de Venta rápida integrada
 
