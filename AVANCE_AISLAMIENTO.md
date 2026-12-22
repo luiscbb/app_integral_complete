@@ -87,6 +87,12 @@
   `admin` sin ese módulo. No se consultaron nombres, correos ni IDs de usuario;
   tampoco se cambió ningún permiso. Así que no es necesario habilitar Venta
   rápida a Mesero para continuar.
+- **Ruta que realmente se debe probar:** el acceso normal de propietario usa
+  `QuickSalePage()` y no instancia el controlador de reservas de personal.
+  `StaffRouteGate` entrega `QuickSalePage(staffIntegration: true)` y exige
+  `account_type=staff`, rol `manager` y el módulo permitido. Por eso una cuenta
+  Admin/propietario, aunque tenga acceso general, no valida este flag. Se debe
+  usar una de las dos membresías Encargado/`manager` con `quick_sale`.
 - **Siguiente paso:** usar una de las cuentas de Encargado/`manager` existentes
   con `quick_sale` en el teléfono elegido y revisar solo la pantalla. El usuario
   inicia sesión en el teléfono; no compartir contraseña. No agregar consumos,
