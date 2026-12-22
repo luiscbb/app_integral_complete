@@ -18,9 +18,9 @@
   `staff_sale_cache_test.dart`, `staff_quick_sale_stock_checkout_test.cjs` y
   `staff_global_stock_test.cjs`; formato y `git diff --check` sin cambios
   pendientes.
-- Sigue siendo preparación local: no se desplegó SQL, no se cambió el flag
-  predeterminado apagado, no se instaló APK ni se modificó la cuenta/propuesta
-  remota. No activar en los teléfonos todavía.
+- La bandera `STAFF_QUICK_SALE_GLOBAL_RESERVATIONS` conserva su valor
+  predeterminado `false`. No se compiló ni instaló APK con la opción activada y
+  no se modificó la cuenta ni la propuesta remota.
 - **Entorno acordado para validar SQL:** usar directamente el proyecto Supabase
   compartido que el usuario emplea para pruebas. Aunque el proyecto aparece
   etiquetado como `production`, el usuario confirmó que aún no contiene datos
@@ -32,8 +32,8 @@
   filas ni políticas. Los cuerpos de las funciones existentes en
   `staff_global_stock_partial.sql` coinciden con los instalados; `anon` y
   `PUBLIC` no pueden ejecutarlas. `staff_quick_sale_stock_reserve` permite
-  `authenticated`; la RPC nueva `staff_quick_sale_checkout_reserved` todavía
-  no existe. `record_staff_sale` permite `authenticated`, no `anon`/`PUBLIC`.
+  `authenticated`; al inicio la RPC nueva `staff_quick_sale_checkout_reserved`
+  no existía. `record_staff_sale` permite `authenticated`, no `anon`/`PUBLIC`.
 - **Pruebas temporales en PostgreSQL real:** en dos transacciones autorizadas
   se creó temporalmente la RPC y sus permisos. La primera verificó el rechazo
   `PST01` de una reserva vencida; la segunda probó la repetición idempotente de
@@ -41,13 +41,22 @@
   dos terminaron con `ROLLBACK`; consultas posteriores confirmaron que la RPC,
   membresía, venta, solicitud y reserva de prueba no quedaron en la base.
   Ninguna prueba alteró productos, existencias ni cuentas.
-- La bandera experimental sigue apagada, la RPC nueva no está instalada de
-  forma persistente y no se instaló APK. La validación transaccional no equivale
-  a habilitar el flujo en la app.
-- **Siguiente paso:** pedir autorización específica para instalar de forma
-  persistente solo la RPC nueva con `EXECUTE` para `authenticated` (sin activar
-  la app); después volver a comparar los permisos y estado de la base. No usar
-  Docker como requisito.
+- **Instalación persistente autorizada:** se aplicó solo
+  `staff_quick_sale_checkout_reserved`, sin volver a ejecutar el archivo SQL
+  completo ni modificar las funciones existentes. La verificación posterior
+  confirmó que el cuerpo coincide con el local, es `SECURITY DEFINER`, usa
+  `search_path=pg_catalog, public, pg_temp`, concede `EXECUTE` a
+  `authenticated` y lo niega a `anon` y `PUBLIC`. No quedaron filas de prueba.
+- La bandera experimental sigue apagada y no se instaló APK. La instalación de
+  la RPC no habilita por sí sola la ruta de Venta rápida en la app.
+- **Siguiente paso:** la ruta de rechazo por vencimiento y la recuperación
+  idempotente ya se validaron en el PostgreSQL compartido. Un checkout nuevo de
+  principio a fin llamaría a `record_staff_sale` y avanzaría secuencias de
+  ventas/detalles/movimientos, aunque la transacción se revierta. No ejecutar
+  esa prueba sin acordar explícitamente que esos saltos de ID son aceptables o
+  sin una alternativa de fixture aprobada. El flujo exitoso tiene cobertura
+  PGlite, no una venta real en este proyecto. No tocar cuentas ni activar el
+  flag/instalar APK en este paso.
 
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 

@@ -1,4 +1,6 @@
--- PREPARACION LOCAL: NO DESPLEGAR.
+-- PREPARACION PARCIAL: NO DESPLEGAR ESTE ARCHIVO COMPLETO.
+-- staff_quick_sale_checkout_reserved se instalo individualmente en el proyecto
+-- compartido de pruebas; la bandera de la app permanece apagada.
 -- Requiere el catalogo products/promo_items, tablas de mesas/cuentas y
 -- staff_table_service_partial.sql.
 -- El vencimiento de 15 minutos aplica solo a carritos de Venta rápida.
