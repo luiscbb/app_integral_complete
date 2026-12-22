@@ -1878,6 +1878,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                                               }
                                             }
                                             : () {},
+                                    showButtons: _canConsume,
                                     allowOutOfStock:
                                         _prefs.allowNegativeStockSales,
                                   ),

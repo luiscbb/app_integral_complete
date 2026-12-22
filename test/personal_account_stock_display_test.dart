@@ -95,7 +95,8 @@ void main() {
       } else if (request.url.path == '/functions/v1/player-admin') {
         data = <String, dynamic>{};
       } else if (request.url.path == '/rest/v1/products' &&
-          request.url.queryParameters['select']?.contains('promo_items') == true) {
+          request.url.queryParameters['select']?.contains('promo_items') ==
+              true) {
         data = {
           ...serverProducts.singleWhere((product) => product['id'] == 3),
           'promo_items': [
@@ -132,7 +133,8 @@ void main() {
         publishableKey: 'key',
         httpClient: transport,
         realtimeClientOptions: RealtimeClientOptions(
-          transport: (_, _) => throw const SocketException('Realtime de prueba'),
+          transport:
+              (_, _) => throw const SocketException('Realtime de prueba'),
         ),
         authOptions: const FlutterAuthClientOptions(
           autoRefreshToken: false,
@@ -222,6 +224,16 @@ void main() {
     final package = find.byWidgetPredicate(
       (widget) => widget is ProductSaleCard && widget.product.name == 'CAJA',
     );
+    expect(tester.widget<ProductSaleCard>(promo).showButtons, isTrue);
+    expect(tester.widget<ProductSaleCard>(package).showButtons, isTrue);
+    expect(
+      find.descendant(of: promo, matching: find.byIcon(Icons.add_circle)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: promo, matching: find.byIcon(Icons.remove_circle)),
+      findsOneWidget,
+    );
     expect(
       find.descendant(of: promo, matching: find.text('14 PZ')),
       findsOneWidget,
@@ -262,16 +274,16 @@ void main() {
           'name': 'Otra mesa',
           'is_occupied': 1,
           'orders': jsonEncode([
-            {
-              'productId': 1,
-              'productName': 'COCA',
-              'price': 10,
-              'quantity': 1,
-            },
+            {'productId': 1, 'productName': 'COCA', 'price': 10, 'quantity': 1},
           ]),
         });
         await db.delete('promo_items', where: 'parent_id = ?', whereArgs: [3]);
-        await db.update('products', {'synced': 1}, where: 'id = ?', whereArgs: [3]);
+        await db.update(
+          'products',
+          {'synced': 1},
+          where: 'id = ?',
+          whereArgs: [3],
+        );
       });
       await tester.binding.setSurfaceSize(const Size(1200, 900));
       await tester.pumpWidget(
@@ -301,8 +313,7 @@ void main() {
       expect(
         (await tester.runAsync(
           () => db.query('billiard_tables', where: 'id = ?', whereArgs: [1]),
-        ))!
-            .single['orders'],
+        ))!.single['orders'],
         orders,
       );
       await tester.tap(find.text('REVISAR PROMOCIONES SIN COMPONENTES'));
@@ -317,8 +328,7 @@ void main() {
       expect(
         (await tester.runAsync(
           () => db.query('billiard_tables', where: 'id = ?', whereArgs: [1]),
-        ))!
-            .single['orders'],
+        ))!.single['orders'],
         orders,
       );
       expect(tester.takeException(), isNull);

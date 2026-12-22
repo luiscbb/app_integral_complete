@@ -352,8 +352,16 @@ void main() {
       expect(
         tester
             .widgetList<ProductSaleCard>(cards)
-            .every((card) => !card.showButtons),
+            .every((card) => card.showButtons),
         isTrue,
+      );
+      expect(
+        find.descendant(of: cards, matching: find.byIcon(Icons.add_circle)),
+        findsNWidgets(2),
+      );
+      expect(
+        find.descendant(of: cards, matching: find.byIcon(Icons.remove_circle)),
+        findsNWidgets(2),
       );
 
       final grid = tester.widget<GridView>(find.byType(GridView));
@@ -364,22 +372,46 @@ void main() {
       expect(delegate.crossAxisSpacing, 10);
       expect(delegate.childAspectRatio, 0.9);
 
-      expect(
-        find.descendant(of: cards, matching: find.byIcon(Icons.add_circle)),
-        findsNothing,
-      );
-      expect(
-        find.descendant(of: cards, matching: find.byIcon(Icons.remove_circle)),
-        findsNothing,
-      );
-
       await tapAndWait(tester, find.text('PRODUCTO'));
+      expect(controller.cart, {1: 1});
+      final productCard = find.ancestor(
+        of: find.text('PRODUCTO'),
+        matching: find.byType(ProductSaleCard),
+      );
+      await tapAndWait(
+        tester,
+        find.descendant(
+          of: productCard,
+          matching: find.byIcon(Icons.add_circle),
+        ),
+      );
+      expect(controller.cart, {1: 2});
+      await tapAndWait(
+        tester,
+        find.descendant(
+          of: productCard,
+          matching: find.byIcon(Icons.remove_circle),
+        ),
+      );
       expect(controller.cart, {1: 1});
       await tester.tap(find.text('COBRAR  \$10.00'));
       await tester.pumpAndSettle();
       expect(find.text('RESUMEN DE VENTA'), findsOneWidget);
-      expect(find.byIcon(Icons.add_circle), findsOneWidget);
-      expect(find.byIcon(Icons.remove_circle), findsOneWidget);
+      final checkoutSheet = find.byType(BottomSheet);
+      expect(
+        find.descendant(
+          of: checkoutSheet,
+          matching: find.byIcon(Icons.add_circle),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: checkoutSheet,
+          matching: find.byIcon(Icons.remove_circle),
+        ),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     },
   );
