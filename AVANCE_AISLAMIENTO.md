@@ -101,11 +101,13 @@
   conservan su comportamiento anterior. Pasaron las diez pruebas de
   `staff_quick_sale_page_test.dart`; el APK debug se recompiló con ambos flags.
   SHA-256: `F65CC47BE29AB989360D87A2F7170C86D59CB575169FF6CCF304AD4343055836`.
-  Esta revisión aún no se instala; M2004J19C conserva la versión anterior.
-- **Siguiente paso:** usar una de las cuentas de Encargado/`manager` existentes
-  con `quick_sale` en el teléfono elegido y revisar solo la pantalla. El usuario
-  inicia sesión en el teléfono; no compartir contraseña. No agregar consumos,
-  reenviar propuestas ni cobrar. No hace falta repetir las pruebas SQL.
+- Tras autorización, el APK actualizado se instaló con `adb install -r` solo
+  en **M2004J19C** y su SHA-256 coincide con el generado. No se instaló en A60L
+  ni se realizaron ventas. Falta que el usuario reabra y confirme visualmente
+  tamaño, imagen completa y controles en la sesión Encargado.
+- **Siguiente paso:** revisión visual en M2004J19C como Encargado; no presionar
+  `+`/`-`, agregar consumos, reenviar propuestas ni cobrar. No hace falta
+  repetir las pruebas SQL.
 
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 
