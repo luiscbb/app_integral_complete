@@ -2,16 +2,28 @@
 
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 
-- **Pausa acordada con el usuario:** no tuvo acceso desde web y ambos teléfonos
-  están cargando. No se considera validado el flujo web ni se continuará con
-  consumos o cobros hasta retomar las pruebas en los teléfonos.
-- **Punto exacto para retomar:** comprobar primero que ambos abran la app e
-  iniciar sesión con el rol Mesero de prueba. Después consultar la misma cuenta,
-  su disponibilidad y la bandeja de revisión, sin reenviar, aplicar o descartar
-  la propuesta de 3 unidades. La cuenta vigente confirmada tenía 4 unidades:
-  con stock físico de 20 y sin otras reservas, el disponible esperado es 16.
-  El borrador local de A60L puede haberse perdido por la desinstalación anterior;
-  su existencia debe verificarse, no suponerse.
+- **Validación retomada en teléfonos:** el usuario conectó y desbloqueó ambos;
+  no se reinstaló la aplicación. ADB confirmó el paquete instalado, y se abrió
+  la app en M2004J19C. El usuario confirmó visualmente la pantalla principal sin
+  error en los dos y el rol Mesero en ambos.
+- **Lectura de Cuenta personal:** ambos teléfonos abrieron la misma cuenta de
+  prueba. El usuario confirmó 4 unidades en consumo y 16 disponibles en ambos
+  (20 en total); reportó un importe de cuenta de 160 pesos. Esto coincide con
+  las 4 unidades vigentes confirmadas en el servidor y no con la copia vieja
+  que mostraba 2 consumidas y 18 disponibles.
+- **Bandeja de revisión remota:** en ambos dispositivos el icono de Revisión
+  manual mostró la misma propuesta, base 2 y propuesta 3. La propuesta no se
+  aplicó, reenvió ni descartó. No se agregaron consumos ni se realizó un cobro.
+- **Límite pendiente:** esto confirma que la revisión remota y el refresco de la
+  cuenta funcionan en ambos teléfonos. No confirma si el borrador temporal
+  local de A60L sobrevivió a la instalación anterior; no inferirlo a partir de
+  la fila remota, que sigue en `review_required` en el servidor. Mantener la
+  cuenta sin cambios y no cobrar mientras la propuesta siga solo para revisión.
+- **Pausa web:** el usuario no pudo acceder desde web. No se usó el navegador
+  como sustituto ni se validó ese canal; la prueba se completó en los teléfonos.
+- **Siguiente paso:** decidir si esta lectura conjunta cierra la validación
+  solicitada o si se debe inspeccionar por separado el borrador local de A60L.
+  No crear otro conflicto para probarlo y no aplicar ni descartar la propuesta.
 - **Servidor y piloto actuales:** con autorización del usuario se concedió
   `EXECUTE` a `authenticated` para `staff_personal_account_checkpoint`,
   `staff_personal_save_versioned`, `staff_personal_checkout_versioned` y
@@ -34,9 +46,9 @@
 - La primera actualización con `flutter install` informó que desinstaló la
   versión anterior; eso pudo borrar datos locales. Después, `adb install -r`
   instaló el mismo APK en ambos teléfonos sin solicitar otra desinstalación y
-  el comando de inicio terminó correctamente. A60L quedó verificado en
-  `MainActivity`; M2004J19C se desconectó de ADB antes de poder verificar su
-  pantalla. Confirmar en ambos si el borrador local sigue visible.
+  el comando de inicio terminó correctamente. En la continuación del
+  20/12/26, ADB confirmó `MainActivity` en ambos y el usuario confirmó que
+  visualmente ambos estaban en la pantalla principal sin errores.
 - La propuesta remota `review_required` permanece confirmada en el servidor;
   no se ha hecho otro consumo ni cobro. No dar por preservado el outbox local
   hasta comprobarlo en pantalla. Para próximas actualizaciones, no permitir una
