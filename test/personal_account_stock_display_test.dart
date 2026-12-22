@@ -225,6 +225,10 @@ void main() {
       (widget) => widget is ProductSaleCard && widget.product.name == 'CAJA',
     );
     expect(tester.widget<ProductSaleCard>(promo).showButtons, isTrue);
+    expect(
+      tester.widget<ProductSaleCard>(promo).quantityControlsEnabled,
+      isTrue,
+    );
     expect(tester.widget<ProductSaleCard>(package).showButtons, isTrue);
     expect(
       find.descendant(of: promo, matching: find.byIcon(Icons.add_circle)),
