@@ -912,10 +912,8 @@ class _QuickSalePageState extends State<QuickSalePage> {
                               quantity: q,
                               onAdd: isBlocked ? () {} : () => _add(p),
                               onRemove: () => _remove(p.id!),
-                              showButtons: true,
                               stockIsSaleUnits: p.parentId != null,
                               allowOutOfStock: _allowNegativeStock,
-                              imageFit: BoxFit.contain,
                             ),
                           ),
                         );
@@ -945,7 +943,6 @@ class _QuickSalePageState extends State<QuickSalePage> {
                                 child: SmartImage(
                                   imagePath: p.imagePath,
                                   borderRadius: BorderRadius.circular(8),
-                                  fit: BoxFit.contain,
                                   placeholderIcon: Icons.inventory_2,
                                 ),
                               ),

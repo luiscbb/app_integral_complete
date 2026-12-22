@@ -1,5 +1,23 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Ajuste visual final de Venta rápida
+
+- La tarjeta de Venta rápida ahora usa la misma presentación que Cuenta
+  personal: misma cuadrícula y sin controles `+`/`-` dentro de la tarjeta. Tocar
+  el producto lo agrega; la cantidad se ajusta desde el resumen de venta. Se
+  conserva la imagen con el mismo ajuste de Cuenta personal.
+- La prueba focalizada `flutter test --no-pub
+  test/staff_quick_sale_page_test.dart` pasó: comprueba tamaño de cuadrícula,
+  ausencia de botones dentro de las tarjetas, agregar por toque y controles de
+  cantidad en el resumen. No se confirmó ni ejecutó ningún cobro.
+- Se compiló otra APK debug con `STAFF_PILOT_ENABLED=true` y
+  `STAFF_QUICK_SALE_GLOBAL_RESERVATIONS=true`. Ruta:
+  `build/app/outputs/flutter-apk/app-debug.apk`; SHA-256:
+  `E9B9F2112564B4D0C20F46B25BF06C42BB39B850DB55C1686048B1D180680D9F`.
+- Esta revisión todavía no está instalada en ningún teléfono. La instalación
+  anterior en M2004J19C corresponde a una compilación previa; se requiere
+  autorización expresa antes de actualizar el dispositivo. A60L no se tocó.
+
 ## Continuación: cableado de Venta rápida integrada
 
 - La pantalla principal `QuickSalePage(staffIntegration: true)` ya usa el estado

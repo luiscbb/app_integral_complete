@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:app_integral_complete/core/database/database_helper.dart';
 import 'package:app_integral_complete/core/services/sync_session.dart';
-import 'package:app_integral_complete/core/utils/smart_image.dart';
 import 'package:app_integral_complete/features/inventory/presentation/widgets/product_sale_card.dart';
 import 'package:app_integral_complete/features/quick_sale/data/staff_quick_sale_outbox.dart';
 import 'package:app_integral_complete/features/quick_sale/data/staff_sale_cache.dart';
@@ -334,55 +333,56 @@ void main() {
     expect(await tester.runAsync(() => cache.cart(session)), isEmpty);
   });
 
-  testWidgets('quick sale shows the full product image in grid and list', (
-    tester,
-  ) async {
-    await tester.pumpWidget(integratedQuickSalePage());
-    await tester.runAsync(() async {
-      await (() async {
-        while (controller.busy) {
-          await Future<void>.delayed(const Duration(milliseconds: 1));
-          await tester.pump(const Duration(milliseconds: 10));
-        }
-      })().timeout(const Duration(seconds: 10));
-    });
-    await tester.pumpAndSettle();
+  testWidgets(
+    'quick sale matches account card sizing and keeps quantity controls in cart review',
+    (tester) async {
+      await tester.pumpWidget(integratedQuickSalePage());
+      await tester.runAsync(() async {
+        await (() async {
+          while (controller.busy) {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+            await tester.pump(const Duration(milliseconds: 10));
+          }
+        })().timeout(const Duration(seconds: 10));
+      });
+      await tester.pumpAndSettle();
 
-    final cards = find.byType(ProductSaleCard);
-    expect(cards, findsNWidgets(2));
-    expect(
-      tester
-          .widgetList<ProductSaleCard>(cards)
-          .every((card) => card.showButtons),
-      isTrue,
-    );
-    expect(find.byIcon(Icons.add_circle), findsNWidgets(2));
-    expect(find.byIcon(Icons.remove_circle), findsNWidgets(2));
-    expect(tester.takeException(), isNull);
+      final cards = find.byType(ProductSaleCard);
+      expect(cards, findsNWidgets(2));
+      expect(
+        tester
+            .widgetList<ProductSaleCard>(cards)
+            .every((card) => !card.showButtons),
+        isTrue,
+      );
 
-    final gridImage = find.descendant(
-      of: cards,
-      matching: find.byType(SmartImage),
-    );
-    expect(gridImage, findsNWidgets(2));
-    expect(
-      tester
-          .widgetList<SmartImage>(gridImage)
-          .every((image) => image.fit == BoxFit.contain),
-      isTrue,
-    );
+      final grid = tester.widget<GridView>(find.byType(GridView));
+      final delegate =
+          grid.gridDelegate as SliverGridDelegateWithMaxCrossAxisExtent;
+      expect(delegate.maxCrossAxisExtent, 190);
+      expect(delegate.mainAxisSpacing, 10);
+      expect(delegate.crossAxisSpacing, 10);
+      expect(delegate.childAspectRatio, 0.9);
 
-    await tester.tap(find.byIcon(Icons.view_list));
-    await tester.pumpAndSettle();
-    final listImage = find.byType(SmartImage);
-    expect(listImage, findsNWidgets(2));
-    expect(
-      tester
-          .widgetList<SmartImage>(listImage)
-          .every((image) => image.fit == BoxFit.contain),
-      isTrue,
-    );
-  });
+      expect(
+        find.descendant(of: cards, matching: find.byIcon(Icons.add_circle)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: cards, matching: find.byIcon(Icons.remove_circle)),
+        findsNothing,
+      );
+
+      await tapAndWait(tester, find.text('PRODUCTO'));
+      expect(controller.cart, {1: 1});
+      await tester.tap(find.text('COBRAR  \$10.00'));
+      await tester.pumpAndSettle();
+      expect(find.text('RESUMEN DE VENTA'), findsOneWidget);
+      expect(find.byIcon(Icons.add_circle), findsOneWidget);
+      expect(find.byIcon(Icons.remove_circle), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('global reservation is confirmed before reserved checkout', (
     tester,
