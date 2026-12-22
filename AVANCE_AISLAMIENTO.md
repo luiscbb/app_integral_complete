@@ -71,7 +71,9 @@
   `build/app/outputs/flutter-apk/app-debug.apk`. Tras autorización, se instaló
   como actualización en **M2004J19C** (`adb install -r`); el SHA-256 del APK
   instalado coincide con el generado. No se instaló en A60L ni se ejecutaron
-  ventas. La pantalla del teléfono aún no está verificada visualmente. El valor
+  ventas. El usuario reportó que Venta rápida no está habilitada para Mesero,
+  lo cual respeta la separación de roles: esa venta inmediata corresponde a
+  Cajero/Encargado. No se alteraron permisos para forzar la prueba. El valor
   predeterminado del flag en el código sigue siendo `false`.
 - Para compilar fue necesario asignar desde `android/build.gradle.kts` el
   `namespace` que declara el manifiesto del módulo legado
@@ -80,9 +82,11 @@
   avisos existentes de Gradle 8.14, AGP 8.11.1 y Kotlin 2.2.20; no se
   actualizaron dependencias.
 - La instalación de la RPC no habilita por sí sola la ruta de Venta rápida.
-  **Siguiente paso:** confirmar en M2004J19C que la app abre como Mesero sin
-  error y consultar la pantalla. No agregar consumos, reenviar propuestas ni
-  cobrar. No hace falta repetir las pruebas SQL ya aprobadas.
+  **Siguiente paso:** identificar una cuenta de ensayo ya autorizada como
+  Cajero/Encargado con `quick_sale` y el dispositivo donde usarla; revisar solo
+  la pantalla, sin cambiar roles, agregar consumos, reenviar propuestas ni
+  cobrar. Si no existe esa cuenta, solicitar autorización separada antes de
+  crearla o asignarle permisos. No hace falta repetir las pruebas SQL.
 
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 
