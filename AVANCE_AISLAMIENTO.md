@@ -82,11 +82,15 @@
   avisos existentes de Gradle 8.14, AGP 8.11.1 y Kotlin 2.2.20; no se
   actualizaron dependencias.
 - La instalación de la RPC no habilita por sí sola la ruta de Venta rápida.
-  **Siguiente paso:** identificar una cuenta de ensayo ya autorizada como
-  Cajero/Encargado con `quick_sale` y el dispositivo donde usarla; revisar solo
-  la pantalla, sin cambiar roles, agregar consumos, reenviar propuestas ni
-  cobrar. Si no existe esa cuenta, solicitar autorización separada antes de
-  crearla o asignarle permisos. No hace falta repetir las pruebas SQL.
+- **Consulta remota de solo lectura de membresías:** en el negocio compartido
+  hay seis membresías activas `manager`, dos con `quick_sale`, y una membresía
+  `admin` sin ese módulo. No se consultaron nombres, correos ni IDs de usuario;
+  tampoco se cambió ningún permiso. Así que no es necesario habilitar Venta
+  rápida a Mesero para continuar.
+- **Siguiente paso:** usar una de las cuentas de Encargado/`manager` existentes
+  con `quick_sale` en el teléfono elegido y revisar solo la pantalla. El usuario
+  inicia sesión en el teléfono; no compartir contraseña. No agregar consumos,
+  reenviar propuestas ni cobrar. No hace falta repetir las pruebas SQL.
 
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 
