@@ -19,8 +19,8 @@
   `staff_global_stock_test.cjs`; formato y `git diff --check` sin cambios
   pendientes.
 - La bandera `STAFF_QUICK_SALE_GLOBAL_RESERVATIONS` conserva su valor
-  predeterminado `false`. No se compiló ni instaló APK con la opción activada y
-  no se modificó la cuenta ni la propuesta remota.
+  predeterminado `false`; se compiló un APK separado con el flag activado, sin
+  instalarlo. No se modificó la cuenta ni la propuesta remota.
 - **Entorno acordado para validar SQL:** usar directamente el proyecto Supabase
   compartido que el usuario emplea para pruebas. Aunque el proyecto aparece
   etiquetado como `production`, el usuario confirmó que aún no contiene datos
@@ -64,12 +64,24 @@
   `billar_settings.primary_color` (`4293789907`) excede el rango de `integer`
   y hace fallar una inserción que lo omita (`22003`). El fixture indicó un
   color firmado válido; no se modificó ese `DEFAULT` ni el esquema.
-- La bandera experimental sigue apagada y no se instaló APK. La instalación de
-  la RPC no habilita por sí sola la ruta de Venta rápida en la app.
-- **Siguiente paso:** pedir autorización antes de compilar un APK con
-  `STAFF_QUICK_SALE_GLOBAL_RESERVATIONS=true`; inicialmente compilar sin
-  instalar ni ejecutar ventas desde los teléfonos. No hace falta repetir las
-  pruebas SQL ya aprobadas.
+- **APK debug de prueba compilado con autorización:** se usaron
+  `--dart-define=STAFF_PILOT_ENABLED=true` y
+  `--dart-define=STAFF_QUICK_SALE_GLOBAL_RESERVATIONS=true`, junto con la
+  configuración local `.env`. El APK quedó en
+  `build/app/outputs/flutter-apk/app-debug.apk`; no se instaló ni se abrió en
+  ningún teléfono y no se ejecutaron ventas. El valor predeterminado del flag
+  en el código sigue siendo `false`.
+- Para compilar fue necesario asignar desde `android/build.gradle.kts` el
+  `namespace` que declara el manifiesto del módulo legado
+  `blue_thermal_printer`. También se quitaron atributos de solo lectura
+  únicamente a assets Flutter generados dentro de `build/`. Se mantienen los
+  avisos existentes de Gradle 8.14, AGP 8.11.1 y Kotlin 2.2.20; no se
+  actualizaron dependencias.
+- La instalación de la RPC no habilita por sí sola la ruta de Venta rápida.
+  **Siguiente paso:** pedir autorización antes de instalar el APK como
+  actualización en un teléfono. Primero limitar la revisión a iniciar la app
+  como Mesero y consultar la pantalla; no agregar consumos, reenviar propuestas
+  ni cobrar. No hace falta repetir las pruebas SQL ya aprobadas.
 
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 
