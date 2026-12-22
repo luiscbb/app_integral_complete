@@ -27,16 +27,27 @@
   de operación real y autorizó usar datos ficticios. Docker no es requisito;
   solo se había considerado como alternativa para una prueba aislada de
   concurrencia.
-- La verificación PGlite pasó y cubre idempotencia tras liberar la reserva,
-  atomicidad, discrepancia de carrito, permisos `authenticated`/`anon` y el
-  vencimiento a 15 minutos en las pruebas existentes. Esto no sustituye la
-  validación pendiente en el proyecto compartido. El SQL nuevo de Venta rápida
-  aún no se ha aplicado allí.
-- **Siguiente paso:** comparar primero las funciones y permisos ya instalados
-  en el proyecto compartido con `staff_global_stock_partial.sql`; después
-  validar allí el cobro idempotente y el rechazo de una reserva vencida, con
-  datos de prueba y la bandera de la app apagada. No esperar a que Docker esté
-  disponible ni instalar APK en este paso.
+- **Comparación de solo lectura en el proyecto compartido (PostgreSQL 17.11):**
+  la tabla de reservas, sus seis columnas, RLS e índice ya existen; no tiene
+  filas ni políticas. Los cuerpos de las funciones existentes en
+  `staff_global_stock_partial.sql` coinciden con los instalados; `anon` y
+  `PUBLIC` no pueden ejecutarlas. `staff_quick_sale_stock_reserve` permite
+  `authenticated`; la RPC nueva `staff_quick_sale_checkout_reserved` todavía
+  no existe. `record_staff_sale` permite `authenticated`, no `anon`/`PUBLIC`.
+- **Pruebas temporales en PostgreSQL real:** en dos transacciones autorizadas
+  se creó temporalmente la RPC y sus permisos. La primera verificó el rechazo
+  `PST01` de una reserva vencida; la segunda probó la repetición idempotente de
+  una venta ya completada sin reserva, usando membresía y venta ficticias. Las
+  dos terminaron con `ROLLBACK`; consultas posteriores confirmaron que la RPC,
+  membresía, venta, solicitud y reserva de prueba no quedaron en la base.
+  Ninguna prueba alteró productos, existencias ni cuentas.
+- La bandera experimental sigue apagada, la RPC nueva no está instalada de
+  forma persistente y no se instaló APK. La validación transaccional no equivale
+  a habilitar el flujo en la app.
+- **Siguiente paso:** pedir autorización específica para instalar de forma
+  persistente solo la RPC nueva con `EXECUTE` para `authenticated` (sin activar
+  la app); después volver a comparar los permisos y estado de la base. No usar
+  Docker como requisito.
 
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 
