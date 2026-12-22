@@ -47,16 +47,29 @@
   confirmó que el cuerpo coincide con el local, es `SECURITY DEFINER`, usa
   `search_path=pg_catalog, public, pg_temp`, concede `EXECUTE` a
   `authenticated` y lo niega a `anon` y `PUBLIC`. No quedaron filas de prueba.
+- **Checkout completo autorizado en PostgreSQL real:** dentro de una única
+  transacción se creó un negocio, membresía y producto sintéticos; se reservó
+  una unidad, se cobró y se repitió la misma solicitud. El reintento devolvió
+  el mismo ID de venta; dentro de la transacción se verificaron stock 9 (desde
+  10), una venta, detalle, movimiento, auditoría y vínculo de producto, y la
+  liberación de la reserva. Se ejecutó `ROLLBACK` y una consulta posterior
+  confirmó cero filas sintéticas en negocio, registro de identidad, membresía,
+  producto, venta, detalle, movimiento, auditoría, solicitud, vínculo y
+  reserva. La RPC instalada permanece presente.
+- El usuario aceptó los saltos de secuencia del checkout revertido. Avanzaron
+  las secuencias de ventas, detalles, movimientos y auditoría; el producto usó
+  un ID explícito para no consumir la secuencia de productos. No se cambiaron
+  filas preexistentes ni cuentas/productos de operación.
+- **Observación independiente del esquema:** el `DEFAULT` remoto de
+  `billar_settings.primary_color` (`4293789907`) excede el rango de `integer`
+  y hace fallar una inserción que lo omita (`22003`). El fixture indicó un
+  color firmado válido; no se modificó ese `DEFAULT` ni el esquema.
 - La bandera experimental sigue apagada y no se instaló APK. La instalación de
   la RPC no habilita por sí sola la ruta de Venta rápida en la app.
-- **Siguiente paso:** la ruta de rechazo por vencimiento y la recuperación
-  idempotente ya se validaron en el PostgreSQL compartido. Un checkout nuevo de
-  principio a fin llamaría a `record_staff_sale` y avanzaría secuencias de
-  ventas/detalles/movimientos, aunque la transacción se revierta. No ejecutar
-  esa prueba sin acordar explícitamente que esos saltos de ID son aceptables o
-  sin una alternativa de fixture aprobada. El flujo exitoso tiene cobertura
-  PGlite, no una venta real en este proyecto. No tocar cuentas ni activar el
-  flag/instalar APK en este paso.
+- **Siguiente paso:** pedir autorización antes de compilar un APK con
+  `STAFF_QUICK_SALE_GLOBAL_RESERVATIONS=true`; inicialmente compilar sin
+  instalar ni ejecutar ventas desde los teléfonos. No hace falta repetir las
+  pruebas SQL ya aprobadas.
 
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 
