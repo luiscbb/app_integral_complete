@@ -23,6 +23,30 @@
   respeta el permiso de consumo; no se cambió ningún permiso, no se agregó
   producto ni se cobró. A60L no se ha tocado.
 
+## Punto de reanudación
+
+- Base publicada: `cc4441d` (`master`, sincronizada con `origin/master`).
+  La implementación visual está en `3dfba97`.
+- Validación ya completada: las 12 pruebas de
+  `flutter test --no-pub test/product_sale_card_test.dart
+  test/staff_quick_sale_page_test.dart test/personal_account_stock_display_test.dart`
+  pasaron. No repetirlas ni reinstalar la APK si no cambia el código.
+- En M2004J19C está instalada la APK con SHA-256
+  `F7986AC75BC3DBDE712E3F8A092002926E730E5935E4F527171E36B8B35627DD`.
+  El usuario confirmó la imagen con el tamaño esperado y eligió mantener los
+  permisos actuales; Cuenta personal muestra los controles deshabilitados por
+  falta de permiso de consumo. No modificar permisos sin nueva autorización.
+- A60L no se actualizó; no se agregaron productos, consumos ni cobros.
+- `lib/features/config/presentation/pages/initial_setup_page.dart` fue señalado
+  en la solicitud, pero no tiene cambios pendientes ni forma parte de la fase
+  visual validada. Si el siguiente trabajo es sobre esa pantalla, primero
+  precisar el comportamiento esperado y probar únicamente lo que se cambie.
+- Para retomar sin repetir: **“Continúa desde el Punto de reanudación de
+  AVANCE_AISLAMIENTO.md y el commit más reciente. No repitas las 12 pruebas ni
+  reinstales la APK. Conserva los permisos actuales; revisa primero el estado
+  del árbol y trabaja en `initial_setup_page.dart` solo si esa sigue siendo mi
+  tarea.”**
+
 ## Continuación: cableado de Venta rápida integrada
 
 - La pantalla principal `QuickSalePage(staffIntegration: true)` ya usa el estado
