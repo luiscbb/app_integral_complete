@@ -39,6 +39,26 @@ class StaffSaleProduct {
   final Map<int, int> components;
   final bool isActive;
 
+  StaffSaleProduct withInventoryStock(double value) => StaffSaleProduct._(
+    id: id,
+    billarId: billarId,
+    barcode: barcode,
+    name: name,
+    description: description,
+    price: price,
+    stock: stock,
+    imagePath: imagePath,
+    isPromo: isPromo,
+    parentId: parentId,
+    piecesPerUnit: piecesPerUnit,
+    category: category,
+    presentation: presentation,
+    inventoryStock: value,
+    stockRevision: stockRevision,
+    components: components,
+    isActive: isActive,
+  );
+
   Map<int, int> get stockRequirements =>
       parentId != null
           ? {parentId!: piecesPerUnit}

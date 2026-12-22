@@ -7,10 +7,15 @@ import 'staff_quick_sale_outbox.dart';
 import 'staff_quick_sale_reconciler.dart';
 
 class StaffQuickSaleCheckout {
-  const StaffQuickSaleCheckout(this.client, this.outbox);
+  const StaffQuickSaleCheckout(
+    this.client,
+    this.outbox, {
+    this.useGlobalReservations = false,
+  });
 
   final SupabaseClient client;
   final StaffQuickSaleOutbox outbox;
+  final bool useGlobalReservations;
 
   Future<void> _requireAccess(SyncSession session) => requireStaffModuleAccess(
     client: client,
@@ -53,6 +58,7 @@ class StaffQuickSaleCheckout {
     await StaffQuickSaleSender(
       client,
       outbox,
+      useGlobalReservations: useGlobalReservations,
     ).send(session: session, request: request);
     return StaffQuickSaleReconciler(
       client,

@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/services/sync_session.dart';
 import '../../../core/utils/uuid_v4.dart';
+import 'staff_quick_sale_stock_reservation.dart';
 import 'staff_sale_cache.dart';
 
 Future<List<Map<String, Object?>>> quickSaleReservations(
@@ -242,10 +243,15 @@ class StaffQuickSaleOutbox {
 }
 
 class StaffQuickSaleSender {
-  const StaffQuickSaleSender(this.client, this.outbox);
+  const StaffQuickSaleSender(
+    this.client,
+    this.outbox, {
+    this.useGlobalReservations = false,
+  });
 
   final SupabaseClient client;
   final StaffQuickSaleOutbox outbox;
+  final bool useGlobalReservations;
 
   Future<int> send({
     required SyncSession session,
@@ -270,15 +276,68 @@ class StaffQuickSaleSender {
         'La reserva del carrito cambió antes de enviar la venta.',
       );
     }
+    final Map<String, Object?> saleParams;
+    if (useGlobalReservations) {
+      final cache = outbox.cache;
+      if (cache == null) {
+        throw StateError(
+          'No se puede confirmar la reserva global de este carrito.',
+        );
+      }
+      final reservationId = await cache.reservationId(session);
+      final rawItems = queued.payload['p_items'];
+      if (rawItems is! List) {
+        throw const FormatException(
+          'Los productos de la venta pendiente no son válidos.',
+        );
+      }
+      final reservationItems = <Map<String, Object>>[];
+      for (final item in rawItems) {
+        if (item is! Map<String, dynamic> ||
+            item['product_id'] is! int ||
+            item['quantity'] is! num) {
+          throw const FormatException(
+            'Los productos de la venta pendiente no son válidos.',
+          );
+        }
+        reservationItems.add({
+          'product_id': item['product_id'] as int,
+          'quantity': (item['quantity'] as num).toDouble(),
+        });
+      }
+      await StaffQuickSaleStockReservation(
+        client,
+        outbox.requireSession,
+      ).replace(
+        session: session,
+        reservationId: reservationId,
+        items: reservationItems,
+      );
+      saleParams = {
+        'p_reservation_id': reservationId,
+        'p_request_id': queued.requestId,
+        'p_billar_id': session.billarId,
+        'p_sale_type': queued.payload['p_sale_type'],
+        'p_sale_date': queued.payload['p_sale_date'],
+        'p_payment_method': queued.payload['p_payment_method'],
+        'p_total': queued.payload['p_total'],
+        'p_paid': queued.payload['p_paid'],
+        'p_items': queued.payload['p_items'],
+      };
+    } else {
+      saleParams = {
+        'p_request_id': queued.requestId,
+        'p_billar_id': session.billarId,
+        ...queued.payload,
+      };
+    }
     outbox.requireSession(session);
     final result = await client
         .rpc(
-          'record_staff_sale',
-          params: {
-            'p_request_id': queued.requestId,
-            'p_billar_id': session.billarId,
-            ...queued.payload,
-          },
+          useGlobalReservations
+              ? 'staff_quick_sale_checkout_reserved'
+              : 'record_staff_sale',
+          params: saleParams,
         )
         .setHeader('Authorization', 'Bearer ${session.token}');
     outbox.requireSession(session);

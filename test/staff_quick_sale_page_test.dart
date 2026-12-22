@@ -6,6 +6,7 @@ import 'package:app_integral_complete/core/services/sync_session.dart';
 import 'package:app_integral_complete/features/quick_sale/data/staff_quick_sale_outbox.dart';
 import 'package:app_integral_complete/features/quick_sale/data/staff_sale_cache.dart';
 import 'package:app_integral_complete/features/quick_sale/presentation/controllers/staff_quick_sale_controller.dart';
+import 'package:app_integral_complete/features/quick_sale/presentation/pages/quick_sale_page.dart';
 import 'package:app_integral_complete/features/quick_sale/presentation/pages/staff_quick_sale_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -30,34 +31,53 @@ void main() {
   late StaffQuickSaleController controller;
   late List<Map<String, dynamic>> submissions;
   late Map<String, Map<String, dynamic>> remoteSales;
+  late List<Map<String, dynamic>> reservationRequests;
+  late List<Map<String, dynamic>> reservedCheckoutRequests;
   var loseResponse = false;
   var membershipActive = true;
+  var rejectGlobalReservation = false;
+  var loseGlobalReservationConnection = false;
   var catalogCalls = 0;
 
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('staff_sale_page_');
     messenger.setMockMethodCallHandler(channel, (_) async => directory.path);
+    messenger.setMockStreamHandler(
+      const EventChannel('dev.fluttercommunity.plus/connectivity_status'),
+      MockStreamHandler.inline(onListen: (_, _) {}),
+    );
     database = await DatabaseHelper.instance.database;
   });
 
   tearDownAll(() async {
     await database.close();
     messenger.setMockMethodCallHandler(channel, null);
+    messenger.setMockStreamHandler(
+      const EventChannel('dev.fluttercommunity.plus/connectivity_status'),
+      null,
+    );
     await directory.delete(recursive: true);
   });
 
-  StaffQuickSaleController newController() => StaffQuickSaleController(
+  StaffQuickSaleController newController({
+    bool globalReservationsEnabled = false,
+  }) => StaffQuickSaleController(
     client: client,
     cache: cache,
     captureSession: () => session,
+    globalReservationsEnabled: globalReservationsEnabled,
   );
 
   setUp(() async {
     loseResponse = false;
     membershipActive = true;
+    rejectGlobalReservation = false;
+    loseGlobalReservationConnection = false;
     catalogCalls = 0;
     submissions = [];
     remoteSales = {};
+    reservationRequests = [];
+    reservedCheckoutRequests = [];
     transport = MockClient((request) async {
       Object? data;
       if (request.url.path == '/auth/v1/token') {
@@ -127,8 +147,44 @@ void main() {
               ],
             },
           ];
-        } else if (request.url.path == '/rest/v1/rpc/record_staff_sale') {
+        } else if (request.url.path ==
+            '/rest/v1/rpc/staff_quick_sale_stock_reserve') {
           final payload = jsonDecode(request.body) as Map<String, dynamic>;
+          reservationRequests.add(payload);
+          final items = payload['requested_items'] as List;
+          if (items.isNotEmpty && rejectGlobalReservation) {
+            throw const PostgrestException(
+              message: 'Existencias insuficientes.',
+              code: 'PST04',
+            );
+          }
+          if (items.isNotEmpty && loseGlobalReservationConnection) {
+            throw const SocketException('Sin conexión');
+          }
+          data = {
+            'reservation_id': payload['requested_reservation_id'],
+            'expires_at': items.isEmpty ? null : '2026-12-21T18:15:00Z',
+          };
+        } else if (request.url.path ==
+            '/rest/v1/rpc/staff_stock_context_snapshot') {
+          data = [
+            {'product_id': 1, 'physical_stock': 10, 'reserved_quantity': 0},
+          ];
+        } else if (request.url.path == '/rest/v1/rpc/record_staff_sale' ||
+            request.url.path ==
+                '/rest/v1/rpc/staff_quick_sale_checkout_reserved') {
+          final received = jsonDecode(request.body) as Map<String, dynamic>;
+          final isReservedCheckout =
+              request.url.path ==
+              '/rest/v1/rpc/staff_quick_sale_checkout_reserved';
+          if (isReservedCheckout) reservedCheckoutRequests.add(received);
+          final payload = {
+            ...received,
+            if (isReservedCheckout) ...{
+              'p_source_module': 'quick_sale',
+              'p_customer_key': null,
+            },
+          };
           submissions.add(payload);
           final id = payload['p_request_id'] as String;
           final previous = remoteSales[id];
@@ -236,6 +292,10 @@ void main() {
     ),
   );
 
+  Widget integratedQuickSalePage() => MaterialApp(
+    home: QuickSalePage(staffIntegration: true, staffController: controller),
+  );
+
   Future<void> tapAndWait(WidgetTester tester, Finder target) async {
     await tester.runAsync(() async {
       await tester.tap(target);
@@ -270,6 +330,137 @@ void main() {
     expect(catalogCalls, 0);
     expect(submissions, isEmpty);
     expect(await tester.runAsync(() => cache.cart(session)), isEmpty);
+  });
+
+  testWidgets('global reservation is confirmed before reserved checkout', (
+    tester,
+  ) async {
+    controller.dispose();
+    controller = newController(globalReservationsEnabled: true);
+    await tester.runAsync(controller.load);
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+
+    expect(controller.globalReservationConfirmed, isTrue);
+    await tapAndWait(tester, find.byKey(const ValueKey('add-1')));
+    expect(controller.cart, {1: 1});
+    expect(reservationRequests.last['requested_items'], [
+      {'product_id': 1, 'quantity': 1},
+    ]);
+    expect(
+      controller.products
+          .singleWhere((product) => product.id == 1)
+          .availableStock({
+            for (final product in controller.products) product.id: product,
+          }, controller.cart),
+      9,
+    );
+
+    await tester.tap(find.text('COBRAR \$10.00'));
+    await tester.pumpAndSettle();
+    await tapAndWait(tester, find.text('CONFIRMAR'));
+
+    expect(reservedCheckoutRequests, hasLength(1));
+    expect(reservedCheckoutRequests.single['p_reservation_id'], isA<String>());
+    expect(
+      reservedCheckoutRequests.single.containsKey('p_source_module'),
+      isFalse,
+    );
+    expect(controller.cart, isEmpty);
+  });
+
+  testWidgets('offline cart stays provisional and cannot be checked out', (
+    tester,
+  ) async {
+    controller.dispose();
+    controller = newController(globalReservationsEnabled: true);
+    await tester.runAsync(controller.load);
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+
+    loseGlobalReservationConnection = true;
+    await tapAndWait(tester, find.byKey(const ValueKey('add-1')));
+
+    expect(controller.cart, {1: 1});
+    expect(controller.canCheckout, isFalse);
+    expect(controller.globalReservationConfirmed, isFalse);
+    expect(
+      controller.error,
+      contains('Carrito provisional guardado en este teléfono'),
+    );
+    expect(submissions, isEmpty);
+  });
+
+  testWidgets(
+    'integrated quick sale blocks checkout until the global reservation is confirmed',
+    (tester) async {
+      controller.dispose();
+      controller = newController(globalReservationsEnabled: true);
+      await tester.runAsync(() async {
+        await controller.load();
+        loseGlobalReservationConnection = true;
+        await controller.setQuantity(1, 1);
+      });
+      expect(controller.cart, {1: 1});
+      expect(controller.canCheckout, isFalse);
+
+      await tester.pumpWidget(integratedQuickSalePage());
+      await tester.runAsync(() async {
+        await (() async {
+          while (controller.busy) {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+            await tester.pump(const Duration(milliseconds: 10));
+          }
+        })().timeout(const Duration(seconds: 10));
+      });
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('sin reserva global confirmada'),
+        findsOneWidget,
+      );
+      final checkoutButton = tester.widget<ElevatedButton>(
+        find.widgetWithText(ElevatedButton, 'COBRAR  \$10.00'),
+      );
+      expect(checkoutButton.onPressed, isNull);
+
+      loseGlobalReservationConnection = false;
+      await tapAndWait(tester, find.text('REINTENTAR'));
+
+      expect(controller.canCheckout, isTrue);
+      expect(
+        find.textContaining('sin reserva global confirmada'),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<ElevatedButton>(
+              find.widgetWithText(ElevatedButton, 'COBRAR  \$10.00'),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('stock rejection keeps the previously confirmed cart', (
+    tester,
+  ) async {
+    controller.dispose();
+    controller = newController(globalReservationsEnabled: true);
+    await tester.runAsync(controller.load);
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+
+    rejectGlobalReservation = true;
+    await tapAndWait(tester, find.byKey(const ValueKey('add-1')));
+
+    expect(controller.cart, isEmpty);
+    expect(await tester.runAsync(() => cache.cart(session)), isEmpty);
+    expect(controller.globalReservationConfirmed, isTrue);
+    expect(controller.error, contains('Se conservó el carrito anterior'));
+    expect(submissions, isEmpty);
   });
 
   testWidgets('screen confirms a sale using the receipt without owner writes', (
@@ -310,8 +501,10 @@ void main() {
   });
 
   testWidgets(
-    'reopening a pending screen freezes the cart and recovers the same request',
+    'reopening a pending screen recovers the same reserved checkout request',
     (tester) async {
+      controller.dispose();
+      controller = newController(globalReservationsEnabled: true);
       await openCart(tester);
       loseResponse = true;
       await tester.tap(find.text('COBRAR \$10.00'));
@@ -328,7 +521,7 @@ void main() {
       );
       await tester.pumpWidget(const SizedBox.shrink());
       controller.dispose();
-      controller = newController();
+      controller = newController(globalReservationsEnabled: true);
       await tester.runAsync(controller.load);
       expect(catalogCalls, 1);
       expect(controller.pending, isTrue);
@@ -348,6 +541,8 @@ void main() {
       expect(submissions, hasLength(2));
       expect(submissions.first, submissions.last);
       expect(submissions.last['p_request_id'], request!.requestId);
+      expect(reservedCheckoutRequests, hasLength(2));
+      expect(reservedCheckoutRequests.first, reservedCheckoutRequests.last);
       expect(await tester.runAsync(() => cache.cart(session)), isEmpty);
       expect(
         await tester.runAsync(() => database.query('sales_history')),

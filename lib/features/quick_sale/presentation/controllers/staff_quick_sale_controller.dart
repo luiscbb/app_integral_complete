@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:developer';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/services/sync_session.dart';
@@ -10,6 +12,7 @@ import '../../../auth/domain/staff_access.dart';
 import '../../../sales/domain/entities/sale_item_entity.dart';
 import '../../data/staff_quick_sale_checkout.dart';
 import '../../data/staff_quick_sale_outbox.dart';
+import '../../data/staff_quick_sale_stock_reservation.dart';
 import '../../data/staff_sale_cache.dart';
 import '../../data/staff_sale_catalog_repository.dart';
 import '../../domain/entities/staff_sale_product.dart';
@@ -29,6 +32,9 @@ class StaffQuickSaleController extends ChangeNotifier {
     required this.client,
     required this.cache,
     required this.captureSession,
+    this.globalReservationsEnabled = const bool.fromEnvironment(
+      'STAFF_QUICK_SALE_GLOBAL_RESERVATIONS',
+    ),
   }) {
     _authChanges = client.auth.onAuthStateChange.listen((event) {
       if (_scope != null &&
@@ -47,12 +53,15 @@ class StaffQuickSaleController extends ChangeNotifier {
   final SupabaseClient client;
   final StaffSaleCache cache;
   final SyncSession Function() captureSession;
+  final bool globalReservationsEnabled;
   late final StreamSubscription<AuthState> _authChanges;
   SyncSession? _scope;
   bool _disposed = false;
   bool _busy = false;
   bool _ready = false;
   bool _pending = false;
+  bool _globalReservationConfirmed = false;
+  bool _stockReservationRejected = false;
   String? _error;
   List<StaffSaleProduct> _products = [];
   Map<int, int> _cart = {};
@@ -63,6 +72,9 @@ class StaffQuickSaleController extends ChangeNotifier {
   bool get busy => _busy;
   bool get ready => _ready;
   bool get pending => _pending;
+  bool get canCheckout =>
+      !globalReservationsEnabled || _globalReservationConfirmed;
+  bool get globalReservationConfirmed => _globalReservationConfirmed;
   String? get error => _error;
   List<StaffSaleProduct> get products => List.unmodifiable(_products);
   Map<int, int> get cart => Map.unmodifiable(_cart);
@@ -120,19 +132,63 @@ class StaffQuickSaleController extends ChangeNotifier {
     _ready = true;
   }
 
-  Future<void> load() => _run(() async {
+  Future<void> load({bool forceReservationRetry = false}) => _run(() async {
     _ready = false;
     final session = _capture();
     await _authorize(session);
     final pending = await _outbox.pending(session);
     if (pending == null) {
-      final products = await StaffSaleCatalogRepository(
-        client,
-        cache.requireSession,
-      ).load(session);
-      await cache.replaceCatalog(session, products);
+      try {
+        final products = await StaffSaleCatalogRepository(
+          client,
+          cache.requireSession,
+        ).load(session);
+        await cache.replaceCatalog(session, products);
+      } on Exception catch (error) {
+        if (!_isTransportError(error) || !globalReservationsEnabled) rethrow;
+        final localProducts = await cache.catalog(session);
+        if (localProducts.isEmpty) rethrow;
+      }
     }
     await _readLocal(session);
+    if (!globalReservationsEnabled) return;
+    if (pending != null) {
+      _globalReservationConfirmed = false;
+      return;
+    }
+    if (_stockReservationRejected && !forceReservationRetry) return;
+    try {
+      await _syncGlobalReservation(session);
+      _stockReservationRejected = false;
+      _error = null;
+    } on Exception catch (error, stack) {
+      if (_isStockReservationRejection(error)) {
+        _stockReservationRejected = true;
+        _globalReservationConfirmed = false;
+        _error =
+            'El servidor rechazó la reserva por existencias. Revisa el carrito '
+            'y actualiza para volver a validar.';
+        log(
+          'Reserva global de Venta rápida rechazada',
+          name: 'StaffQuickSale',
+          error: error,
+          stackTrace: stack,
+        );
+      } else if (_isTransportError(error)) {
+        _globalReservationConfirmed = false;
+        _error =
+            'Carrito provisional sin reserva global confirmada. No se puede cobrar '
+            'hasta validar existencias con conexión.';
+        log(
+          'No se pudo confirmar la reserva global de Venta rápida',
+          name: 'StaffQuickSale',
+          error: error,
+          stackTrace: stack,
+        );
+      } else {
+        rethrow;
+      }
+    }
   });
 
   Future<void> setQuantity(int productId, int quantity) => _run(() async {
@@ -141,6 +197,9 @@ class StaffQuickSaleController extends ChangeNotifier {
     }
     final session = _capture();
     await _authorize(session);
+    final previousCart = Map<int, int>.of(_cart);
+    final previousProducts = _products;
+    final previouslyConfirmed = _globalReservationConfirmed;
     final product =
         _products.where((product) => product.id == productId).single;
     if (quantity > (_cart[productId] ?? 0) && !product.isActive) {
@@ -154,6 +213,46 @@ class StaffQuickSaleController extends ChangeNotifier {
     }
     await cache.saveCart(session, updated);
     await _readLocal(session);
+    if (!globalReservationsEnabled) return;
+    try {
+      await _syncGlobalReservation(session);
+      _stockReservationRejected = false;
+      _error = null;
+    } on Exception catch (error, stack) {
+      if (_isStockReservationRejection(error)) {
+        await cache.saveCart(session, previousCart);
+        _cart = previousCart;
+        _products = previousProducts;
+        _globalReservationConfirmed = previouslyConfirmed;
+        _stockReservationRejected = true;
+        _error =
+            'No hay existencias globales suficientes para ese cambio. '
+            'Se conservó el carrito anterior.';
+        log(
+          'Cambio de reserva global de Venta rápida rechazado',
+          name: 'StaffQuickSale',
+          error: error,
+          stackTrace: stack,
+        );
+      } else if (_isTransportError(error)) {
+        _globalReservationConfirmed = false;
+        _error =
+            'Carrito provisional guardado en este teléfono; la reserva global '
+            'no se confirmó. No se puede cobrar sin conexión.';
+        log(
+          'Cambio de carrito guardado como provisional',
+          name: 'StaffQuickSale',
+          error: error,
+          stackTrace: stack,
+        );
+      } else {
+        await cache.saveCart(session, previousCart);
+        _cart = previousCart;
+        _products = previousProducts;
+        _globalReservationConfirmed = previouslyConfirmed;
+        rethrow;
+      }
+    }
   });
 
   Future<void> checkout({
@@ -165,6 +264,7 @@ class StaffQuickSaleController extends ChangeNotifier {
     if (!_ready ||
         _pending ||
         _cart.isEmpty ||
+        !canCheckout ||
         total != expectedTotal ||
         !mapEquals(_cart, expectedCart)) {
       throw StateError(
@@ -191,7 +291,11 @@ class StaffQuickSaleController extends ChangeNotifier {
         ),
       );
     }
-    final id = await StaffQuickSaleCheckout(client, _outbox).checkout(
+    final id = await StaffQuickSaleCheckout(
+      client,
+      _outbox,
+      useGlobalReservations: globalReservationsEnabled,
+    ).checkout(
       session: session,
       saleDate: DateTime.now().toIso8601String(),
       paymentMethod: paymentMethod,
@@ -209,7 +313,11 @@ class StaffQuickSaleController extends ChangeNotifier {
     _receipt = null;
     _confirmedSaleId = null;
     final session = _capture();
-    final id = await StaffQuickSaleCheckout(client, _outbox).recover(session);
+    final id = await StaffQuickSaleCheckout(
+      client,
+      _outbox,
+      useGlobalReservations: globalReservationsEnabled,
+    ).recover(session);
     if (id == null) {
       throw StateError('No hay una venta pendiente para recuperar.');
     }
@@ -260,6 +368,48 @@ class StaffQuickSaleController extends ChangeNotifier {
               .toList(),
     );
   }
+
+  Future<void> _syncGlobalReservation(SyncSession session) async {
+    final reservationId = await cache.reservationId(session);
+    final requestedItems = [
+      for (final entry in _cart.entries)
+        {'product_id': entry.key, 'quantity': entry.value},
+    ];
+    final reservation = StaffQuickSaleStockReservation(
+      client,
+      cache.requireSession,
+    );
+    await reservation.replace(
+      session: session,
+      reservationId: reservationId,
+      items: requestedItems,
+    );
+    final resources = await reservation.snapshot(
+      session: session,
+      reservationId: reservationId,
+    );
+    _products = [
+      for (final product in _products)
+        if (product.parentId == null && !product.isPromo && product.isActive)
+          if (resources[product.id] case final resource?)
+            product.withInventoryStock(resource.availableQuantity)
+          else
+            throw const FormatException(
+              'Falta una existencia base en la instantánea global.',
+            )
+        else
+          product,
+    ];
+    _globalReservationConfirmed = true;
+  }
+
+  bool _isTransportError(Object error) =>
+      error is SocketException ||
+      error is TimeoutException ||
+      error is http.ClientException;
+
+  bool _isStockReservationRejection(Object error) =>
+      error is PostgrestException && error.code == 'PST04';
 
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;

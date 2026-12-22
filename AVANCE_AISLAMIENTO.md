@@ -1,5 +1,39 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Continuación: cableado de Venta rápida integrada
+
+- La pantalla principal `QuickSalePage(staffIntegration: true)` ya usa el estado
+  del controlador para deshabilitar COBRAR mientras la reserva global no esté
+  confirmada, el controlador esté ocupado o exista una venta pendiente. Un
+  carrito provisional muestra el error y ofrece reintentar la reserva.
+- Si se pierde la respuesta de un cobro, la pantalla conserva el carrito
+  bloqueado y ofrece RECUPERAR; la recuperación reutiliza la solicitud pendiente
+  y no inicia otro cobro.
+- Se añadió cobertura de widget a la pantalla integrada para el bloqueo y el
+  reintento de la reserva; la prueba de respuesta perdida ahora recorre el RPC
+  de checkout reservado y confirma que la recuperación repite la misma solicitud
+  después de que el primer cobro ya liberó la reserva.
+- Verificación local: análisis Dart sin problemas; pasaron las pruebas de
+  `staff_quick_sale_page_test.dart`, `staff_quick_sale_outbox_test.dart`,
+  `staff_sale_cache_test.dart`, `staff_quick_sale_stock_checkout_test.cjs` y
+  `staff_global_stock_test.cjs`; formato y `git diff --check` sin cambios
+  pendientes.
+- Sigue siendo preparación local: no se desplegó SQL, no se cambió el flag
+  predeterminado apagado, no se instaló APK ni se modificó la cuenta/propuesta
+  remota. No activar en los teléfonos todavía.
+- **PostgreSQL aislado:** no se pudo correr la prueba de concurrencia real. No
+  hay un `STAFF_POSTGRES_DB_CONTAINER` configurado, el Docker Engine no está
+  disponible y tampoco hay `psql`/servicio PostgreSQL local. La prueba PGlite
+  sí pasó y verifica idempotencia tras liberar la reserva, atomicidad,
+  discrepancia de carrito y permisos `authenticated`/`anon`; las pruebas
+  existentes de stock comprueban el vencimiento a 15 minutos. Esto no equivale
+  a validar PostgreSQL real.
+- **Siguiente paso:** cuando el motor de Docker esté disponible, ejecutar
+  `test\staff_global_stock_postgres_concurrency_test.cjs` y añadir/verificar en
+  PostgreSQL aislado el rechazo de checkout con reserva vencida. Después
+  revisar el diff completo antes de cualquier autorización de despliegue o
+  instalación.
+
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 
 - **Validación retomada en teléfonos:** el usuario conectó y desbloqueó ambos;
@@ -14,16 +48,30 @@
 - **Bandeja de revisión remota:** en ambos dispositivos el icono de Revisión
   manual mostró la misma propuesta, base 2 y propuesta 3. La propuesta no se
   aplicó, reenvió ni descartó. No se agregaron consumos ni se realizó un cobro.
-- **Límite pendiente:** esto confirma que la revisión remota y el refresco de la
-  cuenta funcionan en ambos teléfonos. No confirma si el borrador temporal
-  local de A60L sobrevivió a la instalación anterior; no inferirlo a partir de
-  la fila remota, que sigue en `review_required` en el servidor. Mantener la
-  cuenta sin cambios y no cobrar mientras la propuesta siga solo para revisión.
+- **Borrador local de A60L — inspección de solo lectura:** con el teléfono
+  conectado y sin reinstalar ni alterar la app, se leyó una copia temporal de
+  la única base SQLite del ámbito activo. La tabla
+  `staff_personal_account_change_outbox` existe, pero no tiene filas en ningún
+  estado. Por tanto, actualmente no queda un borrador local persistido que se
+  pueda recuperar desde A60L. No se puede atribuir con certeza cuándo se perdió.
+  La propuesta remota base 2/propuesta 3 sigue intacta y visible en ambos
+  dispositivos; no inferir que el outbox local existe a partir de ella.
+- **Resultado de validación:** el refresco de la cuenta y la consulta de la
+  revisión remota funcionan en ambos teléfonos; la cuenta muestra 4 unidades en
+  consumo y 16 disponibles. El outbox local de A60L está vacío. No recrear el
+  borrador, no crear otro conflicto y no cobrar mientras la propuesta remota
+  permanezca solo para revisión.
 - **Pausa web:** el usuario no pudo acceder desde web. No se usó el navegador
   como sustituto ni se validó ese canal; la prueba se completó en los teléfonos.
-- **Siguiente paso:** decidir si esta lectura conjunta cierra la validación
-  solicitada o si se debe inspeccionar por separado el borrador local de A60L.
-  No crear otro conflicto para probarlo y no aplicar ni descartar la propuesta.
+- **Decisión del usuario (21/12/26):** no realizar una nueva prueba; mantener
+  intacta la revisión remota actual. No hay un borrador local de A60L que
+  recuperar; no crear otro conflicto para sustituirlo ni aplicar o descartar
+  automáticamente la propuesta. La cuenta vigente sigue con 4 unidades en
+  consumo y 16 disponibles.
+- **Prevención para futuras actualizaciones:** no usar un flujo de instalación
+  que desinstale la app. Antes de actualizar, respaldar los datos necesarios y
+  comprobar que la firma del APK sea compatible; usar `adb install -r` y
+  detenerse si falla, sin desinstalar como alternativa.
 - **Servidor y piloto actuales:** con autorización del usuario se concedió
   `EXECUTE` a `authenticated` para `staff_personal_account_checkpoint`,
   `staff_personal_save_versioned`, `staff_personal_checkout_versioned` y

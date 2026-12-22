@@ -163,7 +163,10 @@ class _StaffQuickSalePageState extends State<StaffQuickSalePage>
           if (controller != null)
             IconButton(
               tooltip: 'Actualizar',
-              onPressed: controller.busy ? null : controller.load,
+              onPressed:
+                  controller.busy
+                      ? null
+                      : () => controller.load(forceReservationRetry: true),
               icon: const Icon(Icons.refresh),
             ),
         ],
@@ -185,7 +188,12 @@ class _StaffQuickSalePageState extends State<StaffQuickSalePage>
                       content: Text(controller.error!),
                       actions: [
                         TextButton(
-                          onPressed: controller.busy ? null : controller.load,
+                          onPressed:
+                              controller.busy
+                                  ? null
+                                  : () => controller.load(
+                                    forceReservationRetry: true,
+                                  ),
                           child: const Text('REINTENTAR'),
                         ),
                       ],
@@ -232,6 +240,7 @@ class _StaffQuickSalePageState extends State<StaffQuickSalePage>
                         onPressed:
                             controller.busy ||
                                     controller.pending ||
+                                    !controller.canCheckout ||
                                     controller.cart.isEmpty
                                 ? null
                                 : () => _pay(controller),

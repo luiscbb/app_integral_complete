@@ -23,9 +23,14 @@ import '../../data/staff_sale_cache.dart';
 import '../controllers/staff_quick_sale_controller.dart';
 
 class QuickSalePage extends StatefulWidget {
-  const QuickSalePage({super.key, this.staffIntegration = false});
+  const QuickSalePage({
+    super.key,
+    this.staffIntegration = false,
+    this.staffController,
+  });
 
   final bool staffIntegration;
+  final StaffQuickSaleController? staffController;
 
   @override
   State<QuickSalePage> createState() => _QuickSalePageState();
@@ -53,12 +58,19 @@ class _QuickSalePageState extends State<QuickSalePage> {
   bool _productRefreshRequestedWhileRunning = false;
   RealtimeChannel? _tablesChannel;
   StaffQuickSaleController? _staffController;
+  bool _ownsStaffController = false;
 
   @override
   void initState() {
     super.initState();
     if (widget.staffIntegration) {
-      unawaited(_openStaff());
+      if (widget.staffController != null) {
+        _staffController = widget.staffController;
+        _staffController!.addListener(_syncStaff);
+        unawaited(_loadStaff());
+      } else {
+        unawaited(_openStaff());
+      }
     } else {
       _load();
     }
@@ -85,7 +97,7 @@ class _QuickSalePageState extends State<QuickSalePage> {
     _productRefreshDebounce?.cancel();
     _productChangesSubscription?.cancel();
     _tablesChannel?.unsubscribe();
-    if (widget.staffIntegration) _staffController?.dispose();
+    if (_ownsStaffController) _staffController?.dispose();
     super.dispose();
   }
 
@@ -103,9 +115,9 @@ class _QuickSalePageState extends State<QuickSalePage> {
         captureSession: guard.capture,
       );
       _staffController = controller;
+      _ownsStaffController = true;
       controller.addListener(_syncStaff);
-      await controller.load();
-      _syncStaff();
+      await _loadStaff();
     } on Exception catch (error, stack) {
       log(
         'No se pudo abrir Venta rápida de personal',
@@ -121,9 +133,20 @@ class _QuickSalePageState extends State<QuickSalePage> {
     }
   }
 
+  Future<void> _loadStaff() async {
+    await _staffController?.load();
+    _syncStaff();
+  }
+
   void _syncStaff() {
     final controller = _staffController;
-    if (controller == null || !controller.ready || !mounted) return;
+    if (controller == null || !mounted) return;
+    if (!controller.ready) {
+      setState(() {
+        _isLoading = controller.busy && controller.error == null;
+      });
+      return;
+    }
     final products = controller.products
         .map(
           (item) => ProductEntity(
@@ -239,6 +262,27 @@ class _QuickSalePageState extends State<QuickSalePage> {
       });
       _filter();
     }
+  }
+
+  Future<void> _retryStaffReservation() async {
+    final controller = _staffController;
+    if (controller == null) return;
+    if (controller.pending) {
+      await controller.recover();
+    } else {
+      await controller.load(forceReservationRetry: true);
+    }
+    _syncStaff();
+  }
+
+  bool get _staffCanCheckout {
+    final controller = _staffController;
+    return !widget.staffIntegration ||
+        (controller != null &&
+            controller.ready &&
+            !controller.busy &&
+            !controller.pending &&
+            controller.canCheckout);
   }
 
   Future<void> _refreshProductsFromRealtime() async {
@@ -401,6 +445,20 @@ class _QuickSalePageState extends State<QuickSalePage> {
   }
 
   Future<void> _checkout() async {
+    if (!_staffCanCheckout) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _staffController?.error ??
+                  'No se puede cobrar hasta confirmar la reserva global.',
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
     if (_cart.isEmpty) return;
 
     // Mostrar resumen del carrito en BottomSheet
@@ -804,159 +862,188 @@ class _QuickSalePageState extends State<QuickSalePage> {
           ),
         ],
       ),
-      body:
-          _isLoading
-              ? const Center(child: CircularProgressIndicator())
-              : _filtered.isEmpty
-              ? EmptyState(
-                message: 'No hay productos',
-                icon: Icons.inventory_2_outlined,
-              )
-              : _isGrid
-              ? GridView.builder(
-                padding: const EdgeInsets.all(10),
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 190,
-                  mainAxisSpacing: 12,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 0.95,
+      body: Column(
+        children: [
+          if (widget.staffIntegration && _staffController?.error != null)
+            MaterialBanner(
+              content: Text(_staffController!.error!),
+              actions: [
+                TextButton(
+                  onPressed:
+                      _staffController!.busy ? null : _retryStaffReservation,
+                  child: Text(
+                    _staffController!.pending ? 'RECUPERAR' : 'REINTENTAR',
+                  ),
                 ),
-                itemCount: _filtered.length,
-                itemBuilder: (_, i) {
-                  final p = _filtered[i];
-                  final q = _cart[p.id] ?? 0;
-                  final stockRestante = _availableStock(p);
-                  final isBlocked = !_allowNegativeStock && stockRestante <= 0;
-                  return GestureDetector(
-                    onTap: isBlocked ? null : () => _add(p),
-                    child: Opacity(
-                      opacity: isBlocked ? 0.35 : 1,
-                      child: ProductSaleCard(
-                        product: p.copyWith(stock: stockRestante),
-                        quantity: q,
-                        onAdd: isBlocked ? () {} : () => _add(p),
-                        onRemove: () => _remove(p.id!),
-                        showButtons: true,
-                        stockIsSaleUnits: p.parentId != null,
-                        allowOutOfStock: _allowNegativeStock,
-                      ),
-                    ),
-                  );
-                },
-              )
-              : ListView.builder(
-                padding: const EdgeInsets.all(10),
-                itemCount: _filtered.length,
-                itemBuilder: (_, i) {
-                  final p = _filtered[i];
-                  final q = _cart[p.id] ?? 0;
-                  final avail = _availableStock(p);
-                  final isBlocked = !_allowNegativeStock && avail <= 0;
-                  final stockColor =
-                      avail <= 0
-                          ? Colors.red
-                          : avail <= 5
-                          ? Colors.orange
-                          : Colors.green;
-                  return Opacity(
-                    opacity: isBlocked ? 0.35 : 1,
-                    child: Card(
-                      child: ListTile(
-                        leading: SizedBox(
-                          width: 44,
-                          height: 44,
-                          child: SmartImage(
-                            imagePath: p.imagePath,
-                            borderRadius: BorderRadius.circular(8),
-                            placeholderIcon: Icons.inventory_2,
+              ],
+            ),
+          Expanded(
+            child:
+                _isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _filtered.isEmpty
+                    ? EmptyState(
+                      message: 'No hay productos',
+                      icon: Icons.inventory_2_outlined,
+                    )
+                    : _isGrid
+                    ? GridView.builder(
+                      padding: const EdgeInsets.all(10),
+                      gridDelegate:
+                          const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 190,
+                            mainAxisSpacing: 12,
+                            crossAxisSpacing: 12,
+                            childAspectRatio: 0.95,
                           ),
-                        ),
-                        title: Text(
-                          p.name,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        subtitle: Row(
-                          children: [
-                            Text(
-                              '\$${p.price.toStringAsFixed(2)}  ',
-                              style: const TextStyle(
-                                color: Colors.white54,
-                                fontSize: 12,
-                              ),
+                      itemCount: _filtered.length,
+                      itemBuilder: (_, i) {
+                        final p = _filtered[i];
+                        final q = _cart[p.id] ?? 0;
+                        final stockRestante = _availableStock(p);
+                        final isBlocked =
+                            !_allowNegativeStock && stockRestante <= 0;
+                        return GestureDetector(
+                          onTap: isBlocked ? null : () => _add(p),
+                          child: Opacity(
+                            opacity: isBlocked ? 0.35 : 1,
+                            child: ProductSaleCard(
+                              product: p.copyWith(stock: stockRestante),
+                              quantity: q,
+                              onAdd: isBlocked ? () {} : () => _add(p),
+                              onRemove: () => _remove(p.id!),
+                              showButtons: true,
+                              stockIsSaleUnits: p.parentId != null,
+                              allowOutOfStock: _allowNegativeStock,
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: stockColor.withValues(alpha: 0.15),
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(
-                                  color: stockColor.withValues(alpha: 0.5),
+                          ),
+                        );
+                      },
+                    )
+                    : ListView.builder(
+                      padding: const EdgeInsets.all(10),
+                      itemCount: _filtered.length,
+                      itemBuilder: (_, i) {
+                        final p = _filtered[i];
+                        final q = _cart[p.id] ?? 0;
+                        final avail = _availableStock(p);
+                        final isBlocked = !_allowNegativeStock && avail <= 0;
+                        final stockColor =
+                            avail <= 0
+                                ? Colors.red
+                                : avail <= 5
+                                ? Colors.orange
+                                : Colors.green;
+                        return Opacity(
+                          opacity: isBlocked ? 0.35 : 1,
+                          child: Card(
+                            child: ListTile(
+                              leading: SizedBox(
+                                width: 44,
+                                height: 44,
+                                child: SmartImage(
+                                  imagePath: p.imagePath,
+                                  borderRadius: BorderRadius.circular(8),
+                                  placeholderIcon: Icons.inventory_2,
                                 ),
                               ),
-                              child: Text(
-                                p.stock <= 0
-                                    ? 'AGOTADO'
-                                    : '${avail.toInt()} pz',
-                                style: TextStyle(
-                                  color: stockColor,
-                                  fontSize: 11,
+                              title: Text(
+                                p.name,
+                                style: const TextStyle(
+                                  color: Colors.white,
                                   fontWeight: FontWeight.bold,
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                        trailing:
-                            q > 0
-                                ? Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                      icon: const Icon(
-                                        Icons.remove_circle,
-                                        color: Colors.white38,
-                                        size: 20,
-                                      ),
-                                      onPressed: () => _remove(p.id!),
+                              subtitle: Row(
+                                children: [
+                                  Text(
+                                    '\$${p.price.toStringAsFixed(2)}  ',
+                                    style: const TextStyle(
+                                      color: Colors.white54,
+                                      fontSize: 12,
                                     ),
-                                    Text(
-                                      '$q',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      icon: Icon(
-                                        Icons.add_circle,
-                                        color:
-                                            isBlocked
-                                                ? Colors.white12
-                                                : primary,
-                                        size: 20,
-                                      ),
-                                      onPressed:
-                                          isBlocked ? null : () => _add(p),
-                                    ),
-                                  ],
-                                )
-                                : IconButton(
-                                  icon: Icon(
-                                    Icons.add_circle,
-                                    color: isBlocked ? Colors.white12 : primary,
                                   ),
-                                  onPressed: isBlocked ? null : () => _add(p),
-                                ),
-                      ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: stockColor.withValues(alpha: 0.15),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(
+                                        color: stockColor.withValues(
+                                          alpha: 0.5,
+                                        ),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      p.stock <= 0
+                                          ? 'AGOTADO'
+                                          : '${avail.toInt()} pz',
+                                      style: TextStyle(
+                                        color: stockColor,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              trailing:
+                                  q > 0
+                                      ? Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          IconButton(
+                                            icon: const Icon(
+                                              Icons.remove_circle,
+                                              color: Colors.white38,
+                                              size: 20,
+                                            ),
+                                            onPressed: () => _remove(p.id!),
+                                          ),
+                                          Text(
+                                            '$q',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                          IconButton(
+                                            icon: Icon(
+                                              Icons.add_circle,
+                                              color:
+                                                  isBlocked
+                                                      ? Colors.white12
+                                                      : primary,
+                                              size: 20,
+                                            ),
+                                            onPressed:
+                                                isBlocked
+                                                    ? null
+                                                    : () => _add(p),
+                                          ),
+                                        ],
+                                      )
+                                      : IconButton(
+                                        icon: Icon(
+                                          Icons.add_circle,
+                                          color:
+                                              isBlocked
+                                                  ? Colors.white12
+                                                  : primary,
+                                        ),
+                                        onPressed:
+                                            isBlocked ? null : () => _add(p),
+                                      ),
+                            ),
+                          ),
+                        );
+                      },
                     ),
-                  );
-                },
-              ),
+          ),
+        ],
+      ),
       bottomNavigationBar: AnimatedContainer(
         duration: const Duration(milliseconds: 280),
         height: _cartCount > 0 ? 76 : 0,
@@ -974,7 +1061,7 @@ class _QuickSalePageState extends State<QuickSalePage> {
                         borderRadius: BorderRadius.circular(14),
                       ),
                     ),
-                    onPressed: _checkout,
+                    onPressed: _staffCanCheckout ? _checkout : null,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [

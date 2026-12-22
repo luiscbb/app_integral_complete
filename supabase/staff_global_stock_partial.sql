@@ -838,4 +838,117 @@ revoke all on function public.staff_quick_sale_stock_reserve(uuid,text,jsonb)
 grant execute on function public.staff_quick_sale_stock_reserve(uuid,text,jsonb)
     to authenticated;
 
+create or replace function public.staff_quick_sale_checkout_reserved(
+    p_reservation_id uuid,
+    p_request_id uuid,
+    p_billar_id text,
+    p_sale_type text,
+    p_sale_date text,
+    p_payment_method text,
+    p_total double precision,
+    p_paid double precision,
+    p_items jsonb
+)
+returns bigint language plpgsql security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+declare
+    actor uuid := auth.uid();
+    reservation public.staff_quick_sale_stock_reservations%rowtype;
+    requested_items jsonb;
+    reserved_items jsonb;
+    sale_id bigint;
+begin
+    if actor is null or p_reservation_id is null or p_request_id is null
+       or p_billar_id is null or btrim(p_billar_id) = ''
+       or jsonb_typeof(p_items) is distinct from 'array'
+       or jsonb_array_length(p_items) > 200 then
+        raise exception 'El cobro de venta rápida no es válido.'
+            using errcode = '22023';
+    end if;
+    perform pg_advisory_xact_lock(hashtext(p_billar_id));
+
+    if exists (
+        select 1 from public.staff_sale_requests request
+        where request.billar_id = p_billar_id
+          and request.request_id = p_request_id
+          and request.completed
+    ) then
+        sale_id := public.record_staff_sale(
+            p_request_id, p_billar_id, 'quick_sale', p_sale_type, p_sale_date,
+            p_payment_method, p_total, p_paid, null, p_items
+        );
+        delete from public.staff_quick_sale_stock_reservations
+        where reservation_id = p_reservation_id
+          and billar_id = p_billar_id and actor_id = actor;
+        return sale_id;
+    end if;
+
+    if not (
+        public.has_billar_role(p_billar_id, array['admin']::text[])
+        or public.has_staff_module_access(p_billar_id, 'quick_sale')
+    ) then
+        raise exception 'Sin permiso para cobrar venta rápida.'
+            using errcode = '42501';
+    end if;
+
+    select * into reservation
+    from public.staff_quick_sale_stock_reservations
+    where reservation_id = p_reservation_id and billar_id = p_billar_id
+    for update;
+    if not found or reservation.actor_id is distinct from actor
+       or reservation.expires_at <= clock_timestamp() then
+        raise exception 'La reserva de venta rápida venció o requiere revisión.'
+            using errcode = 'PST01';
+    end if;
+
+    select coalesce(jsonb_agg(jsonb_build_object(
+        'product_id', line.product_id, 'quantity', line.quantity
+    ) order by line.product_id), '[]'::jsonb)
+    into requested_items
+    from (
+        select (item.value ->> 'product_id')::bigint as product_id,
+               sum((item.value ->> 'quantity')::double precision) as quantity
+        from jsonb_array_elements(p_items) item(value)
+        group by (item.value ->> 'product_id')::bigint
+    ) line;
+    select coalesce(jsonb_agg(jsonb_build_object(
+        'product_id', line.product_id, 'quantity', line.quantity
+    ) order by line.product_id), '[]'::jsonb)
+    into reserved_items
+    from (
+        select (item.value ->> 'product_id')::bigint as product_id,
+               sum((item.value ->> 'quantity')::double precision) as quantity
+        from jsonb_array_elements(reservation.items) item(value)
+        group by (item.value ->> 'product_id')::bigint
+    ) line;
+    if reserved_items is distinct from requested_items then
+        raise exception 'El carrito no coincide con la reserva global.'
+            using errcode = 'PST02';
+    end if;
+
+    perform public.staff_stock_assert_reserved_checkout(
+        p_billar_id, reservation.items
+    );
+    sale_id := public.record_staff_sale(
+        p_request_id, p_billar_id, 'quick_sale', p_sale_type, p_sale_date,
+        p_payment_method, p_total, p_paid, null, p_items
+    );
+    delete from public.staff_quick_sale_stock_reservations
+    where reservation_id = p_reservation_id
+      and billar_id = p_billar_id and actor_id = actor;
+    if not found then
+        raise exception 'La reserva de venta rápida cambió durante el cobro.'
+            using errcode = 'PST02';
+    end if;
+    return sale_id;
+end;
+$$;
+revoke all on function public.staff_quick_sale_checkout_reserved(
+    uuid,uuid,text,text,text,text,double precision,double precision,jsonb
+) from public, anon, authenticated;
+grant execute on function public.staff_quick_sale_checkout_reserved(
+    uuid,uuid,text,text,text,text,double precision,double precision,jsonb
+) to authenticated;
+
 commit;
