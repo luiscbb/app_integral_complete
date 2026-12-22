@@ -21,18 +21,22 @@
 - Sigue siendo preparación local: no se desplegó SQL, no se cambió el flag
   predeterminado apagado, no se instaló APK ni se modificó la cuenta/propuesta
   remota. No activar en los teléfonos todavía.
-- **PostgreSQL aislado:** no se pudo correr la prueba de concurrencia real. No
-  hay un `STAFF_POSTGRES_DB_CONTAINER` configurado, el Docker Engine no está
-  disponible y tampoco hay `psql`/servicio PostgreSQL local. La prueba PGlite
-  sí pasó y verifica idempotencia tras liberar la reserva, atomicidad,
-  discrepancia de carrito y permisos `authenticated`/`anon`; las pruebas
-  existentes de stock comprueban el vencimiento a 15 minutos. Esto no equivale
-  a validar PostgreSQL real.
-- **Siguiente paso:** cuando el motor de Docker esté disponible, ejecutar
-  `test\staff_global_stock_postgres_concurrency_test.cjs` y añadir/verificar en
-  PostgreSQL aislado el rechazo de checkout con reserva vencida. Después
-  revisar el diff completo antes de cualquier autorización de despliegue o
-  instalación.
+- **Entorno acordado para validar SQL:** usar directamente el proyecto Supabase
+  compartido que el usuario emplea para pruebas. Aunque el proyecto aparece
+  etiquetado como `production`, el usuario confirmó que aún no contiene datos
+  de operación real y autorizó usar datos ficticios. Docker no es requisito;
+  solo se había considerado como alternativa para una prueba aislada de
+  concurrencia.
+- La verificación PGlite pasó y cubre idempotencia tras liberar la reserva,
+  atomicidad, discrepancia de carrito, permisos `authenticated`/`anon` y el
+  vencimiento a 15 minutos en las pruebas existentes. Esto no sustituye la
+  validación pendiente en el proyecto compartido. El SQL nuevo de Venta rápida
+  aún no se ha aplicado allí.
+- **Siguiente paso:** comparar primero las funciones y permisos ya instalados
+  en el proyecto compartido con `staff_global_stock_partial.sql`; después
+  validar allí el cobro idempotente y el rechazo de una reserva vencida, con
+  datos de prueba y la bandera de la app apagada. No esperar a que Docker esté
+  disponible ni instalar APK en este paso.
 
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 
