@@ -42,10 +42,11 @@
   visual validada. Si el siguiente trabajo es sobre esa pantalla, primero
   precisar el comportamiento esperado y probar únicamente lo que se cambie.
 - Para retomar sin repetir: **“Continúa desde el Punto de reanudación de
-  AVANCE_AISLAMIENTO.md y el commit más reciente. No repitas las 12 pruebas ni
-  reinstales la APK. Conserva los permisos actuales; revisa primero el estado
-  del árbol y trabaja en `initial_setup_page.dart` solo si esa sigue siendo mi
-  tarea.”**
+  AVANCE_AISLAMIENTO.md y el commit más reciente. No repitas las pruebas
+  visuales aprobadas ni reinstales la APK si no cambió ese código. Conserva
+  los permisos actuales; revisa primero el estado del árbol. Si mi tarea sigue
+  siendo `initial_setup_page.dart`, ejecuta solo las pruebas focalizadas de esa
+  pantalla.”**
 
 ## Continuación: cableado de Venta rápida integrada
 
