@@ -68,9 +68,11 @@
   `--dart-define=STAFF_PILOT_ENABLED=true` y
   `--dart-define=STAFF_QUICK_SALE_GLOBAL_RESERVATIONS=true`, junto con la
   configuración local `.env`. El APK quedó en
-  `build/app/outputs/flutter-apk/app-debug.apk`; no se instaló ni se abrió en
-  ningún teléfono y no se ejecutaron ventas. El valor predeterminado del flag
-  en el código sigue siendo `false`.
+  `build/app/outputs/flutter-apk/app-debug.apk`. Tras autorización, se instaló
+  como actualización en **M2004J19C** (`adb install -r`); el SHA-256 del APK
+  instalado coincide con el generado. No se instaló en A60L ni se ejecutaron
+  ventas. La pantalla del teléfono aún no está verificada visualmente. El valor
+  predeterminado del flag en el código sigue siendo `false`.
 - Para compilar fue necesario asignar desde `android/build.gradle.kts` el
   `namespace` que declara el manifiesto del módulo legado
   `blue_thermal_printer`. También se quitaron atributos de solo lectura
@@ -78,10 +80,9 @@
   avisos existentes de Gradle 8.14, AGP 8.11.1 y Kotlin 2.2.20; no se
   actualizaron dependencias.
 - La instalación de la RPC no habilita por sí sola la ruta de Venta rápida.
-  **Siguiente paso:** pedir autorización antes de instalar el APK como
-  actualización en un teléfono. Primero limitar la revisión a iniciar la app
-  como Mesero y consultar la pantalla; no agregar consumos, reenviar propuestas
-  ni cobrar. No hace falta repetir las pruebas SQL ya aprobadas.
+  **Siguiente paso:** confirmar en M2004J19C que la app abre como Mesero sin
+  error y consultar la pantalla. No agregar consumos, reenviar propuestas ni
+  cobrar. No hace falta repetir las pruebas SQL ya aprobadas.
 
 ## Estado más reciente: refresco tras conflicto de Cuenta personal
 
