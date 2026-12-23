@@ -37,13 +37,13 @@
   consumo ni cobrar. No se verificó directamente la versión de SQLite.
   También confirmó que las tarjetas comparadas en Mesas, Comandas y Cuenta
   personal se ven iguales.
-- Siguiente paso: solicitar autorización para actualizar M2004J19C con la APK
-  piloto sin desinstalar y comparar Venta rápida con los demás módulos, sin
-  agregar productos, reenviar propuestas ni cobrar. No cambiar permisos ni
-  repetir la instalación o las comprobaciones aprobadas de A60L.
-- M2004J19C conserva la APK anterior de SHA-256
-  `F7986AC75BC3DBDE712E3F8A092002926E730E5935E4F527171E36B8B35627DD`.
-  Hay cambios ajenos preexistentes en `.vscode/settings.json`,
+- Tras autorización se actualizó también M2004J19C sin desinstalar; la huella
+  instalada coincide con la APK piloto y se abrió la app. No se verificó
+  directamente la versión de SQLite.
+- Siguiente paso: comparar Venta rápida con los demás módulos, sin agregar
+  productos, reenviar propuestas ni cobrar. No cambiar permisos ni repetir las
+  instalaciones o comprobaciones aprobadas.
+- Hay cambios ajenos preexistentes en `.vscode/settings.json`,
   `assets/desktop_icons/` y `supabase/.temp/`; no incluirlos en el commit.
 
 ## Validación de reserva de Venta rápida en M2004J19C
