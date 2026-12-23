@@ -52,6 +52,19 @@
   predeterminada de Encargado incluye cobro y vista de todas las mesas, pero no
   consumo. Falta confirmar los permisos efectivos de esta cuenta concreta;
   las plantillas no prueban qué permisos tiene. No se cambiaron permisos.
+- Revisión adicional de ambos puntos: el catálogo también puede cargarse con
+  permiso de Venta rápida mediante la RPC existente, pero la pantalla debe
+  mantener bloqueados tanto los botones como el toque de la tarjeta si falta
+  permiso de consumo. La autorización y el cálculo de stock deben respetar el
+  contexto y los permisos efectivos; no se ha implementado este cambio.
+- El cobro de personal ya prepara una instantánea del servidor y una solicitud
+  persistente recuperable, y admite una mesa solo con tiempo si su total es
+  positivo. Sin embargo, el emisor actual llama a `staff_table_checkout`, no
+  a la envoltura experimental `staff_table_checkout_reserved`, que coordina
+  las reservas globales y no está habilitada para la aplicación. No basta con
+  mostrar el botón: antes hay que verificar la ruta remota y completar esa
+  coordinación, sin cobrar ni desplegar SQL por esta revisión. La confirmación
+  debe ser en línea y un cobro incierto debe conservarse para recuperación.
 - Siguiente paso: integrar de forma segura el cobro autorizado y su recuperación
   en la pantalla original; revisar cómo mostrar el catálogo sin conceder la
   acción de consumir. Verificar los permisos efectivos antes de atribuirles el
