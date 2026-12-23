@@ -369,7 +369,7 @@ class DatabaseHelper {
     final path = await _databasePath(filePath);
     return await openDatabase(
       path,
-      version: 68,
+      version: 69,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
       singleInstance: singleInstance,
@@ -377,6 +377,9 @@ class DatabaseHelper {
   }
 
   Future<void> _upgradeDB(Database db, int oldV, int newV) async {
+    if (oldV < 69) {
+      await _createStaffTableStockCache(db);
+    }
     if (oldV < 67) {
       await _createStaffPersonalVersionedOutbox(db);
     }
@@ -1067,7 +1070,11 @@ class DatabaseHelper {
     }
     if (oldV < 65) {
       await _createStaffTableServiceDrafts(db);
-      if (!await _hasColumn(db, 'staff_table_service_consumptions', 'stock_rejected')) {
+      if (!await _hasColumn(
+        db,
+        'staff_table_service_consumptions',
+        'stock_rejected',
+      )) {
         await db.execute(
           'ALTER TABLE staff_table_service_consumptions ADD COLUMN stock_rejected INTEGER NOT NULL DEFAULT 0 CHECK (stock_rejected IN (0, 1))',
         );
@@ -1530,6 +1537,20 @@ class DatabaseHelper {
     ''');
   }
 
+  Future<void> _createStaffTableStockCache(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS staff_table_stock_cache (
+        actor_id TEXT NOT NULL,
+        billar_id TEXT NOT NULL,
+        context TEXT NOT NULL,
+        context_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        fetched_at TEXT NOT NULL,
+        PRIMARY KEY (actor_id, billar_id, context, context_id)
+      )
+    ''');
+  }
+
   Future<void> _createStaffTableLateAdjustmentOutbox(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS staff_table_late_adjustment_outbox (
@@ -1562,6 +1583,7 @@ class DatabaseHelper {
     await _createStaffTableServiceDrafts(db);
     await _createStaffTableCheckoutOutbox(db);
     await _createStaffTableVisibilityCache(db);
+    await _createStaffTableStockCache(db);
     await _createStaffTableLateAdjustmentOutbox(db);
     await _createPendingCashRequests(db);
     await _createPendingStaffRequests(db);

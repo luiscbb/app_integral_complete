@@ -423,6 +423,15 @@ Solo después de confirmar el diagnóstico de instalación:
    flutter build apk --debug --no-pub --dart-define=STAFF_PILOT_ENABLED=true
    ```
 
+   La disponibilidad global de Mesas y Comandas para personal está en un
+   piloto separado, desactivado por defecto: `STAFF_TABLE_GLOBAL_STOCK=true`.
+   Requiere que el proyecto Supabase tenga instalada la RPC
+   `staff_stock_context_snapshot`. Con ella activa, la pantalla permite
+   actualizar las existencias; sin conexión muestra la última referencia
+   confirmada para ese servicio y avisa que puede estar desactualizada. Si no
+   existe una referencia, muestra `SIN DATO` y mantiene los consumos offline
+   pendientes de validación.
+
    Instalar únicamente como actualización autorizada, sin desinstalar ni
    borrar datos. Sin el flag, la gestión y el acceso de personal siguen cerrados.
    En VS Code, el perfil **App Integral (Supabase)** de

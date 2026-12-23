@@ -45,4 +45,36 @@ void main() {
     expect(tester.widget<IconButton>(removeButton).onPressed, isNull);
     expect(tester.getRect(addButton).overlaps(imageWithControls), isTrue);
   });
+
+  testWidgets('unknown stock is labelled and does not disable adding', (
+    tester,
+  ) async {
+    var additions = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 170,
+            height: 190,
+            child: ProductSaleCard(
+              product: const ProductEntity(
+                id: 1,
+                name: 'COCA',
+                price: 10,
+                stock: 0,
+              ),
+              quantity: 0,
+              showButtons: true,
+              stockKnown: false,
+              onAdd: () => additions++,
+              onRemove: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('SIN DATO'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.add_circle));
+    expect(additions, 1);
+  });
 }

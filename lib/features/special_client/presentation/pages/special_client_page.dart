@@ -1833,13 +1833,7 @@ class _SpecialClientPageState extends State<SpecialClientPage> {
                             )
                             : GridView.builder(
                               padding: const EdgeInsets.all(10),
-                              gridDelegate:
-                                  const SliverGridDelegateWithMaxCrossAxisExtent(
-                                    maxCrossAxisExtent: 190,
-                                    mainAxisSpacing: 10,
-                                    crossAxisSpacing: 10,
-                                    childAspectRatio: 0.9,
-                                  ),
+                              gridDelegate: ProductSaleCard.gridDelegate,
                               itemCount: products.length,
                               itemBuilder: (context, index) {
                                 final product = products[index];

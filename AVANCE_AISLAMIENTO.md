@@ -1,5 +1,94 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Punto de reanudación actualizado: stock global y tarjetas
+
+- Base de trabajo: commit `fe3246e`. Se implementó localmente la consulta de
+  disponibilidad global para Mesas y Comandas de personal, con la RPC existente
+  `staff_stock_context_snapshot`. La bandera `STAFF_TABLE_GLOBAL_STOCK` está
+  desactivada por defecto. No se cambiaron permisos ni datos remotos.
+- Se excluye la reserva del servicio actual en la instantánea del servidor y
+  se descuentan sus consumos locales una sola vez. Las presentaciones y
+  promociones usan sus requisitos de productos base. La actualización manual
+  no se ejecuta durante una apertura o consumo en curso.
+- Sin conexión se muestra la última instantánea confirmada para el mismo actor,
+  negocio y contexto, con aviso. Si no existe, o la apertura está pendiente
+  de confirmación, se muestra `SIN DATO` y se mantienen los consumos offline;
+  la sincronización debe validarlos. La caché requiere la migración local
+  SQLite 68 a 69.
+- Venta rápida conserva la reserva temporal de 15 minutos. Los cuatro módulos
+  comparten la geometría y el componente de tarjetas; se conservan permisos y
+  reglas particulares. El código aún no se ha validado en los teléfonos.
+- Validación local: análisis Dart sin errores; 16 pruebas focalizadas con el
+  piloto activado y 2 con el piloto desactivado; además pasó la prueba del
+  flujo de personal con apertura pendiente y actualización concurrente. Se
+  confirmó en Supabase real, mediante consulta de solo lectura, la existencia
+  de la RPC y su concesión a `authenticated`. No se usó Docker.
+- Se compiló la APK debug piloto con `STAFF_PILOT_ENABLED=true`,
+  `STAFF_QUICK_SALE_GLOBAL_RESERVATIONS=true` y
+  `STAFF_TABLE_GLOBAL_STOCK=true`. Archivo
+  `build/app/outputs/flutter-apk/app-debug.apk`, SHA-256
+  `9C528C2F3E22C8734A701C4035F9F88443CA00BF764DB23B7E9EB0682F327E2D`.
+  La compilación advirtió sobre futuras incompatibilidades de Gradle, AGP y
+  Kotlin; no se actualizaron dependencias.
+- Siguiente paso: solicitar autorización explícita antes de actualizar A60L
+  sin desinstalar con la APK piloto. La actualización migra la base
+  local a la versión 69. Comprobar como Mesero en Mesa 9 si `Prueba` muestra
+  16 disponibles (si los datos reales no han cambiado), sin agregar consumo,
+  reenviar propuestas ni cobrar. Comparar las tarjetas; no cambiar permisos.
+- Los dos teléfonos conservan la APK anterior de SHA-256
+  `F7986AC75BC3DBDE712E3F8A092002926E730E5935E4F527171E36B8B35627DD`.
+  Hay cambios ajenos preexistentes en `.vscode/settings.json`,
+  `assets/desktop_icons/` y `supabase/.temp/`; no incluirlos en el commit.
+
+## Validación de reserva de Venta rápida en M2004J19C
+
+- El usuario eligió conservar la reserva temporal del carrito de Venta rápida
+  después de comparar ese comportamiento con validar existencias solo al cobrar.
+  No se modificaron permisos ni código.
+- Se abrieron inicialmente las aplicaciones en ambos teléfonos sin reinstalar.
+  En M2004J19C el usuario entró a Venta rápida como Encargado.
+- Después, a solicitud y con autorización del usuario, se actualizó A60L con
+  `adb install -r`, sin desinstalar. Su APK instalado coincide con el SHA-256
+  `F7986AC75BC3DBDE712E3F8A092002926E730E5935E4F527171E36B8B35627DD`;
+  la app se abrió. Falta que el usuario confirme la pantalla e ingrese como el
+  Mesero que ya consultó la cuenta de prueba.
+- Producto `Prueba`: la pantalla mostraba 16 disponibles y el carrito vacío.
+  Con autorización se agregó una pieza: el usuario observó 1 en carrito, 15
+  disponibles, ningún aviso y COBRAR habilitado, indicador de confirmación de
+  la app. No se pulsó COBRAR.
+- Con autorización se retiró la pieza: desapareció COBRAR y el usuario observó
+  16 disponibles, sin aviso. Una consulta remota de solo lectura posterior
+  encontró una coincidencia activa llamada `Prueba`, stock físico 20 y ninguna
+  reserva activa de Venta rápida para ese producto. No se verificó la reserva
+  directamente en el servidor mientras la pieza estaba en el carrito.
+- Se intentó consultar el desglose de reservas por módulo, pero la cuenta de
+  consulta recibió `permission denied` en `staff_stock_reservation_lines`.
+  No se alteraron concesiones ni datos para resolverlo.
+- Ya con A60L actualizado, el usuario consultó la cuenta personal de prueba:
+  muestra 4 unidades de `Prueba` en consumo y 16 disponibles, sin aviso. Una
+  consulta remota de solo lectura confirmó una cuenta con 4 unidades del mismo
+  producto. Esto coincide con las 20 unidades físicas y las 16 disponibles;
+  no se agregaron ni modificaron consumos en Cuenta personal.
+- Una consulta directa y de solo lectura encontró cero unidades de ese producto
+  en mesas ocupadas de propietario y servicios de personal activos o en
+  conflicto. Por tanto, este caso no valida todavía cómo se refleja un consumo
+  nuevo de mesa o comanda. No se creó ninguno.
+- Para preparar esa validación el usuario abrió Mesa 9 de prueba como Mesero:
+  no tenía unidades de `Prueba`, pero la tarjeta mostraba 20 disponibles en
+  lugar de las 16 observadas en Venta rápida y Cuenta personal. No se agregó
+  consumo a la mesa. El código de la ruta de personal calcula el catálogo
+  con reservas vacías y después resta solo el consumo de la mesa; por tanto,
+  no incorpora las 4 unidades de Cuenta personal en esa visualización.
+  El usuario autorizó corregirlo. Sin conexión eligió mostrar la última
+  disponibilidad global confirmada con aviso de posible desactualización,
+  manteniendo los consumos offline. La corrección se implementó después de esta
+  observación; ver el punto de reanudación actualizado. No modificar permisos
+  ni concluir que la comprobación del servidor al agregar falle o funcione sin
+  probarla.
+- Corrección de la indicación previa: un consumo de personal confirmado en
+  mesa no se puede retirar desde la pantalla. No se agregó ninguno a Mesa 9;
+  no proponer una prueba suponiendo que puede deshacerse de esa manera.
+
 ## Ajuste visual final de Venta rápida
 
 - En la revisión `ef76020`, el usuario confirmó que los botones aparecían solo
@@ -21,9 +110,10 @@
   instalado coincide. El usuario confirmó que la imagen conserva el tamaño
   esperado y que los controles de Cuenta personal aparecen deshabilitados. Eso
   respeta el permiso de consumo; no se cambió ningún permiso, no se agregó
-  producto ni se cobró. A60L no se ha tocado.
+  producto ni se cobró. En ese momento A60L aún no se había actualizado; ver
+  la validación posterior al inicio.
 
-## Punto de reanudación
+## Punto de reanudación anterior (histórico)
 
 - Base publicada: `cc4441d` (`master`, sincronizada con `origin/master`).
   La implementación visual está en `3dfba97`.
@@ -36,7 +126,8 @@
   El usuario confirmó la imagen con el tamaño esperado y eligió mantener los
   permisos actuales; Cuenta personal muestra los controles deshabilitados por
   falta de permiso de consumo. No modificar permisos sin nueva autorización.
-- A60L no se actualizó; no se agregaron productos, consumos ni cobros.
+- Hasta este punto histórico no se había actualizado A60L; ver la validación
+  más reciente al inicio para su actualización autorizada.
 - `lib/features/config/presentation/pages/initial_setup_page.dart` fue señalado
   en la solicitud, pero no tiene cambios pendientes ni forma parte de la fase
   visual validada. Si el siguiente trabajo es sobre esa pantalla, primero

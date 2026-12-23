@@ -69,18 +69,45 @@ class StaffQuickSaleStockReservation {
     if (!_isUuid(reservationId)) {
       throw ArgumentError.value(reservationId, 'reservationId');
     }
+    return snapshotForContext(
+      session: session,
+      context: 'quick_sale',
+      contextId: reservationId,
+    );
+  }
+
+  Future<Map<int, StaffQuickSaleStockResource>> snapshotForContext({
+    required SyncSession session,
+    required String context,
+    required String? contextId,
+    bool allowOverdrawn = false,
+  }) async {
+    if ((context == 'all' && contextId != null) ||
+        (context != 'all' &&
+            (context != 'quick_sale' && context != 'table_service' ||
+                contextId == null ||
+                !_isUuid(contextId)))) {
+      throw ArgumentError('El contexto de existencias no es válido.');
+    }
     requireSession(session);
     final response = await client
         .rpc(
           'staff_stock_context_snapshot',
           params: {
             'requested_billar_id': session.billarId,
-            'requested_context': 'quick_sale',
-            'requested_context_id': reservationId,
+            'requested_context': context,
+            'requested_context_id': contextId,
           },
         )
         .setHeader('Authorization', 'Bearer ${session.token}');
     requireSession(session);
+    return parseSnapshot(response, allowOverdrawn: allowOverdrawn);
+  }
+
+  static Map<int, StaffQuickSaleStockResource> parseSnapshot(
+    Object? response, {
+    bool allowOverdrawn = false,
+  }) {
     if (response is! List) {
       throw const FormatException(
         'La instantánea global de existencias no es válida.',
@@ -100,11 +127,11 @@ class StaffQuickSaleStockReservation {
           productId <= 0 ||
           physicalStock is! num ||
           !physicalStock.isFinite ||
-          physicalStock < 0 ||
+          (!allowOverdrawn && physicalStock < 0) ||
           reservedQuantity is! num ||
           !reservedQuantity.isFinite ||
           reservedQuantity < 0 ||
-          reservedQuantity > physicalStock ||
+          (!allowOverdrawn && reservedQuantity > physicalStock) ||
           resources.containsKey(productId)) {
         throw const FormatException(
           'La instantánea global de existencias no es válida.',

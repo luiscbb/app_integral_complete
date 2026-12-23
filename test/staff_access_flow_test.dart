@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -74,6 +75,10 @@ void main() {
       var enableIntegration = true;
       var edgeCalls = 0;
       var catalogCalls = 0;
+      var stockSnapshotCalls = 0;
+      var stockOffline = false;
+      var stockReserved = 4;
+      final stockSnapshotContexts = <String>[];
       var catalogRejected = false;
       var catalogProducts = <Map<String, dynamic>>[];
       var membershipCalls = 0;
@@ -96,6 +101,7 @@ void main() {
       var reportCalls = 0;
       var serviceOpenCalls = 0;
       var serviceConsumptionCalls = 0;
+      Completer<void>? holdTableConsumption;
       var rejectTableConsumption = false;
       var cancellationResponse = 'confirmed';
       var conflictListCalls = 0;
@@ -227,6 +233,22 @@ void main() {
           }
           data = catalogProducts;
         } else if (request.url.path ==
+            '/rest/v1/rpc/staff_stock_context_snapshot') {
+          if (stockOffline) throw const SocketException('sin conexión');
+          stockSnapshotCalls++;
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          expectSync(body['requested_billar_id'], 'A');
+          stockSnapshotContexts.add(body['requested_context'] as String);
+          data = [
+            for (final product in catalogProducts)
+              if (product['parent_id'] == null && product['is_promo'] == 0)
+                {
+                  'product_id': product['id'],
+                  'physical_stock': product['inventory_stock'],
+                  'reserved_quantity': product['id'] == 42 ? stockReserved : 0,
+                },
+          ];
+        } else if (request.url.path ==
             '/rest/v1/rpc/staff_table_visible_tables') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           expectSync(body['requested_billar_id'], 'A');
@@ -345,6 +367,7 @@ void main() {
         } else if (request.url.path ==
             '/rest/v1/rpc/staff_table_add_consumption') {
           serviceConsumptionCalls++;
+          if (holdTableConsumption case final hold?) await hold.future;
           if (rejectTableConsumption) {
             return http.Response(
               jsonEncode({'code': 'PST04', 'message': 'Stock insuficiente'}),
@@ -783,8 +806,29 @@ void main() {
         await tester.tap(find.text('Mesa de personal'));
         await waitFor(() => find.text('INICIAR TIEMPO').evaluate().isNotEmpty);
         await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
-        expect(find.text('8 DISP.'), findsOneWidget);
-        expect(find.text('2 DISP.'), findsOneWidget);
+        const globalTableStock = bool.fromEnvironment(
+          'STAFF_TABLE_GLOBAL_STOCK',
+        );
+        expect(
+          find.text(globalTableStock ? '4 DISP.' : '8 DISP.'),
+          findsOneWidget,
+        );
+        expect(
+          find.text(globalTableStock ? '1 DISP.' : '2 DISP.'),
+          findsOneWidget,
+        );
+        final productGrid = tester.widget<GridView>(
+          find.ancestor(
+            of: find.text('AGUA CATÁLOGO'),
+            matching: find.byType(GridView),
+          ),
+        );
+        final productGridDelegate =
+            productGrid.gridDelegate
+                as SliverGridDelegateWithMaxCrossAxisExtent;
+        expect(productGridDelegate.maxCrossAxisExtent, 190);
+        expect(productGridDelegate.childAspectRatio, 0.9);
+        if (globalTableStock) expect(stockSnapshotCalls, greaterThan(0));
         await tester.tap(find.text('CANCELAR'));
         await tester.pumpAndSettle();
         await waitFor(
@@ -800,6 +844,41 @@ void main() {
         rejectTableConsumption = true;
         await tester.runAsync(() async {
           final table = (await tableAdapter.load()).single;
+          if (globalTableStock) {
+            final online = await tableAdapter.stockForTable(table);
+            expect(online.reservedOthers[42], 4);
+            stockOffline = true;
+            final cached = await tableAdapter.stockForTable(table);
+            expect(cached.stockKnown, isTrue);
+            expect(cached.reservedOthers[42], 4);
+            expect(
+              tableAdapter.tableStockMessage,
+              contains('puede haber cambiado'),
+            );
+            final unknown = await tableAdapter.stockForTable({
+              ...table,
+              'service_id': '10000000-0000-4000-8000-000000000099',
+              'service_state': 'active',
+            });
+            expect(unknown.stockKnown, isFalse);
+            expect(
+              tableAdapter.tableStockMessage,
+              contains('sin disponibilidad'),
+            );
+            stockOffline = false;
+            final beforePending = stockSnapshotCalls;
+            final pending = await tableAdapter.stockForTable({
+              ...table,
+              'service_id': '10000000-0000-4000-8000-000000000099',
+              'service_state': 'pending',
+            });
+            expect(pending.stockKnown, isFalse);
+            expect(stockSnapshotCalls, beforePending);
+            expect(
+              tableAdapter.tableStockMessage,
+              contains('Apertura pendiente'),
+            );
+          }
           final result = await tableAdapter.addConsumption(
             table,
             tableAdapter.products.first,
@@ -871,13 +950,114 @@ void main() {
         activeServiceId = '';
         activeServiceOpenedAt = '';
         serviceItems = [];
+        if (globalTableStock) {
+          activeServiceId = '10000000-0000-4000-8000-000000000017';
+          activeServiceOpenedAt = DateTime.now().toUtc().toIso8601String();
+          serviceItems = [
+            {
+              'request_id': '20000000-0000-4000-8000-000000000017',
+              'productId': 42,
+              'productName': 'AGUA CATÁLOGO',
+              'price': 10.0,
+              'quantity': 1.0,
+              'recorded_at': '2026-11-22T12:01:00.000Z',
+            },
+            {
+              'request_id': '20000000-0000-4000-8000-000000000018',
+              'productId': 42,
+              'productName': 'AGUA CATÁLOGO',
+              'price': 10.0,
+              'quantity': 1.0,
+              'recorded_at': '2026-11-22T12:01:00.000Z',
+            },
+          ];
+          await waitFor(() {
+            final refresh = find.ancestor(
+              of: find.byIcon(Icons.refresh),
+              matching: find.byType(IconButton),
+            );
+            return refresh.evaluate().length == 1 &&
+                tester.widget<IconButton>(refresh).onPressed != null;
+          });
+          final callsBefore = catalogCalls;
+          await tester.tap(find.byIcon(Icons.refresh));
+          await waitFor(() => catalogCalls > callsBefore);
+          await waitFor(() {
+            final cards = find.byType(TableStatusCard);
+            return cards.evaluate().isNotEmpty &&
+                tester.widget<TableStatusCard>(cards).isOccupied &&
+                tester.widget<TableStatusCard>(cards).consumption == 20;
+          });
+          await tester.tap(find.text('Mesa de personal'));
+          await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
+          expect(stockSnapshotContexts.last, 'table_service');
+          final card = find.ancestor(
+            of: find.text('AGUA CATÁLOGO'),
+            matching: find.byType(ProductSaleCard),
+          );
+          expect(tester.widget<ProductSaleCard>(card).quantity, 2);
+          expect(tester.widget<ProductSaleCard>(card).product.stock, 2);
+          expect(find.text('2 DISP.'), findsOneWidget);
+          stockReserved = 5;
+          await tester.tap(find.byTooltip('Actualizar existencias'));
+          await waitFor(
+            () => tester.widget<ProductSaleCard>(card).product.stock == 1,
+          );
+          expect(find.text('1 DISP.'), findsOneWidget);
+          stockReserved = 4;
+          activeServiceId = '';
+          activeServiceOpenedAt = '';
+          serviceItems = [];
+          navigator.currentState!.pop();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          await waitFor(() {
+            final refresh = find.ancestor(
+              of: find.byIcon(Icons.refresh),
+              matching: find.byType(IconButton),
+            );
+            return refresh.evaluate().length == 1 &&
+                tester.widget<IconButton>(refresh).onPressed != null;
+          });
+          await tester.runAsync(() async {
+            final localDb = await DatabaseHelper.instance.database;
+            await localDb.delete('staff_table_service_consumptions');
+            await localDb.delete('staff_table_service_drafts');
+          });
+          await tester.tap(find.byIcon(Icons.refresh));
+          await waitFor(() {
+            final cards = find.byType(TableStatusCard);
+            final refresh = find.ancestor(
+              of: find.byIcon(Icons.refresh),
+              matching: find.byType(IconButton),
+            );
+            return cards.evaluate().isNotEmpty &&
+                !tester.widget<TableStatusCard>(cards).isOccupied &&
+                refresh.evaluate().length == 1 &&
+                tester.widget<IconButton>(refresh).onPressed != null;
+          });
+        }
         rejectTableConsumption = true;
+        await waitFor(() {
+          final refresh = find.ancestor(
+            of: find.byIcon(Icons.refresh),
+            matching: find.byType(IconButton),
+          );
+          return refresh.evaluate().length == 1 &&
+              tester.widget<IconButton>(refresh).onPressed != null;
+        });
         final refreshCount = catalogCalls;
         await tester.tap(find.byIcon(Icons.refresh));
         await waitFor(() => catalogCalls > refreshCount);
-        await waitFor(
-          () => find.text('Mesa de personal').evaluate().isNotEmpty,
-        );
+        await waitFor(() {
+          final refresh = find.ancestor(
+            of: find.byIcon(Icons.refresh),
+            matching: find.byType(IconButton),
+          );
+          return find.text('Mesa de personal').evaluate().isNotEmpty &&
+              refresh.evaluate().length == 1 &&
+              tester.widget<IconButton>(refresh).onPressed != null;
+        });
         await tester.tap(find.text('Mesa de personal'));
         await waitFor(() => find.text('INICIAR TIEMPO').evaluate().isNotEmpty);
         await tester.tap(find.text('INICIAR TIEMPO'));
@@ -887,12 +1067,26 @@ void main() {
           of: find.text('AGUA CATÁLOGO'),
           matching: find.byType(ProductSaleCard),
         );
+        if (globalTableStock) holdTableConsumption = Completer<void>();
+        final consumptionCallsBeforeTap = serviceConsumptionCalls;
         await tester.tap(
           find.descendant(
             of: waterCard,
             matching: find.byIcon(Icons.add_circle),
           ),
         );
+        if (globalTableStock) {
+          await waitFor(
+            () => serviceConsumptionCalls > consumptionCallsBeforeTap,
+          );
+          final refresh = find.ancestor(
+            of: find.byTooltip('Actualizar existencias'),
+            matching: find.byType(IconButton),
+          );
+          expect(tester.widget<IconButton>(refresh).onPressed, isNull);
+          holdTableConsumption!.complete();
+          holdTableConsumption = null;
+        }
         await waitFor(() => find.textContaining('PST04').evaluate().isNotEmpty);
         expect(tester.takeException(), isNull);
         cancellationResponse = 'cancelled';
@@ -956,8 +1150,14 @@ void main() {
         expect(catalogCalls, catalogCallsBeforeRetry + 1);
         await tester.tap(find.text('Comanda libre'));
         await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
-        expect(find.text('8 DISP.'), findsOneWidget);
-        expect(find.text('2 DISP.'), findsOneWidget);
+        expect(
+          find.text(globalTableStock ? '4 DISP.' : '8 DISP.'),
+          findsOneWidget,
+        );
+        expect(
+          find.text(globalTableStock ? '1 DISP.' : '2 DISP.'),
+          findsOneWidget,
+        );
         expect(find.text('COBRAR'), findsNothing);
         navigator.currentState!.pop();
         await tester.pumpAndSettle();

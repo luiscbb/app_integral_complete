@@ -26,7 +26,11 @@ class BilliardTablesPage extends StatefulWidget {
   final String tableType;
   final StaffTableAdminAdapter? staffAdapter;
 
-  const BilliardTablesPage({super.key, this.tableType = 'Billar', this.staffAdapter});
+  const BilliardTablesPage({
+    super.key,
+    this.tableType = 'Billar',
+    this.staffAdapter,
+  });
 
   @override
   State<BilliardTablesPage> createState() => _BilliardTablesPageState();
@@ -99,7 +103,8 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _loadError = 'No se pudieron cargar las comandas. Intenta actualizar.';
+          _loadError =
+              'No se pudieron cargar las comandas. Intenta actualizar.';
         });
       }
       return;
@@ -128,7 +133,8 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
       debugPrint('[BilliardTablesPage] Error sincronizando mesas: $e\n$st');
       if (mounted) {
         setState(() {
-          _loadError = 'No se pudo actualizar desde la nube. Mostrando datos guardados.';
+          _loadError =
+              'No se pudo actualizar desde la nube. Mostrando datos guardados.';
         });
       }
     } finally {
@@ -151,20 +157,28 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
           table: 'billiard_tables',
           callback: (payload) async {
             final changedRecord =
-                payload.newRecord.isNotEmpty ? payload.newRecord : payload.oldRecord;
+                payload.newRecord.isNotEmpty
+                    ? payload.newRecord
+                    : payload.oldRecord;
             if (changedRecord.isEmpty) return;
             // Filtrar manualmente por billar_id (Realtime no permite filtros simples aquí).
             final recordBillarId = changedRecord['billar_id']?.toString();
             if (recordBillarId != billarId) {
-              debugPrint('[BilliardTablesPage] Cambio descartado (otro billar)');
+              debugPrint(
+                '[BilliardTablesPage] Cambio descartado (otro billar)',
+              );
               return;
             }
-            debugPrint('[BilliardTablesPage] Realtime cambio en billiard_tables: $changedRecord');
+            debugPrint(
+              '[BilliardTablesPage] Realtime cambio en billiard_tables: $changedRecord',
+            );
             await _reloadFromCloud();
           },
         )
         .subscribe((status, [error]) {
-          debugPrint('[BilliardTablesPage] Realtime status: $status error: $error');
+          debugPrint(
+            '[BilliardTablesPage] Realtime status: $status error: $error',
+          );
         });
   }
 
@@ -177,7 +191,8 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
         title: Text(
           isComanda ? 'COMANDAS' : 'MESAS DE BILLAR',
           style: TextStyle(
-            color: isComanda ? const Color(0xFFE91E63) : const Color(0xFF1E88E5),
+            color:
+                isComanda ? const Color(0xFFE91E63) : const Color(0xFF1E88E5),
             fontWeight: FontWeight.bold,
           ),
         ),
@@ -201,7 +216,10 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
                         'con cambios pendientes de revisión. Los datos locales '
                         'se conservaron; no se pueden cobrar aquí.',
                       ),
-                      leading: const Icon(Icons.warning_amber, color: Colors.orange),
+                      leading: const Icon(
+                        Icons.warning_amber,
+                        color: Colors.orange,
+                      ),
                       actions: [
                         TextButton(
                           onPressed: () => _load(refreshCloud: true),
@@ -227,7 +245,10 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
                   if (widget.staffAdapter?.catalogMessage case final message?)
                     MaterialBanner(
                       content: Text(message),
-                      leading: const Icon(Icons.warning_amber, color: Colors.orange),
+                      leading: const Icon(
+                        Icons.warning_amber,
+                        color: Colors.orange,
+                      ),
                       actions: [
                         TextButton(
                           onPressed:
@@ -245,7 +266,10 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
                   if (_loadError != null)
                     MaterialBanner(
                       content: Text(_loadError!),
-                      leading: const Icon(Icons.cloud_off, color: Colors.orange),
+                      leading: const Icon(
+                        Icons.cloud_off,
+                        color: Colors.orange,
+                      ),
                       actions: [
                         TextButton(
                           onPressed: () => _load(refreshCloud: true),
@@ -261,29 +285,40 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
                                   isComanda
                                       ? 'No hay comandas configuradas.\nAgrégalas en Ajustes > Billar/Comanda'
                                       : 'No hay mesas configuradas.\nConfigúralas en Ajustes > Billar',
-                              icon: isComanda ? Icons.restaurant_menu : Icons.table_bar,
+                              icon:
+                                  isComanda
+                                      ? Icons.restaurant_menu
+                                      : Icons.table_bar,
                             )
                             : GridView.builder(
                               padding: const EdgeInsets.all(16),
-                              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                                maxCrossAxisExtent: 200,
-                                mainAxisSpacing: 16,
-                                crossAxisSpacing: 16,
-                                childAspectRatio: 0.88,
-                              ),
+                              gridDelegate:
+                                  const SliverGridDelegateWithMaxCrossAxisExtent(
+                                    maxCrossAxisExtent: 200,
+                                    mainAxisSpacing: 16,
+                                    crossAxisSpacing: 16,
+                                    childAspectRatio: 0.88,
+                                  ),
                               itemCount: _tables.length,
                               itemBuilder: (_, i) {
                                 final t = _tables[i];
-                                final isOccupied = (t['is_occupied'] as num?)?.toInt() == 1;
-                                final rawOrders = t['orders']?.toString() ?? '[]';
+                                final isOccupied =
+                                    (t['is_occupied'] as num?)?.toInt() == 1;
+                                final rawOrders =
+                                    t['orders']?.toString() ?? '[]';
                                 final orders = jsonDecode(rawOrders) as List;
                                 final consumo = orders.fold<double>(
                                   0,
-                                  (acc, e) => acc + ((e['price'] as num) * (e['quantity'] as num)),
+                                  (acc, e) =>
+                                      acc +
+                                      ((e['price'] as num) *
+                                          (e['quantity'] as num)),
                                 );
                                 final startTime =
                                     t['start_time'] != null
-                                        ? DateTime.tryParse(t['start_time'].toString())
+                                        ? DateTime.tryParse(
+                                          t['start_time'].toString(),
+                                        )
                                         : null;
                                 return TableStatusCard(
                                   name: t['name']?.toString() ?? 'Mesa',
@@ -291,7 +326,8 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
                                   consumption: consumo,
                                   startTime: startTime,
                                   primaryColor: primary,
-                                  style: context.read<ThemeProvider>().cardStyle,
+                                  style:
+                                      context.read<ThemeProvider>().cardStyle,
                                   hasTimer: !isComanda,
                                   onTap: () => _openTable(t),
                                 );
@@ -316,7 +352,11 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
     final saleData = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(
-        builder: (_) => _TableDetailPage(tableData: tableData, staffAdapter: widget.staffAdapter),
+        builder:
+            (_) => _TableDetailPage(
+              tableData: tableData,
+              staffAdapter: widget.staffAdapter,
+            ),
       ),
     );
     if (mounted) {
@@ -360,6 +400,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   List<ProductEntity> _products = [];
   Map<int, Map<int, int>> _promoComponents = {};
   Map<int, double> _reservedOthers = {};
+  bool _staffStockKnown = true;
   bool _isLoading = true;
   bool _isInitializing = false;
   bool _isRecoveringPromo = false;
@@ -373,6 +414,8 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   StreamSubscription<void>? _productChangesSubscription;
   bool _refreshingProductsFromRealtime = false;
   bool _productRefreshRequestedWhileRunning = false;
+  bool _refreshingStaffStock = false;
+  bool _staffStockMutation = false;
   RealtimeChannel? _tablesChannel;
   Duration _elapsed = Duration.zero;
   DateTime? _startTime;
@@ -390,11 +433,11 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   /// como una pieza fantasma en el stock.
   double _quantityInOrder(int? productId) {
     if (productId == null) return 0;
-    final item = _orders.firstWhere(
-      (e) => e.productId == productId,
-      orElse: () => SaleItemEntity(productName: '', price: 0, quantity: 0),
+    return _orders.fold(
+      0.0,
+      (total, item) =>
+          total + (item.productId == productId ? item.quantity : 0),
     );
-    return item.quantity;
   }
 
   @override
@@ -402,13 +445,14 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     super.initState();
     _staffTableData = Map<String, dynamic>.from(widget.tableData);
     if (widget.staffAdapter == null) {
-      _productChangesSubscription = ProductRealtimeService.instance.changes.listen((_) {
-        _productRefreshDebounce?.cancel();
-        _productRefreshDebounce = Timer(
-          const Duration(milliseconds: 250),
-          _refreshProductsFromRealtime,
-        );
-      });
+      _productChangesSubscription = ProductRealtimeService.instance.changes
+          .listen((_) {
+            _productRefreshDebounce?.cancel();
+            _productRefreshDebounce = Timer(
+              const Duration(milliseconds: 250),
+              _refreshProductsFromRealtime,
+            );
+          });
       _subscribeToReservationChanges();
     }
     _init();
@@ -445,7 +489,9 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     try {
       await _loadDetail();
     } catch (error, stackTrace) {
-      debugPrint('[TableDetailPage] Error cargando la mesa: $error\n$stackTrace');
+      debugPrint(
+        '[TableDetailPage] Error cargando la mesa: $error\n$stackTrace',
+      );
       if (mounted) {
         setState(() {
           _isLoading = false;
@@ -461,7 +507,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     if (_isRecoveringPromo) return;
     setState(() => _isRecoveringPromo = true);
     try {
-      final products = await _productRepo.getAll(syncRemote: false, includeArchived: true);
+      final products = await _productRepo.getAll(
+        syncRemote: false,
+        includeArchived: true,
+      );
       final missing = <ProductEntity>[];
       for (final product in products) {
         if (product.isPromo == 1 &&
@@ -472,61 +521,74 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       }
       if (!mounted) return;
       if (missing.isEmpty) {
-        throw StateError('No hay promociones sin componentes en este teléfono.');
+        throw StateError(
+          'No hay promociones sin componentes en este teléfono.',
+        );
       }
       final selected = await showDialog<ProductEntity>(
         context: context,
-        builder: (context) => SimpleDialog(
-          title: const Text('Selecciona la promoción a revisar'),
-          children: [
-            for (final product in missing)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, product),
-                child: Text(product.name),
-              ),
-          ],
-        ),
+        builder:
+            (context) => SimpleDialog(
+              title: const Text('Selecciona la promoción a revisar'),
+              children: [
+                for (final product in missing)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(context, product),
+                    child: Text(product.name),
+                  ),
+              ],
+            ),
       );
       if (selected == null || !mounted) return;
       final preview = await _productRepo.previewPromoRecovery(selected.id!);
       if (!mounted) return;
       final confirmed = await showDialog<bool>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: Text('Revisar ${preview.name}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Pausa la edición de promociones en todos los teléfonos. '
-                  'Confirma que esta composición está completa:',
+        builder:
+            (context) => AlertDialog(
+              title: Text('Revisar ${preview.name}'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Pausa la edición de promociones en todos los teléfonos. '
+                      'Confirma que esta composición está completa:',
+                    ),
+                    const SizedBox(height: 12),
+                    for (final entry in preview.components.entries)
+                      Text(
+                        '${entry.value} x ${preview.componentNames[entry.key]}',
+                      ),
+                  ],
                 ),
-                const SizedBox(height: 12),
-                for (final entry in preview.components.entries)
-                  Text('${entry.value} x ${preview.componentNames[entry.key]}'),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('CANCELAR'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('RESTAURAR EN ESTE TELÉFONO'),
+                ),
               ],
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('CANCELAR')),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('RESTAURAR EN ESTE TELÉFONO'),
-            ),
-          ],
-        ),
       );
       if (confirmed != true || !mounted) return;
       await _productRepo.restorePromoComponents(preview);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Componentes restaurados en este teléfono.')),
+        const SnackBar(
+          content: Text('Componentes restaurados en este teléfono.'),
+        ),
       );
       await _init();
     } catch (error, stackTrace) {
-      debugPrint('[TableDetailPage] Error recuperando promoción: $error\n$stackTrace');
+      debugPrint(
+        '[TableDetailPage] Error recuperando promoción: $error\n$stackTrace',
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('No se pudo restaurar la promoción: $error')),
@@ -564,17 +626,21 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       }
     }
 
-    final prods =
-        widget.staffAdapter != null ? widget.staffAdapter!.products : await _productRepo.getAll();
+    final staffStock = await widget.staffAdapter?.stockForTable(
+      _staffTableData,
+    );
+    final prods = staffStock?.products ?? await _productRepo.getAll();
     final promoComponents =
-        widget.staffAdapter == null
-            ? await _loadPromoComponents(prods)
-            : <int, Map<int, int>>{};
+        staffStock?.promoComponents ?? await _loadPromoComponents(prods);
     final reservedOthers =
-        widget.staffAdapter != null
-            ? <int, double>{}
-            : await _salesRepo.getReservedQuantities(excludeTableId: widget.tableData['id']);
-    if (widget.staffAdapter == null) {
+        staffStock?.reservedOthers ??
+        await _salesRepo.getReservedQuantities(
+          excludeTableId: widget.tableData['id'],
+        );
+    if (widget.staffAdapter == null ||
+        (widget.staffAdapter!.globalStockEnabled &&
+            (staffStock?.stockKnown ?? true) &&
+            prods.isNotEmpty)) {
       _validateDetailStock(prods, promoComponents, reservedOthers);
     }
     if (mounted) {
@@ -582,6 +648,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
         _products = prods;
         _promoComponents = promoComponents;
         _reservedOthers = reservedOthers;
+        _staffStockKnown = staffStock?.stockKnown ?? true;
         _isLoading = false;
       });
       // Solo preguntar si hay tarifa, no hay timer, no hay ordenes, y no hemos preguntado antes
@@ -635,7 +702,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
               schema: 'public',
               table: 'billiard_tables',
               callback: (payload) async {
-                final record = payload.newRecord.isNotEmpty ? payload.newRecord : payload.oldRecord;
+                final record =
+                    payload.newRecord.isNotEmpty
+                        ? payload.newRecord
+                        : payload.oldRecord;
                 if (record['billar_id']?.toString() != billarId ||
                     record['id']?.toString() == currentTableId.toString()) {
                   return;
@@ -682,6 +752,35 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     }
   }
 
+  Future<void> _refreshStaffStock() async {
+    final adapter = widget.staffAdapter;
+    if (adapter == null || _refreshingStaffStock || _staffStockMutation) return;
+    setState(() => _refreshingStaffStock = true);
+    try {
+      final stock = await adapter.stockForTable(_staffTableData);
+      if (!mounted) return;
+      setState(() {
+        _products = stock.products;
+        _promoComponents = stock.promoComponents;
+        _reservedOthers = stock.reservedOthers;
+        _staffStockKnown = stock.stockKnown;
+      });
+    } catch (error, stackTrace) {
+      debugPrint(
+        '[TableDetailPage] Error actualizando existencias: $error\n$stackTrace',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('No se pudieron actualizar las existencias: $error'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _refreshingStaffStock = false);
+    }
+  }
+
   Future<void> _askStartTimer() async {
     if (_isComanda) return;
     await Future.delayed(const Duration(milliseconds: 300));
@@ -692,14 +791,19 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       builder:
           (ctx) => AlertDialog(
             backgroundColor: const Color(0xFF1A1A1A),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
             title: Row(
               children: [
                 const Icon(Icons.timer, color: Colors.orangeAccent, size: 28),
                 const SizedBox(width: 10),
                 Text(
                   widget.tableData['name'] ?? 'Mesa',
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ],
             ),
@@ -714,11 +818,18 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    const Icon(Icons.attach_money, color: Colors.orangeAccent, size: 16),
+                    const Icon(
+                      Icons.attach_money,
+                      color: Colors.orangeAccent,
+                      size: 16,
+                    ),
                     const SizedBox(width: 4),
                     Text(
                       'Tarifa: \$${_prefs.hourlyRate.toStringAsFixed(2)} / hora',
-                      style: const TextStyle(color: Colors.orangeAccent, fontSize: 13),
+                      style: const TextStyle(
+                        color: Colors.orangeAccent,
+                        fontSize: 13,
+                      ),
                     ),
                   ],
                 ),
@@ -738,7 +849,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                         fit: BoxFit.scaleDown,
                         child: Text(
                           'CANCELAR',
-                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                       onPressed: () => Navigator.pop(ctx, false),
@@ -752,12 +866,19 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         visualDensity: VisualDensity.compact,
                       ),
-                      icon: const Icon(Icons.timer, color: Colors.black, size: 18),
+                      icon: const Icon(
+                        Icons.timer,
+                        color: Colors.black,
+                        size: 18,
+                      ),
                       label: const FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
                           'INICIAR TIEMPO',
-                          style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+                          style: TextStyle(
+                            color: Colors.black,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                       onPressed: () => Navigator.pop(ctx, true),
@@ -773,8 +894,20 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       if (adapter == null) {
         await _salesRepo.occupyTable(widget.tableData['id']);
       } else {
-        _staffTableData = await adapter.open(_staffTableData);
+        setState(() => _staffStockMutation = true);
+        try {
+          _staffTableData = await adapter.open(_staffTableData);
+          if (adapter.globalStockEnabled &&
+              _staffTableData['service_state'] == 'pending') {
+            _staffStockKnown = false;
+            adapter.tableStockMessage =
+                StaffTableAdminAdapter.pendingStockMessage;
+          }
+        } finally {
+          if (mounted) setState(() => _staffStockMutation = false);
+        }
       }
+      if (!mounted) return;
       setState(() {
         _startTime =
             adapter == null
@@ -855,7 +988,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       padding: const EdgeInsets.all(1.5),
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        border: Border.all(color: primaryColor.withValues(alpha: 0.5), width: 1.5),
+        border: Border.all(
+          color: primaryColor.withValues(alpha: 0.5),
+          width: 1.5,
+        ),
       ),
       child: CircleAvatar(
         radius: radius,
@@ -863,7 +999,11 @@ class _TableDetailPageState extends State<_TableDetailPage> {
         child:
             hasLogo
                 ? (image == null ? null : ClipOval(child: image))
-                : Icon(Icons.sports_bar_outlined, color: primaryColor, size: radius * 0.9),
+                : Icon(
+                  Icons.sports_bar_outlined,
+                  color: primaryColor,
+                  size: radius * 0.9,
+                ),
       ),
     );
   }
@@ -887,12 +1027,19 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                       child: Text(
                         'CONSUMO',
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: Colors.white54, letterSpacing: 2, fontSize: 11),
+                        style: TextStyle(
+                          color: Colors.white54,
+                          letterSpacing: 2,
+                          fontSize: 11,
+                        ),
                       ),
                     ),
                     Text(
                       '\$${_consumoTotal.toStringAsFixed(2)}',
-                      style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.bold),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ],
                 ),
@@ -903,7 +1050,11 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                     children: [
                       const Text(
                         'TIEMPO',
-                        style: TextStyle(color: Colors.white54, letterSpacing: 2, fontSize: 11),
+                        style: TextStyle(
+                          color: Colors.white54,
+                          letterSpacing: 2,
+                          fontSize: 11,
+                        ),
                       ),
                       Text(
                         '\$${_timeCost.toStringAsFixed(2)}',
@@ -921,7 +1072,11 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                   children: [
                     const Text(
                       'TOTAL',
-                      style: TextStyle(color: Colors.white54, letterSpacing: 2, fontSize: 11),
+                      style: TextStyle(
+                        color: Colors.white54,
+                        letterSpacing: 2,
+                        fontSize: 11,
+                      ),
                     ),
                     Text(
                       '\$${_grandTotal.toStringAsFixed(2)}',
@@ -939,7 +1094,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
           Flexible(
             child:
                 _orders.isEmpty
-                    ? const EmptyState(message: 'Sin productos', icon: Icons.receipt_long_outlined)
+                    ? const EmptyState(
+                      message: 'Sin productos',
+                      icon: Icons.receipt_long_outlined,
+                    )
                     : ListView.builder(
                       padding: const EdgeInsets.all(8),
                       itemCount: _orders.length,
@@ -948,18 +1106,26 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                             dense: true,
                             title: Text(
                               _orders[i].productName,
-                              style: const TextStyle(color: Colors.white, fontSize: 13),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                              ),
                             ),
                             subtitle: Text(
                               '${_orders[i].qtyLabel} x \$${_orders[i].price.toStringAsFixed(2)}',
-                              style: const TextStyle(color: Colors.white38, fontSize: 11),
+                              style: const TextStyle(
+                                color: Colors.white38,
+                                fontSize: 11,
+                              ),
                             ),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Text(
                                   '\$${_orders[i].subtotal.toStringAsFixed(2)}',
-                                  style: const TextStyle(color: Colors.greenAccent),
+                                  style: const TextStyle(
+                                    color: Colors.greenAccent,
+                                  ),
                                 ),
                                 IconButton(
                                   icon: const Icon(
@@ -994,7 +1160,11 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   }
 
   double _availableStock(ProductEntity product) {
-    if (widget.staffAdapter != null) {
+    if (widget.staffAdapter != null && !_staffStockKnown) {
+      return product.stock;
+    }
+    if (widget.staffAdapter != null &&
+        !widget.staffAdapter!.globalStockEnabled) {
       return product.stock - _quantityInOrder(product.id);
     }
     final productsById = {
@@ -1002,11 +1172,18 @@ class _TableDetailPageState extends State<_TableDetailPage> {
         if (item.id != null) item.id!: item,
     };
     final reserved = Map<int, double>.from(_reservedOthers);
+    final quantities = <int, double>{};
+    for (final item in _orders) {
+      if (item.productId case final id?) {
+        quantities.update(
+          id,
+          (quantity) => quantity + item.quantity,
+          ifAbsent: () => item.quantity,
+        );
+      }
+    }
     final orderRequirements = StockRequirementCalculator.forLines(
-      {
-        for (final item in _orders)
-          if (item.productId != null) item.productId!: item.quantity,
-      },
+      quantities,
       productsById: productsById,
       promoComponents: _promoComponents,
     );
@@ -1026,23 +1203,48 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   }
 
   Future<void> _addProduct(ProductEntity p) async {
-    final availableStock = _availableStock(p);
-    if (!_prefs.allowNegativeStockSales && availableStock <= 0) {
+    if (_staffStockMutation) return;
+    if (_refreshingStaffStock) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Stock insuficiente: ${p.name}'), backgroundColor: Colors.orange),
+        const SnackBar(
+          content: Text('Espera a que se actualicen las existencias.'),
+        ),
+      );
+      return;
+    }
+    final availableStock = _availableStock(p);
+    if (_staffStockKnown &&
+        !_prefs.allowNegativeStockSales &&
+        availableStock <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Stock insuficiente: ${p.name}'),
+          backgroundColor: Colors.orange,
+        ),
       );
       return;
     }
 
     final adapter = widget.staffAdapter;
     if (adapter != null) {
+      setState(() => _staffStockMutation = true);
       try {
         _staffTableData = await adapter.addConsumption(_staffTableData, p);
+        if (adapter.globalStockEnabled &&
+            _staffTableData['service_state'] == 'pending') {
+          _staffStockKnown = false;
+          adapter.tableStockMessage =
+              StaffTableAdminAdapter.pendingStockMessage;
+        }
       } on Exception catch (error) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(error.toString())));
         }
         return;
+      } finally {
+        if (mounted) setState(() => _staffStockMutation = false);
       }
     }
     if (!mounted) return;
@@ -1051,7 +1253,9 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       if (idx >= 0) {
         _orders[idx].quantity += 1;
       } else {
-        _orders.add(SaleItemEntity(productId: p.id, productName: p.name, price: p.price));
+        _orders.add(
+          SaleItemEntity(productId: p.id, productName: p.name, price: p.price),
+        );
       }
     });
     if (adapter == null) await _save();
@@ -1061,27 +1265,37 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     final adapter = widget.staffAdapter;
     if (adapter != null) {
       if (_resolvingStock) return;
-      final rejected = (_staffTableData['service_items'] as List? ?? const [])
-          .whereType<Map>()
-          .where((item) =>
-              item['productId'] == _orders[idx].productId &&
-              item['stock_rejected'] == true &&
-              item['request_id'] is String)
-          .toList();
+      final rejected =
+          (_staffTableData['service_items'] as List? ?? const [])
+              .whereType<Map>()
+              .where(
+                (item) =>
+                    item['productId'] == _orders[idx].productId &&
+                    item['stock_rejected'] == true &&
+                    item['request_id'] is String,
+              )
+              .toList();
       if (rejected.isNotEmpty) {
         final confirmed = await showDialog<bool>(
           context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Revisar consumo rechazado'),
-            content: Text(
-              'Se verificará en el servidor antes de retirar una unidad de '
-              '${_orders[idx].productName}. Los consumos confirmados no se eliminan.',
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('CANCELAR')),
-              TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('VERIFICAR Y RETIRAR')),
-            ],
-          ),
+          builder:
+              (context) => AlertDialog(
+                title: const Text('Revisar consumo rechazado'),
+                content: Text(
+                  'Se verificará en el servidor antes de retirar una unidad de '
+                  '${_orders[idx].productName}. Los consumos confirmados no se eliminan.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('CANCELAR'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('VERIFICAR Y RETIRAR'),
+                  ),
+                ],
+              ),
         );
         if (confirmed != true || !mounted) return;
         setState(() => _resolvingStock = true);
@@ -1093,18 +1307,25 @@ class _TableDetailPageState extends State<_TableDetailPage> {
           if (!mounted) return;
           setState(() {
             _staffTableData = updated;
-            _orders = (updated['service_items'] as List)
-                .whereType<Map>()
-                .map((item) => SaleItemEntity(
-                      productId: item['productId'] as int,
-                      productName: item['productName'] as String,
-                      price: (item['price'] as num).toDouble(),
-                      quantity: (item['quantity'] as num).toDouble(),
-                    ))
-                .toList();
+            _orders =
+                (updated['service_items'] as List)
+                    .whereType<Map>()
+                    .map(
+                      (item) => SaleItemEntity(
+                        productId: item['productId'] as int,
+                        productName: item['productName'] as String,
+                        price: (item['price'] as num).toDouble(),
+                        quantity: (item['quantity'] as num).toDouble(),
+                      ),
+                    )
+                    .toList();
           });
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Consumo rechazado retirado tras verificar el servidor.')),
+            const SnackBar(
+              content: Text(
+                'Consumo rechazado retirado tras verificar el servidor.',
+              ),
+            ),
           );
         } on Exception catch (error) {
           if (mounted) {
@@ -1149,7 +1370,9 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   Future<void> _checkout() async {
     if (_isCheckingOut) return; // Evita doble cobro por taps rápidos.
     if (_orders.isEmpty && _timeCost == 0) return;
-    debugPrint('[Checkout] Iniciando checkout para mesa: ${widget.tableData['name']}');
+    debugPrint(
+      '[Checkout] Iniciando checkout para mesa: ${widget.tableData['name']}',
+    );
     String method = 'Efectivo';
     final ctrl = TextEditingController(text: _grandTotal.toStringAsFixed(2));
     double? paid = double.tryParse(ctrl.text);
@@ -1165,7 +1388,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                   backgroundColor: const Color(0xFF1A1A1A),
                   title: Text(
                     'COBRAR - ${widget.tableData['name']}',
-                    style: TextStyle(color: primary, fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                      color: primary,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                   content: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -1174,7 +1400,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            const Text('Tiempo:', style: TextStyle(color: Colors.white54)),
+                            const Text(
+                              'Tiempo:',
+                              style: TextStyle(color: Colors.white54),
+                            ),
                             Text(
                               _elapsedStr,
                               style: const TextStyle(
@@ -1188,10 +1417,15 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Text('Costo tiempo:', style: TextStyle(color: Colors.white54)),
+                              const Text(
+                                'Costo tiempo:',
+                                style: TextStyle(color: Colors.white54),
+                              ),
                               Text(
                                 '\$${_timeCost.toStringAsFixed(2)}',
-                                style: const TextStyle(color: Colors.orangeAccent),
+                                style: const TextStyle(
+                                  color: Colors.orangeAccent,
+                                ),
                               ),
                             ],
                           ),
@@ -1199,7 +1433,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Text('Consumo:', style: TextStyle(color: Colors.white54)),
+                              const Text(
+                                'Consumo:',
+                                style: TextStyle(color: Colors.white54),
+                              ),
                               Text(
                                 '\$${_consumoTotal.toStringAsFixed(2)}',
                                 style: const TextStyle(color: Colors.white54),
@@ -1227,17 +1464,22 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                               paymentError = null;
                             }),
                         items:
-                            [
-                              'Efectivo',
-                              'Tarjeta',
-                              'Transferencia',
-                            ].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                            ['Efectivo', 'Tarjeta', 'Transferencia']
+                                .map(
+                                  (e) => DropdownMenuItem(
+                                    value: e,
+                                    child: Text(e),
+                                  ),
+                                )
+                                .toList(),
                       ),
                       if (method == 'Efectivo') ...[
                         const SizedBox(height: 8),
                         TextField(
                           controller: ctrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
                           style: const TextStyle(color: Colors.white),
                           decoration: const InputDecoration(
                             labelText: 'Monto recibido',
@@ -1271,7 +1513,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                   ? 'Falta: \$${diff.abs().toStringAsFixed(2)}'
                                   : 'Cambio: \$${diff.toStringAsFixed(2)}',
                               style: TextStyle(
-                                color: isShort ? Colors.redAccent : Colors.greenAccent,
+                                color:
+                                    isShort
+                                        ? Colors.redAccent
+                                        : Colors.greenAccent,
                                 fontWeight: FontWeight.bold,
                               ),
                             );
@@ -1279,13 +1524,19 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                         ),
                       ],
                       if (paymentError != null)
-                        Text(paymentError!, style: const TextStyle(color: Colors.redAccent)),
+                        Text(
+                          paymentError!,
+                          style: const TextStyle(color: Colors.redAccent),
+                        ),
                     ],
                   ),
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.pop(ctx),
-                      child: const Text('Cancelar', style: TextStyle(color: Colors.white38)),
+                      child: const Text(
+                        'Cancelar',
+                        style: TextStyle(color: Colors.white38),
+                      ),
                     ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(backgroundColor: primary),
@@ -1295,12 +1546,22 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                 !paid!.isFinite ||
                                 paid! < 0 ||
                                 paid! + 0.000000001 < _grandTotal)) {
-                          ss(() => paymentError = 'El monto recibido debe cubrir el total.');
+                          ss(
+                            () =>
+                                paymentError =
+                                    'El monto recibido debe cubrir el total.',
+                          );
                           return;
                         }
-                        Navigator.pop(ctx, (method == 'Efectivo' ? paid! : _grandTotal, method));
+                        Navigator.pop(ctx, (
+                          method == 'Efectivo' ? paid! : _grandTotal,
+                          method,
+                        ));
                       },
-                      child: const Text('CONFIRMAR', style: TextStyle(color: Colors.white)),
+                      child: const Text(
+                        'CONFIRMAR',
+                        style: TextStyle(color: Colors.white),
+                      ),
                     ),
                   ],
                 ),
@@ -1320,7 +1581,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       allItems.add(_buildTimeItem());
     }
     // Total calculado desde los items finales (evita desincronización con el cronómetro)
-    final finalTotal = allItems.fold<double>(0, (acc, e) => acc + e.price * e.quantity);
+    final finalTotal = allItems.fold<double>(
+      0,
+      (acc, e) => acc + e.price * e.quantity,
+    );
     final finalPaid = finalMethod == 'Efectivo' ? received : finalTotal;
 
     try {
@@ -1336,9 +1600,9 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     } on SaleScopeException catch (error) {
       _isCheckingOut = false;
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(error.message), backgroundColor: Colors.red));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message), backgroundColor: Colors.red),
+        );
       }
       return;
     }
@@ -1346,7 +1610,12 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     for (final item in _orders) {
       final p = _products.firstWhere(
         (x) => x.id == item.productId,
-        orElse: () => ProductEntity(name: item.productName, price: item.price, stock: 0),
+        orElse:
+            () => ProductEntity(
+              name: item.productName,
+              price: item.price,
+              stock: 0,
+            ),
       );
       await _productRepo.decreaseStock(p, item.quantity.toDouble());
     }
@@ -1372,6 +1641,18 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
+        actions: [
+          if (widget.staffAdapter?.globalStockEnabled == true &&
+              widget.staffAdapter?.canConsume == true)
+            IconButton(
+              tooltip: 'Actualizar existencias',
+              icon: const Icon(Icons.refresh),
+              onPressed:
+                  _refreshingStaffStock || _staffStockMutation || _isLoading
+                      ? null
+                      : _refreshStaffStock,
+            ),
+        ],
         title: Row(
           children: [
             const SizedBox(width: 8),
@@ -1399,11 +1680,16 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                     children: [
                       Text(_detailLoadError!, textAlign: TextAlign.center),
                       const SizedBox(height: 12),
-                      TextButton(onPressed: _init, child: const Text('REINTENTAR')),
+                      TextButton(
+                        onPressed: _init,
+                        child: const Text('REINTENTAR'),
+                      ),
                       if (widget.staffAdapter == null)
                         TextButton(
                           onPressed: _isRecoveringPromo ? null : _recoverPromo,
-                          child: const Text('REVISAR PROMOCIONES SIN COMPONENTES'),
+                          child: const Text(
+                            'REVISAR PROMOCIONES SIN COMPONENTES',
+                          ),
                         ),
                     ],
                   ),
@@ -1414,15 +1700,22 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                   // Comandas no tienen cronómetro; el ticket sigue disponible antes del cobro.
                   Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    color: (_isComanda ? Colors.pinkAccent : Colors.orangeAccent).withValues(
-                      alpha: 0.12,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
                     ),
+                    color: (_isComanda
+                            ? Colors.pinkAccent
+                            : Colors.orangeAccent)
+                        .withValues(alpha: 0.12),
                     child: Row(
                       children: [
                         Icon(
                           _isComanda ? Icons.restaurant_menu : Icons.timer,
-                          color: _isComanda ? Colors.pinkAccent : Colors.orangeAccent,
+                          color:
+                              _isComanda
+                                  ? Colors.pinkAccent
+                                  : Colors.orangeAccent,
                           size: 20,
                         ),
                         const SizedBox(width: 8),
@@ -1447,7 +1740,9 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                         color: Colors.orangeAccent,
                                         fontWeight: FontWeight.bold,
                                         fontSize: 26,
-                                        fontFeatures: [FontFeature.tabularFigures()],
+                                        fontFeatures: [
+                                          FontFeature.tabularFigures(),
+                                        ],
                                       ),
                                     )
                                     : const Text(
@@ -1461,9 +1756,13 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                           ),
                         if (!_isComanda &&
                             _startTime == null &&
-                            (_prefs.hourlyRate > 0 || widget.staffAdapter?.canOpen == true))
+                            (_prefs.hourlyRate > 0 ||
+                                widget.staffAdapter?.canOpen == true))
                           TextButton.icon(
-                            icon: const Icon(Icons.play_circle, color: Colors.orangeAccent),
+                            icon: const Icon(
+                              Icons.play_circle,
+                              color: Colors.orangeAccent,
+                            ),
                             label: const Text(
                               'INICIAR',
                               style: TextStyle(color: Colors.orangeAccent),
@@ -1472,8 +1771,14 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                           ),
                         if (_orders.isNotEmpty)
                           TextButton.icon(
-                            icon: const Icon(Icons.receipt_long, color: Colors.white),
-                            label: const Text('VER TICKET', style: TextStyle(color: Colors.white)),
+                            icon: const Icon(
+                              Icons.receipt_long,
+                              color: Colors.white,
+                            ),
+                            label: const Text(
+                              'VER TICKET',
+                              style: TextStyle(color: Colors.white),
+                            ),
                             onPressed: () async {
                               if (_isOpeningTicket) {
                                 return;
@@ -1512,7 +1817,14 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                               flex: 3,
                               child: Column(
                                 children: [
-                                  if (widget.staffAdapter?.catalogMessage case final message?)
+                                  if (widget.staffAdapter?.catalogMessage
+                                      case final message?)
+                                    Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: Text(message),
+                                    ),
+                                  if (widget.staffAdapter?.tableStockMessage
+                                      case final message?)
                                     Padding(
                                       padding: const EdgeInsets.all(8),
                                       child: Text(message),
@@ -1522,46 +1834,57 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                       builder: (_) {
                                         final visibleProducts =
                                             _products.where((p) {
-                                              final availableStock = _availableStock(p);
-                                              final inThisOrder = _quantityInOrder(p.id);
-                                              return _prefs.allowNegativeStockSales ||
+                                              if (!p.isActive) return false;
+                                              final availableStock =
+                                                  _availableStock(p);
+                                              final inThisOrder =
+                                                  _quantityInOrder(p.id);
+                                              return !_staffStockKnown ||
+                                                  _prefs
+                                                      .allowNegativeStockSales ||
                                                   availableStock > 0 ||
                                                   inThisOrder > 0;
                                             }).toList();
                                         return GridView.builder(
                                           padding: const EdgeInsets.all(10),
-                                          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                            crossAxisCount: isWide ? 4 : 2,
-                                            mainAxisSpacing: 10,
-                                            crossAxisSpacing: 10,
-                                            childAspectRatio: isWide ? 0.75 : 0.65,
-                                          ),
+                                          gridDelegate:
+                                              ProductSaleCard.gridDelegate,
                                           itemCount: visibleProducts.length,
                                           itemBuilder: (_, i) {
                                             final p = visibleProducts[i];
                                             final q = _quantityInOrder(p.id);
-                                            final displayStock = _availableStock(p);
+                                            final displayStock =
+                                                _availableStock(p);
                                             return GestureDetector(
                                               onTap: () => _addProduct(p),
                                               child: ProductSaleCard(
                                                 product: p.copyWith(
-                                                  stock: displayStock < 0 ? 0 : displayStock,
+                                                  stock:
+                                                      displayStock < 0
+                                                          ? 0
+                                                          : displayStock,
                                                 ),
                                                 quantity: q.toInt(),
                                                 onAdd: () => _addProduct(p),
                                                 onRemove: () {
-                                                  final idx = _orders.indexWhere(
-                                                    (e) => e.productId == p.id,
-                                                  );
+                                                  final idx = _orders
+                                                      .indexWhere(
+                                                        (e) =>
+                                                            e.productId == p.id,
+                                                      );
                                                   if (idx >= 0) {
                                                     _removeItem(idx);
                                                   }
                                                 },
                                                 showButtons: true,
                                                 stockIsSaleUnits:
-                                                    widget.staffAdapter != null ||
+                                                    widget.staffAdapter !=
+                                                        null ||
                                                     p.parentId != null,
-                                                allowOutOfStock: _prefs.allowNegativeStockSales,
+                                                stockKnown: _staffStockKnown,
+                                                allowOutOfStock:
+                                                    _prefs
+                                                        .allowNegativeStockSales,
                                               ),
                                             );
                                           },
@@ -1572,8 +1895,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                 ],
                               ),
                             ),
-                            if (isWide) Container(width: 1, color: Colors.white10),
-                            if (isWide) SizedBox(width: 200, child: _buildSidePanel()),
+                            if (isWide)
+                              Container(width: 1, color: Colors.white10),
+                            if (isWide)
+                              SizedBox(width: 200, child: _buildSidePanel()),
                           ],
                         );
                       },
@@ -1599,7 +1924,9 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                 : ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: primary,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
                     minimumSize: const Size(double.infinity, 52),
                   ),
                   onPressed:

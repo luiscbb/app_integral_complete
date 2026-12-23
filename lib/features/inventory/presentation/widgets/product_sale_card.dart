@@ -3,6 +3,13 @@ import '../../../../core/utils/smart_image.dart';
 import '../../domain/entities/product_entity.dart';
 
 class ProductSaleCard extends StatelessWidget {
+  static const gridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
+    maxCrossAxisExtent: 190,
+    mainAxisSpacing: 10,
+    crossAxisSpacing: 10,
+    childAspectRatio: 0.9,
+  );
+
   final ProductEntity product;
   final int quantity;
   final VoidCallback onAdd;
@@ -12,6 +19,7 @@ class ProductSaleCard extends StatelessWidget {
   final bool showOutOfStock;
   final bool allowOutOfStock;
   final bool stockIsSaleUnits;
+  final bool stockKnown;
 
   const ProductSaleCard({
     super.key,
@@ -24,15 +32,18 @@ class ProductSaleCard extends StatelessWidget {
     this.showOutOfStock = true,
     this.allowOutOfStock = false,
     this.stockIsSaleUnits = false,
+    this.stockKnown = true,
   });
 
   Color _stockColor() {
+    if (!stockKnown) return Colors.blueGrey;
     if (product.stock <= 0) return Colors.red;
     if (product.stock <= 5) return Colors.orange;
     return Colors.green;
   }
 
   String get _stockLabel {
+    if (!stockKnown) return 'SIN DATO';
     if (product.stock <= 0) return 'AGOTADO';
     if (stockIsSaleUnits) {
       final stock = product.stock;
@@ -49,7 +60,7 @@ class ProductSaleCard extends StatelessWidget {
     return '${product.stock.toInt()} PZ';
   }
 
-  bool get _isOutOfStock => product.stock <= 0;
+  bool get _isOutOfStock => stockKnown && product.stock <= 0;
 
   @override
   Widget build(BuildContext context) {

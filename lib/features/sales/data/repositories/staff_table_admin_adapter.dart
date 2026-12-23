@@ -13,37 +13,60 @@ import '../../../../core/storage/preferences_service.dart';
 import '../../../../core/utils/uuid_v4.dart';
 import '../../../auth/domain/staff_access.dart';
 import '../../../inventory/domain/entities/product_entity.dart';
+import '../../../quick_sale/data/staff_quick_sale_stock_reservation.dart';
 import '../../../quick_sale/data/staff_sale_cache.dart';
 import '../../../quick_sale/data/staff_sale_catalog_repository.dart';
 import 'staff_table_service_outbox.dart';
 import 'staff_table_service_sync.dart';
+import 'staff_table_stock_repository.dart';
 import 'staff_table_visibility_repository.dart';
 
 class StaffTableAdminAdapter {
-  StaffTableAdminAdapter({required this.tableType, required Set<StaffModule> allowedModules})
-    : allowedModules = Set.unmodifiable(allowedModules);
+  static const pendingStockMessage =
+      'Apertura pendiente de confirmar. La disponibilidad global no está '
+      'disponible; los consumos se validarán al sincronizar.';
+  StaffTableAdminAdapter({
+    required this.tableType,
+    required Set<StaffModule> allowedModules,
+    this.globalStockEnabled = const bool.fromEnvironment(
+      'STAFF_TABLE_GLOBAL_STOCK',
+    ),
+  }) : allowedModules = Set.unmodifiable(allowedModules);
 
   final String tableType;
   final Set<StaffModule> allowedModules;
+  final bool globalStockEnabled;
 
   SyncSession? _session;
   StaffTableServiceOutbox? _outbox;
   StaffTableServiceSync? _sync;
   StaffTableVisibilityRepository? _visibility;
   StaffSaleCache? _saleCache;
+  StaffTableStockRepository? _stockRepository;
   List<ProductEntity> _products = const [];
+  List<ProductEntity> _stockProducts = const [];
+  Map<int, Map<int, int>> _promoComponents = const {};
   DateTime? cachedAt;
   bool usingCache = false;
   String? catalogMessage;
+  String? tableStockMessage;
 
   StaffModule get openPermission =>
-      tableType == 'Comanda' ? StaffModule.dineInOpen : StaffModule.billiardTablesOpen;
+      tableType == 'Comanda'
+          ? StaffModule.dineInOpen
+          : StaffModule.billiardTablesOpen;
   StaffModule get consumePermission =>
-      tableType == 'Comanda' ? StaffModule.dineInConsume : StaffModule.billiardTablesConsume;
+      tableType == 'Comanda'
+          ? StaffModule.dineInConsume
+          : StaffModule.billiardTablesConsume;
   StaffModule get chargePermission =>
-      tableType == 'Comanda' ? StaffModule.dineInCharge : StaffModule.billiardTablesCharge;
+      tableType == 'Comanda'
+          ? StaffModule.dineInCharge
+          : StaffModule.billiardTablesCharge;
   StaffModule get viewAllPermission =>
-      tableType == 'Comanda' ? StaffModule.dineInViewAll : StaffModule.billiardTablesViewAll;
+      tableType == 'Comanda'
+          ? StaffModule.dineInViewAll
+          : StaffModule.billiardTablesViewAll;
 
   bool get canOpen => allowedModules.contains(openPermission);
   bool get canConsume => allowedModules.contains(consumePermission);
@@ -100,8 +123,17 @@ class StaffTableAdminAdapter {
     _session = session;
     _outbox = StaffTableServiceOutbox(database, guard.require);
     _saleCache = StaffSaleCache(database, guard.require);
+    _stockRepository = StaffTableStockRepository(
+      database,
+      StaffQuickSaleStockReservation(client, guard.require),
+      guard.require,
+    );
     _sync = StaffTableServiceSync(client, _outbox!);
-    _visibility = StaffTableVisibilityRepository(client, guard.require, database: database);
+    _visibility = StaffTableVisibilityRepository(
+      client,
+      guard.require,
+      database: database,
+    );
   }
 
   Future<List<Map<String, dynamic>>> load() async {
@@ -141,13 +173,17 @@ class StaffTableAdminAdapter {
           tableType: tableType,
           openedAt: DateTime.parse(table['start_time'] as String),
           items: List<Map<String, dynamic>>.from(
-            (table['service_items'] as List).map((item) => Map<String, dynamic>.from(item as Map)),
+            (table['service_items'] as List).map(
+              (item) => Map<String, dynamic>.from(item as Map),
+            ),
           ),
         );
       }
     }
     if (canConsume) {
       _products = const [];
+      _stockProducts = const [];
+      _promoComponents = const {};
       catalogMessage = null;
       var offline = false;
       var catalogFailed = false;
@@ -165,11 +201,19 @@ class StaffTableAdminAdapter {
       } on http.ClientException {
         offline = true;
       } on PostgrestException catch (error, stack) {
-        log('No se pudo cargar el catálogo de consumo', error: error, stackTrace: stack);
+        log(
+          'No se pudo cargar el catálogo de consumo',
+          error: error,
+          stackTrace: stack,
+        );
         catalogFailed = true;
         catalogFailureCode = error.code;
       } on FormatException catch (error, stack) {
-        log('El catálogo de consumo no es válido', error: error, stackTrace: stack);
+        log(
+          'El catálogo de consumo no es válido',
+          error: error,
+          stackTrace: stack,
+        );
         catalogFailed = true;
         catalogFailureCode = 'FORMATO';
       }
@@ -181,12 +225,17 @@ class StaffTableAdminAdapter {
       } else {
         final catalog = await _saleCache!.catalog(session);
         if (offline) {
-          catalogMessage = catalog.isEmpty
-              ? 'Sin conexión y sin catálogo guardado. Conéctate y actualiza para cargar productos.'
-              : 'Sin conexión. Mostrando el catálogo guardado; las existencias pueden haber cambiado.';
+          catalogMessage =
+              catalog.isEmpty
+                  ? 'Sin conexión y sin catálogo guardado. Conéctate y actualiza para cargar productos.'
+                  : 'Sin conexión. Mostrando el catálogo guardado; las existencias pueden haber cambiado.';
         }
         final byId = {for (final item in catalog) item.id: item};
-        _products = catalog
+        _promoComponents = {
+          for (final item in catalog)
+            if (item.isPromo) item.id: item.components,
+        };
+        _stockProducts = catalog
             .map(
               (item) => ProductEntity(
                 id: item.id,
@@ -194,7 +243,10 @@ class StaffTableAdminAdapter {
                 name: item.name,
                 description: item.description,
                 price: item.price,
-                stock: item.availableStock(byId, const {}),
+                stock:
+                    item.parentId == null && !item.isPromo
+                        ? item.inventoryStock
+                        : item.availableStock(byId, const {}),
                 imagePath: item.imagePath,
                 isPromo: item.isPromo ? 1 : 0,
                 parentId: item.parentId,
@@ -208,21 +260,26 @@ class StaffTableAdminAdapter {
               (item) =>
                   item.id != null &&
                   item.id! > 0 &&
-                  item.isActive &&
                   item.price.isFinite &&
                   item.price >= 0,
             )
             .toList(growable: false);
+        _products = _stockProducts
+            .where((item) => item.isActive)
+            .toList(growable: false);
       }
     } else {
       _products = const [];
+      _stockProducts = const [];
+      _promoComponents = const {};
       catalogMessage = null;
     }
     final drafts = await _outbox!.drafts(session);
     if (!usingCache) {
       for (final draft in drafts.where(
         (draft) =>
-            draft.tableType == tableType && (draft.state == 'pending' || draft.state == 'active'),
+            draft.tableType == tableType &&
+            (draft.state == 'pending' || draft.state == 'active'),
       )) {
         try {
           await _sync!.synchronize(session, draft.id);
@@ -252,13 +309,120 @@ class StaffTableAdminAdapter {
       }
     }
     final currentDrafts = await _outbox!.drafts(session);
-    for (final draft in currentDrafts.where((draft) => draft.tableType == tableType)) {
-      if ((await _outbox!.consumptions(session, draft.id)).any((item) => item.stockRejected)) {
+    for (final draft in currentDrafts.where(
+      (draft) => draft.tableType == tableType,
+    )) {
+      if ((await _outbox!.consumptions(
+        session,
+        draft.id,
+      )).any((item) => item.stockRejected)) {
         _reportStockReview();
         break;
       }
     }
     return _merge(visible, currentDrafts);
+  }
+
+  Future<
+    ({
+      List<ProductEntity> products,
+      Map<int, Map<int, int>> promoComponents,
+      Map<int, double> reservedOthers,
+      bool stockKnown,
+    })
+  >
+  stockForTable(Map<String, dynamic> table) async {
+    await _initialize();
+    tableStockMessage = null;
+    if (!globalStockEnabled || !canConsume || _products.isEmpty) {
+      return (
+        products: _products,
+        promoComponents: _promoComponents,
+        reservedOthers: <int, double>{},
+        stockKnown: true,
+      );
+    }
+    final serviceId = table['service_id'];
+    final state = table['service_state'];
+    if (serviceId is String && state == 'pending') {
+      tableStockMessage = pendingStockMessage;
+      return (
+        products: _stockProducts,
+        promoComponents: _promoComponents,
+        reservedOthers: <int, double>{},
+        stockKnown: false,
+      );
+    }
+    final activeService =
+        serviceId is String && (state == 'active' || state == 'conflict');
+    final context = activeService ? 'table_service' : 'all';
+    final contextId = activeService ? serviceId : null;
+    final session = _session!;
+    final repository = _stockRepository!;
+    StaffTableStockSnapshot? snapshot;
+    var offline = false;
+    if (!offline) {
+      try {
+        snapshot = await repository.read(
+          session: session,
+          context: context,
+          contextId: contextId,
+        );
+      } on SocketException {
+        offline = true;
+      } on TimeoutException {
+        offline = true;
+      } on http.ClientException {
+        offline = true;
+      }
+    }
+    if (offline) {
+      snapshot = await repository.readCached(
+        session: session,
+        context: context,
+        contextId: contextId,
+      );
+      tableStockMessage =
+          snapshot == null
+              ? 'Sin conexión y sin disponibilidad global confirmada. '
+                  'Los consumos se validarán al sincronizar.'
+              : 'Sin conexión. Disponibilidad confirmada el '
+                  '${snapshot.fetchedAt.toLocal()}; puede haber cambiado.';
+    }
+    if (snapshot == null) {
+      return (
+        products: _stockProducts,
+        promoComponents: _promoComponents,
+        reservedOthers: <int, double>{},
+        stockKnown: false,
+      );
+    }
+    for (final product in _stockProducts) {
+      if (product.isActive &&
+          product.parentId == null &&
+          product.isPromo == 0 &&
+          !snapshot.resources.containsKey(product.id)) {
+        throw const FormatException(
+          'Falta un producto en la disponibilidad global confirmada.',
+        );
+      }
+    }
+    return (
+      products: [
+        for (final product in _stockProducts)
+          if (snapshot.resources[product.id] case final resource?
+              when product.parentId == null && product.isPromo == 0)
+            product.copyWith(stock: resource.physicalStock)
+          else
+            product,
+      ],
+      promoComponents: _promoComponents,
+      reservedOthers: {
+        for (final resource in snapshot.resources.values)
+          resource.productId: resource.reservedQuantity,
+      },
+      stockKnown: true,
+    );
   }
 
   Future<StaffTableVisibilitySnapshot> _cached(SyncSession session) async {
@@ -300,7 +464,8 @@ class StaffTableAdminAdapter {
             'service_items': <Map<String, dynamic>>[],
           };
       final items = <String, Map<String, dynamic>>{
-        for (final item in (table['service_items'] as List? ?? const []).whereType<Map>())
+        for (final item
+            in (table['service_items'] as List? ?? const []).whereType<Map>())
           if (item['request_id'] is String)
             item['request_id'] as String: Map<String, dynamic>.from(item),
       };
@@ -335,12 +500,15 @@ class StaffTableAdminAdapter {
       }
       tables[draft.tableId] = _normalized(merged);
     }
-    return tables.values.toList()..sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
+    return tables.values.toList()
+      ..sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
   }
 
   Map<String, dynamic> _normalized(Map<String, dynamic> table) {
     final items = List<Map<String, dynamic>>.from(
-      (table['service_items'] as List? ?? const []).whereType<Map>().map(Map<String, dynamic>.from),
+      (table['service_items'] as List? ?? const []).whereType<Map>().map(
+        Map<String, dynamic>.from,
+      ),
     );
     return {
       ...table,
@@ -353,7 +521,9 @@ class StaffTableAdminAdapter {
   Future<Map<String, dynamic>> open(Map<String, dynamic> table) async {
     await _initialize();
     final session = _session!;
-    if (!canOpen) throw StateError('No tienes permiso para abrir este servicio.');
+    if (!canOpen) {
+      throw StateError('No tienes permiso para abrir este servicio.');
+    }
     final draft = await _outbox!.open(
       session: session,
       serviceId: newUuidV4(),
@@ -393,11 +563,13 @@ class StaffTableAdminAdapter {
       throw StateError('No tienes permiso para anotar consumos.');
     }
     var current = table;
-    final existingService = current['_pending_service_id'] ?? current['service_id'];
+    final existingService =
+        current['_pending_service_id'] ?? current['service_id'];
     if (existingService is! String) {
       current = await open(current);
     }
-    final serviceId = current['_pending_service_id'] ?? current['service_id'] as String;
+    final serviceId =
+        current['_pending_service_id'] ?? current['service_id'] as String;
     final item = await _outbox!.addConsumption(
       session: session,
       requestId: newUuidV4(),
@@ -424,7 +596,9 @@ class StaffTableAdminAdapter {
       if (error.code != 'PST04') rethrow;
     }
     final pendingItems = await _outbox!.consumptions(session, serviceId);
-    final savedItem = pendingItems.singleWhere((saved) => saved.requestId == item.requestId);
+    final savedItem = pendingItems.singleWhere(
+      (saved) => saved.requestId == item.requestId,
+    );
     final items = List<Map<String, dynamic>>.from(
       (current['service_items'] as List? ?? const []).whereType<Map>().map(
         Map<String, dynamic>.from,
@@ -445,7 +619,8 @@ class StaffTableAdminAdapter {
       'service_state': state.state,
       '_local_draft_state': state.state,
       '_has_pending_consumption':
-          state.state == 'pending' || pendingItems.any((item) => !item.confirmed),
+          state.state == 'pending' ||
+          pendingItems.any((item) => !item.confirmed),
     });
   }
 
@@ -454,23 +629,39 @@ class StaffTableAdminAdapter {
     String requestId,
   ) async {
     await _initialize();
-    if (!canConsume) throw StateError('No tienes permiso para revisar consumos.');
+    if (!canConsume) {
+      throw StateError('No tienes permiso para revisar consumos.');
+    }
     final session = _session!;
     final serviceId = table['_pending_service_id'] ?? table['service_id'];
-    if (serviceId is! String) throw StateError('El servicio no está disponible.');
-    final matches = (await _outbox!.consumptions(session, serviceId))
-        .where((item) => item.requestId == requestId && item.stockRejected)
-        .toList();
+    if (serviceId is! String) {
+      throw StateError('El servicio no está disponible.');
+    }
+    final matches =
+        (await _outbox!.consumptions(session, serviceId))
+            .where((item) => item.requestId == requestId && item.stockRejected)
+            .toList();
     if (matches.length != 1) {
       throw StateError('El consumo ya no está pendiente de revisión.');
     }
-    if (!await _sync!.cancelRejectedConsumption(session, matches.single, tableType)) {
-      throw StateError('El servidor ya confirmó el consumo. Actualiza la pantalla.');
+    if (!await _sync!.cancelRejectedConsumption(
+      session,
+      matches.single,
+      tableType,
+    )) {
+      throw StateError(
+        'El servidor ya confirmó el consumo. Actualiza la pantalla.',
+      );
     }
     final remaining = await _outbox!.consumptions(session, serviceId);
     var hasReview = false;
-    for (final draft in (await _outbox!.drafts(session)).where((draft) => draft.tableType == tableType)) {
-      if ((await _outbox!.consumptions(session, draft.id)).any((item) => item.stockRejected)) {
+    for (final draft in (await _outbox!.drafts(
+      session,
+    )).where((draft) => draft.tableType == tableType)) {
+      if ((await _outbox!.consumptions(
+        session,
+        draft.id,
+      )).any((item) => item.stockRejected)) {
         hasReview = true;
         break;
       }
@@ -479,11 +670,12 @@ class StaffTableAdminAdapter {
       final messages = catalogMessage!.split('\n')..remove(_stockReviewMessage);
       catalogMessage = messages.isEmpty ? null : messages.join('\n');
     }
-    final items = (table['service_items'] as List? ?? const [])
-        .whereType<Map>()
-        .where((item) => item['request_id'] != requestId)
-        .map(Map<String, dynamic>.from)
-        .toList();
+    final items =
+        (table['service_items'] as List? ?? const [])
+            .whereType<Map>()
+            .where((item) => item['request_id'] != requestId)
+            .map(Map<String, dynamic>.from)
+            .toList();
     return _normalized({
       ...table,
       'service_items': items,

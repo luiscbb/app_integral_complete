@@ -40,7 +40,7 @@ void main() {
       await oldDatabase.close();
       final database = await DatabaseHelper.instance.database;
       try {
-        expect(await database.getVersion(), 68);
+        expect(await database.getVersion(), 69);
         expect((await database.query('preserved')).single['value'], 'kept');
         await database.insert('pending_manual_matches', {
           'request_id': 'request-1',

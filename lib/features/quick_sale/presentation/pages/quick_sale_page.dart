@@ -889,13 +889,7 @@ class _QuickSalePageState extends State<QuickSalePage> {
                     : _isGrid
                     ? GridView.builder(
                       padding: const EdgeInsets.all(10),
-                      gridDelegate:
-                          const SliverGridDelegateWithMaxCrossAxisExtent(
-                            maxCrossAxisExtent: 190,
-                            mainAxisSpacing: 10,
-                            crossAxisSpacing: 10,
-                            childAspectRatio: 0.9,
-                          ),
+                      gridDelegate: ProductSaleCard.gridDelegate,
                       itemCount: _filtered.length,
                       itemBuilder: (_, i) {
                         final p = _filtered[i];
