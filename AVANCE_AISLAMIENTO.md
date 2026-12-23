@@ -30,12 +30,15 @@
   `9C528C2F3E22C8734A701C4035F9F88443CA00BF764DB23B7E9EB0682F327E2D`.
   La compilación advirtió sobre futuras incompatibilidades de Gradle, AGP y
   Kotlin; no se actualizaron dependencias.
-- Siguiente paso: solicitar autorización explícita antes de actualizar A60L
-  sin desinstalar con la APK piloto. La actualización migra la base
-  local a la versión 69. Comprobar como Mesero en Mesa 9 si `Prueba` muestra
-  16 disponibles (si los datos reales no han cambiado), sin agregar consumo,
-  reenviar propuestas ni cobrar. Comparar las tarjetas; no cambiar permisos.
-- Los dos teléfonos conservan la APK anterior de SHA-256
+- Tras autorización, se actualizó A60L con `adb install -r`, sin desinstalar;
+  la huella instalada coincide con la APK piloto y se abrió la app. La APK
+  migra la base local a la versión 69 al abrirla. Aún no se ha confirmado la
+  pantalla ni el resultado de la migración en el teléfono.
+- Siguiente paso: entrar como Mesero en A60L y consultar Mesa 9; comprobar si
+  `Prueba` muestra 16 disponibles (si los datos reales no han cambiado), sin
+  agregar consumo, reenviar propuestas ni cobrar. Comparar las tarjetas; no
+  cambiar permisos. No repetir la actualización ya realizada en A60L.
+- M2004J19C conserva la APK anterior de SHA-256
   `F7986AC75BC3DBDE712E3F8A092002926E730E5935E4F527171E36B8B35627DD`.
   Hay cambios ajenos preexistentes en `.vscode/settings.json`,
   `assets/desktop_icons/` y `supabase/.temp/`; no incluirlos en el commit.
