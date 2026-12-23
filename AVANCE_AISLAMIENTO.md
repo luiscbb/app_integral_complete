@@ -39,10 +39,23 @@
   personal se ven iguales.
 - Tras autorización se actualizó también M2004J19C sin desinstalar; la huella
   instalada coincide con la APK piloto y se abrió la app. No se verificó
-  directamente la versión de SQLite.
-- Siguiente paso: comparar Venta rápida con los demás módulos, sin agregar
-  productos, reenviar propuestas ni cobrar. No cambiar permisos ni repetir las
-  instalaciones o comprobaciones aprobadas.
+  directamente la versión de SQLite. Como Encargado el usuario confirmó que
+  `Prueba` muestra la misma disponibilidad en Venta rápida y Cuenta personal;
+  en Mesas y Comandas el catálogo aparece vacío y no hay botón de cobro.
+- Revisión de código: la pantalla original para personal oculta el botón de
+  cobro incondicionalmente, incluso si la cuenta tiene permiso de cobrar. El
+  cobro de personal existe en una pantalla separada, pero no está conectado
+  a esa ruta original. No se debe conectar el cobro de administrador sin las
+  protecciones de personal.
+- El catálogo de Mesas/Comandas se carga solamente con permiso de anotar
+  consumos; sin ese permiso deja el área vacía y sin explicación. La plantilla
+  predeterminada de Encargado incluye cobro y vista de todas las mesas, pero no
+  consumo. Falta confirmar los permisos efectivos de esta cuenta concreta;
+  las plantillas no prueban qué permisos tiene. No se cambiaron permisos.
+- Siguiente paso: integrar de forma segura el cobro autorizado y su recuperación
+  en la pantalla original; revisar cómo mostrar el catálogo sin conceder la
+  acción de consumir. Verificar los permisos efectivos antes de atribuirles el
+  catálogo vacío. No cobrar ni modificar servicios reales sin autorización.
 - Hay cambios ajenos preexistentes en `.vscode/settings.json`,
   `assets/desktop_icons/` y `supabase/.temp/`; no incluirlos en el commit.
 
