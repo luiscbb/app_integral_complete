@@ -102,6 +102,8 @@ void main() {
       var serviceOpenCalls = 0;
       var serviceConsumptionCalls = 0;
       Completer<void>? holdTableConsumption;
+      final checkoutRequestIds = <String>[];
+      var failCheckoutResponse = false;
       var rejectTableConsumption = false;
       var cancellationResponse = 'confirmed';
       var conflictListCalls = 0;
@@ -248,6 +250,60 @@ void main() {
                   'reserved_quantity': product['id'] == 42 ? stockReserved : 0,
                 },
           ];
+        } else if (request.url.path ==
+            '/rest/v1/rpc/staff_table_checkout_snapshot') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          data = {
+            'billar_id': 'A',
+            'table_type': 'Billar',
+            'service_id': body['requested_service_id'],
+            'table_id': 17,
+            'actor_id': actor,
+            'opened_at': activeServiceOpenedAt,
+            'revision': 0,
+            'item_count': 0,
+            'quoted_at': DateTime.now().toUtc().toIso8601String(),
+            'time_cost': 10.0,
+            'total': 10.0,
+            'items': [],
+            'has_more': false,
+          };
+        } else if (request.url.path ==
+            '/rest/v1/rpc/staff_table_checkout_reserved') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          checkoutRequestIds.add(body['requested_request_id'] as String);
+          if (failCheckoutResponse) {
+            failCheckoutResponse = false;
+            activeServiceId = '';
+            activeServiceOpenedAt = '';
+            throw http.ClientException('Respuesta perdida');
+          }
+          data = {
+            'request_id': body['requested_request_id'],
+            'billar_id': 'A',
+            'service_id': body['requested_service_id'],
+            'table_id': 17,
+            'table_type': 'Billar',
+            'sale_id': 12345,
+            'date': DateTime.now().toUtc().toIso8601String(),
+            'payment_method': body['payment_method'],
+            'total': 10.0,
+            'paid': body['paid'],
+            'sale_type': 'Mesa de personal',
+            'items': [
+              {
+                'product_id': null,
+                'product_name': 'Tiempo de juego',
+                'quantity': 1.0,
+                'price_at_sale': 10.0,
+                'cost_at_sale': 0.0,
+              },
+            ],
+            'movements': [],
+            'stock': [],
+          };
+          activeServiceId = '';
+          activeServiceOpenedAt = '';
         } else if (request.url.path ==
             '/rest/v1/rpc/staff_table_visible_tables') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
@@ -1165,6 +1221,119 @@ void main() {
         navigator.currentState!.pop();
         await tester.pumpAndSettle();
         await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
+        modules = [
+          'quick_sale',
+          'billiard_tables',
+          'billiard_tables_charge',
+          'billiard_tables_view_all',
+          'dine_in',
+          'dine_in_charge',
+          'dine_in_view_all',
+        ];
+        await tester.tap(find.byTooltip('Actualizar permisos'));
+        await waitFor(() => find.text('MESAS\nBILLAR').evaluate().isNotEmpty);
+        for (final entry in [
+          ('MESAS\nBILLAR', 'Mesa de personal'),
+          ('COMANDAS', 'Comanda libre'),
+        ]) {
+          await tester.tap(find.text(entry.$1));
+          await waitFor(() => find.text(entry.$2).evaluate().isNotEmpty);
+          await tester.tap(find.text(entry.$2));
+          await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
+          expect(find.text('INICIAR TIEMPO'), findsNothing);
+          final card = find.ancestor(
+            of: find.text('AGUA CATÁLOGO'),
+            matching: find.byType(ProductSaleCard),
+          );
+          expect(
+            tester.widget<ProductSaleCard>(card).quantityControlsEnabled,
+            isFalse,
+          );
+          for (final icon in [Icons.add_circle, Icons.remove_circle]) {
+            final button = find.ancestor(
+              of: find.descendant(of: card, matching: find.byIcon(icon)),
+              matching: find.byType(IconButton),
+            );
+            expect(tester.widget<IconButton>(button).onPressed, isNull);
+          }
+          expect(
+            find.text(globalTableStock ? '4 DISP.' : '8 DISP.'),
+            findsOneWidget,
+          );
+          final beforeConsumption = serviceConsumptionCalls;
+          await tester.tap(find.text('AGUA CATÁLOGO'));
+          await tester.pump();
+          expect(serviceConsumptionCalls, beforeConsumption);
+          navigator.currentState!.pop();
+          await tester.pumpAndSettle();
+          navigator.currentState!.pop();
+          await tester.pumpAndSettle();
+          await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
+        }
+        if (const bool.fromEnvironment('STAFF_TABLE_RESERVED_CHECKOUT')) {
+          activeServiceId = '10000000-0000-4000-8000-000000000098';
+          activeServiceOpenedAt =
+              DateTime.now()
+                  .toUtc()
+                  .subtract(const Duration(minutes: 5))
+                  .toIso8601String();
+          serviceItems = [];
+          failCheckoutResponse = true;
+          await tester.tap(find.text('MESAS\nBILLAR'));
+          await waitFor(
+            () => find.text('Mesa de personal').evaluate().isNotEmpty,
+          );
+          await tester.tap(find.text('Mesa de personal'));
+          await waitFor(() {
+            final button = find.ancestor(
+              of: find.text('COBRAR'),
+              matching: find.byType(ElevatedButton),
+            );
+            return button.evaluate().length == 1 &&
+                tester.widget<ElevatedButton>(button).onPressed != null;
+          });
+          await tester.tap(find.text('COBRAR'));
+          await waitFor(() => find.text('CONFIRMAR').evaluate().isNotEmpty);
+          await tester.enterText(find.byType(TextField).last, '9');
+          await tester.tap(find.text('CONFIRMAR'));
+          await tester.pump();
+          expect(find.text('El monto debe cubrir el total.'), findsOneWidget);
+          expect(checkoutRequestIds, isEmpty);
+          await tester.enterText(find.byType(TextField).last, '10');
+          await tester.tap(find.text('CONFIRMAR'));
+          await waitFor(
+            () => find.text('RECUPERAR COBRO').evaluate().isNotEmpty,
+          );
+          expect(checkoutRequestIds, hasLength(1));
+          navigator.currentState!.pop();
+          await tester.pump(const Duration(milliseconds: 350));
+          await waitFor(() {
+            final button = find.ancestor(
+              of: find.descendant(
+                of: find.byType(MaterialBanner),
+                matching: find.text('RECUPERAR COBRO'),
+              ),
+              matching: find.byType(TextButton),
+            );
+            return button.evaluate().length == 1 &&
+                tester.widget<TextButton>(button).onPressed != null;
+          });
+          await tester.tap(
+            find.descendant(
+              of: find.byType(MaterialBanner),
+              matching: find.text('RECUPERAR COBRO'),
+            ),
+          );
+          await waitFor(
+            () =>
+                find.text('Cobro recuperado y aplicado.').evaluate().isNotEmpty,
+          );
+          expect(checkoutRequestIds, hasLength(2));
+          expect(checkoutRequestIds[1], checkoutRequestIds[0]);
+          navigator.currentState!.pop();
+          await tester.pumpAndSettle();
+          await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
+        }
         modules = [
           'billiard_tables',
           'billiard_tables_open',

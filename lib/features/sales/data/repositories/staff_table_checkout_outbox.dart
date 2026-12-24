@@ -272,7 +272,14 @@ class StaffTableCheckoutOutbox {
     required String requestId,
     required String code,
   }) async {
-    if (!const {'PST02', 'PST03', '22023', '42501', '55000'}.contains(code)) {
+    if (!const {
+      'PST02',
+      'PST03',
+      'PST04',
+      '22023',
+      '42501',
+      '55000',
+    }.contains(code)) {
       throw ArgumentError('La respuesta no confirma el rechazo del cobro.');
     }
     requireSession(session);
@@ -587,10 +594,15 @@ class StaffTableCheckoutOutbox {
 }
 
 class StaffTableCheckoutSender {
-  const StaffTableCheckoutSender(this.client, this.outbox);
+  const StaffTableCheckoutSender(
+    this.client,
+    this.outbox, {
+    this.reserved = false,
+  });
 
   final SupabaseClient client;
   final StaffTableCheckoutOutbox outbox;
+  final bool reserved;
 
   Future<PendingStaffTableCheckout> send({
     required SyncSession session,
@@ -613,7 +625,9 @@ class StaffTableCheckoutSender {
       try {
         response = await client
             .rpc(
-              'staff_table_checkout',
+              reserved
+                  ? 'staff_table_checkout_reserved'
+                  : 'staff_table_checkout',
               params: {
                 'requested_request_id': pending.requestId,
                 ...remotePayload,
@@ -624,6 +638,7 @@ class StaffTableCheckoutSender {
         if (const {
           'PST02',
           'PST03',
+          'PST04',
           '22023',
           '42501',
           '55000',

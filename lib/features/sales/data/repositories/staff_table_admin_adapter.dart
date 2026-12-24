@@ -16,6 +16,8 @@ import '../../../inventory/domain/entities/product_entity.dart';
 import '../../../quick_sale/data/staff_quick_sale_stock_reservation.dart';
 import '../../../quick_sale/data/staff_sale_cache.dart';
 import '../../../quick_sale/data/staff_sale_catalog_repository.dart';
+import 'staff_table_checkout_outbox.dart';
+import 'staff_table_checkout_snapshot_repository.dart';
 import 'staff_table_service_outbox.dart';
 import 'staff_table_service_sync.dart';
 import 'staff_table_stock_repository.dart';
@@ -31,11 +33,15 @@ class StaffTableAdminAdapter {
     this.globalStockEnabled = const bool.fromEnvironment(
       'STAFF_TABLE_GLOBAL_STOCK',
     ),
+    this.reservedCheckoutEnabled = const bool.fromEnvironment(
+      'STAFF_TABLE_RESERVED_CHECKOUT',
+    ),
   }) : allowedModules = Set.unmodifiable(allowedModules);
 
   final String tableType;
   final Set<StaffModule> allowedModules;
   final bool globalStockEnabled;
+  final bool reservedCheckoutEnabled;
 
   SyncSession? _session;
   StaffTableServiceOutbox? _outbox;
@@ -43,6 +49,9 @@ class StaffTableAdminAdapter {
   StaffTableVisibilityRepository? _visibility;
   StaffSaleCache? _saleCache;
   StaffTableStockRepository? _stockRepository;
+  StaffTableCheckoutSnapshotRepository? _checkoutSnapshots;
+  StaffTableCheckoutOutbox? _checkoutOutbox;
+  StaffTableCheckoutSender? _checkoutSender;
   List<ProductEntity> _products = const [];
   List<ProductEntity> _stockProducts = const [];
   Map<int, Map<int, int>> _promoComponents = const {};
@@ -70,6 +79,8 @@ class StaffTableAdminAdapter {
 
   bool get canOpen => allowedModules.contains(openPermission);
   bool get canConsume => allowedModules.contains(consumePermission);
+  bool get canViewCatalog =>
+      canConsume || allowedModules.contains(StaffModule.quickSale);
   bool get canCharge => allowedModules.contains(chargePermission);
   bool get canViewAll => allowedModules.contains(viewAllPermission);
   List<ProductEntity> get products => _products;
@@ -128,12 +139,91 @@ class StaffTableAdminAdapter {
       StaffQuickSaleStockReservation(client, guard.require),
       guard.require,
     );
+    _checkoutSnapshots = StaffTableCheckoutSnapshotRepository(
+      client,
+      guard.require,
+    );
+    _checkoutOutbox = StaffTableCheckoutOutbox(database, guard.require);
+    _checkoutSender = StaffTableCheckoutSender(
+      client,
+      _checkoutOutbox!,
+      reserved: true,
+    );
     _sync = StaffTableServiceSync(client, _outbox!);
     _visibility = StaffTableVisibilityRepository(
       client,
       guard.require,
       database: database,
     );
+  }
+
+  Future<List<PendingStaffTableCheckout>> pendingCheckouts() async {
+    await _initialize();
+    return _checkoutOutbox!.pending(_session!);
+  }
+
+  void _requireCheckout() {
+    if (!canCharge) {
+      throw StateError('No tienes permiso para cobrar este servicio.');
+    }
+    if (!reservedCheckoutEnabled) {
+      throw StateError('El cobro seguro todavía no está habilitado.');
+    }
+  }
+
+  Future<StaffTableCheckoutSnapshot> checkoutSnapshot(
+    Map<String, dynamic> table,
+  ) async {
+    await _initialize();
+    _requireCheckout();
+    final serviceId = table['service_id'];
+    if (serviceId is! String ||
+        table['service_state'] != 'active' ||
+        table['_has_pending_consumption'] == true) {
+      throw StateError(
+        'El servicio debe estar activo y sin consumos pendientes para cobrar.',
+      );
+    }
+    if ((await pendingCheckouts()).isNotEmpty) {
+      throw StateError('Hay un cobro pendiente que debe recuperarse primero.');
+    }
+    final snapshot = await _checkoutSnapshots!.read(
+      session: _session!,
+      tableType: tableType,
+      serviceId: serviceId,
+    );
+    if (snapshot.tableId != table['id'] ||
+        snapshot.actorId != table['service_actor_id']) {
+      throw StateError('El servicio cambió; actualiza antes de cobrar.');
+    }
+    return snapshot;
+  }
+
+  Future<PendingStaffTableCheckout> checkout({
+    required StaffTableCheckoutSnapshot snapshot,
+    required String paymentMethod,
+    required double paid,
+  }) async {
+    await _initialize();
+    _requireCheckout();
+    if (snapshot.tableType != tableType) {
+      throw StateError('El servicio no corresponde a esta pantalla.');
+    }
+    final request = await _checkoutOutbox!.prepare(
+      session: _session!,
+      snapshot: snapshot,
+      paymentMethod: paymentMethod,
+      paid: paid,
+    );
+    return _checkoutSender!.send(session: _session!, request: request);
+  }
+
+  Future<PendingStaffTableCheckout> recoverCheckout(
+    PendingStaffTableCheckout request,
+  ) async {
+    await _initialize();
+    _requireCheckout();
+    return _checkoutSender!.send(session: _session!, request: request);
   }
 
   Future<List<Map<String, dynamic>>> load() async {
@@ -180,11 +270,7 @@ class StaffTableAdminAdapter {
         );
       }
     }
-    if (canConsume) {
-      _products = const [];
-      _stockProducts = const [];
-      _promoComponents = const {};
-      catalogMessage = null;
+    if (canViewCatalog) {
       var offline = false;
       var catalogFailed = false;
       String? catalogFailureCode;
@@ -192,7 +278,10 @@ class StaffTableAdminAdapter {
         final catalog = await StaffSaleCatalogRepository(
           Supabase.instance.client,
           _saleCache!.requireSession,
-        ).load(session, permission: consumePermission);
+        ).load(
+          session,
+          permission: canConsume ? consumePermission : StaffModule.quickSale,
+        );
         await _saleCache!.replaceCatalog(session, catalog);
       } on SocketException {
         offline = true;
@@ -218,18 +307,15 @@ class StaffTableAdminAdapter {
         catalogFailureCode = 'FORMATO';
       }
       if (catalogFailed) {
+        _products = const [];
+        _stockProducts = const [];
+        _promoComponents = const {};
         catalogMessage =
             'No se pudo cargar el catálogo de productos '
             '(código ${catalogFailureCode ?? 'sin código'}). '
             'Actualiza o comparte ese código.';
       } else {
         final catalog = await _saleCache!.catalog(session);
-        if (offline) {
-          catalogMessage =
-              catalog.isEmpty
-                  ? 'Sin conexión y sin catálogo guardado. Conéctate y actualiza para cargar productos.'
-                  : 'Sin conexión. Mostrando el catálogo guardado; las existencias pueden haber cambiado.';
-        }
         final byId = {for (final item in catalog) item.id: item};
         _promoComponents = {
           for (final item in catalog)
@@ -267,18 +353,27 @@ class StaffTableAdminAdapter {
         _products = _stockProducts
             .where((item) => item.isActive)
             .toList(growable: false);
+        catalogMessage =
+            offline
+                ? catalog.isEmpty
+                    ? 'Sin conexión y sin catálogo guardado. Conéctate y actualiza para cargar productos.'
+                    : 'Sin conexión. Mostrando el catálogo guardado; las existencias pueden haber cambiado.'
+                : null;
       }
     } else {
       _products = const [];
       _stockProducts = const [];
       _promoComponents = const {};
-      catalogMessage = null;
+      catalogMessage = 'No tienes permiso para consultar el catálogo.';
     }
+    final pending = await _checkoutOutbox!.pending(session);
+    final pendingServiceIds = pending.map((item) => item.serviceId).toSet();
     final drafts = await _outbox!.drafts(session);
     if (!usingCache) {
       for (final draft in drafts.where(
         (draft) =>
             draft.tableType == tableType &&
+            !pendingServiceIds.contains(draft.id) &&
             (draft.state == 'pending' || draft.state == 'active'),
       )) {
         try {
@@ -295,7 +390,10 @@ class StaffTableAdminAdapter {
           _reportPendingSync(error, stackTrace);
         }
       }
-      for (final draft in drafts.where((draft) => draft.state == 'active')) {
+      for (final draft in drafts.where(
+        (draft) =>
+            draft.state == 'active' && !pendingServiceIds.contains(draft.id),
+      )) {
         Map<String, dynamic>? remote;
         for (final table in visible) {
           if (table['id'] == draft.tableId) {
@@ -334,7 +432,7 @@ class StaffTableAdminAdapter {
   stockForTable(Map<String, dynamic> table) async {
     await _initialize();
     tableStockMessage = null;
-    if (!globalStockEnabled || !canConsume || _products.isEmpty) {
+    if (!globalStockEnabled || !canViewCatalog || _products.isEmpty) {
       return (
         products: _products,
         promoComponents: _promoComponents,
@@ -524,6 +622,11 @@ class StaffTableAdminAdapter {
     if (!canOpen) {
       throw StateError('No tienes permiso para abrir este servicio.');
     }
+    if ((await _checkoutOutbox!.pending(
+      session,
+    )).any((pending) => pending.tableId == table['id'])) {
+      throw StateError('Recupera el cobro pendiente antes de abrir la mesa.');
+    }
     final draft = await _outbox!.open(
       session: session,
       serviceId: newUuidV4(),
@@ -561,6 +664,11 @@ class StaffTableAdminAdapter {
     final session = _session!;
     if (!canConsume) {
       throw StateError('No tienes permiso para anotar consumos.');
+    }
+    if ((await _checkoutOutbox!.pending(
+      session,
+    )).any((pending) => pending.tableId == table['id'])) {
+      throw StateError('Recupera el cobro pendiente antes de anotar consumos.');
     }
     var current = table;
     final existingService =
@@ -633,6 +741,13 @@ class StaffTableAdminAdapter {
       throw StateError('No tienes permiso para revisar consumos.');
     }
     final session = _session!;
+    if ((await _checkoutOutbox!.pending(
+      session,
+    )).any((pending) => pending.tableId == table['id'])) {
+      throw StateError(
+        'Recupera el cobro pendiente antes de revisar consumos.',
+      );
+    }
     final serviceId = table['_pending_service_id'] ?? table['service_id'];
     if (serviceId is! String) {
       throw StateError('El servicio no está disponible.');

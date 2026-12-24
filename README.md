@@ -432,6 +432,14 @@ Solo después de confirmar el diagnóstico de instalación:
    existe una referencia, muestra `SIN DATO` y mantiene los consumos offline
    pendientes de validación.
 
+   El catálogo de Mesas y Comandas también puede consultarse con permiso de
+   Venta rápida; sin permiso de consumo, las tarjetas no permiten modificar
+   la cuenta. El cobro de personal en estas pantallas está en preparación y
+   requiere `STAFF_TABLE_RESERVED_CHECKOUT=true`, desactivado por defecto.
+   No habilitarlo en producción: faltan la coordinación integral de las
+   escrituras de stock y su validación en la base real. La interfaz conserva
+   cualquier solicitud de cobro incierta para su recuperación en línea.
+
    Instalar únicamente como actualización autorizada, sin desinstalar ni
    borrar datos. Sin el flag, la gestión y el acceso de personal siguen cerrados.
    En VS Code, el perfil **App Integral (Supabase)** de

@@ -1,6 +1,119 @@
 # Avance: aislamiento por cuenta y sincronización
 
-## Punto de reanudación actualizado: stock global y tarjetas
+## Guía para continuar sin repetir — 23/12/2026
+
+1. Leer primero este punto y el siguiente. Revisar `git status --short --branch`
+   y el diff antes de editar. El corte parte de `2253db2` en `master`; consultar
+   `git log` y el estado del remoto para identificar la revisión más reciente.
+   No descartar ni sobrescribir cambios locales.
+2. Archivos del avance:
+   `AVANCE_AISLAMIENTO.md`, `README.md`,
+   `lib/features/sales/data/repositories/staff_table_admin_adapter.dart`,
+   `lib/features/sales/data/repositories/staff_table_checkout_outbox.dart`,
+   `lib/features/sales/presentation/pages/billiard_tables_page.dart`,
+   `test/staff_access_flow_test.dart` y
+   `test/staff_table_checkout_outbox_test.dart`. Por decisión del usuario se
+   guardan también las 16 imágenes originales de `assets/desktop_icons/` en el
+   repositorio para uso futuro; todavía no se integran en la app ni se incluyen
+   en la APK. Los cambios ajenos de `.vscode/settings.json` y `supabase/.temp/`
+   deben conservarse localmente sin incluirlos en este commit.
+3. No repetir las pruebas visuales ya aprobadas: tamaño y apariencia de las
+   tarjetas comparadas, ni la lectura de `Prueba` con 16 disponibles ya
+   observada. No reinstalar APK para repetirlas. Las correcciones locales
+   posteriores aún no están en los teléfonos; su validación física específica
+   sigue pendiente y requiere autorización antes de instalar.
+4. Ya pasaron `dart analyze` sobre los cinco archivos Dart modificados,
+   `dart format --output=none --set-exit-if-changed` sobre esos archivos y
+   estas pruebas simuladas:
+
+   ```powershell
+   flutter test --no-pub --dart-define=STAFF_TABLE_GLOBAL_STOCK=true --dart-define=STAFF_TABLE_RESERVED_CHECKOUT=true test\staff_access_flow_test.dart test\staff_table_checkout_outbox_test.dart test\staff_table_checkout_snapshot_repository_test.dart
+   flutter test --no-pub test\staff_access_flow_test.dart
+   ```
+
+   No repetirlas por rutina; ejecutar solo las pruebas afectadas por cambios
+   nuevos. Estos resultados no sustituyen la validación real de concurrencia,
+   promociones o presentaciones.
+5. Continuar con la coordinación integral de reservas: estudiar las escrituras
+   heredadas del propietario y el consumo de personal, compararlas con las
+   definiciones efectivas antes de preparar cambios y comprobar que todas las
+   rutas relevantes compartan la coordinación. El catálogo y la integración
+   local de cobro ya existen; no volver a implementarlos desde cero.
+6. Usar Supabase/PostgreSQL real, **sin Docker**. Las consultas de lectura no
+   sustituyen las pruebas de concurrencia. No desplegar SQL, escribir datos,
+   modificar permisos, realizar cobros ni instalar APK sin autorización
+   explícita. Mantener `STAFF_TABLE_RESERVED_CHECKOUT` apagado; el cobro
+   todavía no está listo para producción.
+7. El archivo `initial_setup_page.dart` aparece etiquetado en la conversación,
+   pero no forma parte de esta tarea: no modificarlo ni ejecutar sus pruebas
+   salvo una petición concreta.
+
+Mensaje sugerido para retomar:
+
+> Continúa desde «Guía para continuar sin repetir» y el «Punto de reanudación»
+> de AVANCE_AISLAMIENTO.md. Revisa primero el árbol y conserva los cambios
+> locales y ajenos. No repitas implementaciones ni pruebas ya aprobadas;
+> ejecuta únicamente pruebas afectadas por cambios nuevos. Sigue con la
+> coordinación integral de reservas. Usa la base real sin Docker, mantén el
+> cobro desactivado y pide autorización antes de escribir en la base, desplegar
+> SQL, cobrar o instalar APK. No trabajes en initial_setup_page.dart salvo que
+> te lo pida.
+
+## Punto de reanudación: catálogo y cobro protegido en preparación
+
+- El avance de esta sección parte de `2253db2` y no se ha instalado en los
+  teléfonos. Consultar el commit y el estado del remoto antes de continuar.
+  Conservar los cambios ajenos del árbol.
+- Una consulta autenticada de solo lectura confirmó para el Encargado de
+  prueba Venta rápida, cobro y vista de todas las mesas/comandas, pero no
+  consumo en esos módulos. No se modificaron sus permisos.
+- La pantalla original ahora carga el catálogo si tiene permiso de consumo o
+  de Venta rápida. Sin consumo, muestra las tarjetas y sus controles
+  deshabilitados, incluido el toque. Si no tiene ninguno, informa que el
+  catálogo no está disponible por permisos.
+- Se integró localmente el cobro de personal con instantánea autoritativa,
+  pago suficiente, confirmación en línea y solicitud persistente recuperable
+  con el mismo UUID. La bandera `STAFF_TABLE_RESERVED_CHECKOUT` está apagada
+  por defecto; no habilitarla en producción. La recuperación pendiente
+  bloquea cambios locales del servicio y no borra una cuenta reabierta.
+  Los rechazos definitivos, incluido `PST04`, descartan solo solicitudes sin
+  comprobante ni venta aplicada.
+- La última revisión remota de solo lectura confirmó que
+  `staff_table_checkout_reserved` aún no existe y `staff_table_checkout`
+  no está concedida a `authenticated`. La función
+  `staff_table_checkout_snapshot` sí está concedida.
+  `staff_table_add_consumption` concedida todavía no comparte el bloqueo
+  global ni llama a `staff_stock_assert_change`. Los SQL de preparación de
+  Mesas siguen marcados para no desplegar.
+- Aclaración: Cuenta personal **sí** coordina las rutas comprobadas:
+  `staff_personal_save_versioned` delega en `staff_personal_save_account`,
+  que llama a `staff_stock_assert_change`;
+  `staff_personal_checkout_versioned` delega en
+  `staff_personal_checkout_reserved`, que llama a
+  `staff_stock_assert_reserved_checkout`. Esto no cubre las escrituras
+  heredadas del propietario, que aún deben coordinarse.
+- Validación local simulada: análisis Dart sin errores y tres pruebas Flutter
+  focalizadas con ambos pilotos activados, incluida respuesta perdida,
+  recuperación idempotente, rechazo `PST04` y protección del servicio reabierto.
+  También pasó el flujo de personal con los pilotos apagados. Se corrigió una
+  actualización del catálogo que podía ocultar prematuramente el aviso de
+  error antes de completar la carga. Estas pruebas no demuestran concurrencia
+  real ni validan promociones o presentaciones en el cobro.
+  La consulta remota adicional de solo lectura falló por transporte; no se
+  hicieron cambios en la base ni se usó Docker.
+- Sigue pendiente completar y revisar la coordinación de todas las escrituras
+  relevantes, probar productos, promociones y presentaciones, y verificar
+  concurrencia real antes de habilitar el cobro. Solicitar autorización
+  explícita antes de desplegar SQL o escribir en la base real y antes de
+  instalar APK. No cobrar ni modificar cuentas reales sin autorización.
+- Para retomar: **«Continúa desde el Punto de reanudación de
+  AVANCE_AISLAMIENTO.md; revisa el árbol y no repitas las pruebas visuales
+  aprobadas ni habilites el cobro o modifiques la base real sin autorización»**.
+
+## Punto anterior: stock global y tarjetas (histórico)
+
+Las observaciones y tareas pendientes de esta sección describen el estado
+anterior; el punto de reanudación superior contiene la situación actual.
 
 - Base de trabajo: commit `fe3246e`. Se implementó localmente la consulta de
   disponibilidad global para Mesas y Comandas de personal, con la RPC existente

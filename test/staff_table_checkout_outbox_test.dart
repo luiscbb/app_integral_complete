@@ -40,6 +40,7 @@ void main() {
       var failFinalLocalCheck = false;
       var localChecks = 0;
       var remoteCommitted = false;
+      var rejectStock = false;
       final requestIds = <String>[];
       final receiptItems = [
         {
@@ -115,10 +116,23 @@ void main() {
         'test-key',
         authOptions: const AuthClientOptions(autoRefreshToken: false),
         httpClient: MockClient((request) async {
-          expect(request.url.path, '/rest/v1/rpc/staff_table_checkout');
+          expect(
+            request.url.path,
+            rejectStock
+                ? '/rest/v1/rpc/staff_table_checkout_reserved'
+                : '/rest/v1/rpc/staff_table_checkout',
+          );
           expect(request.headers['authorization'], 'Bearer token');
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           expect(body.containsKey('expected_service_actor_id'), isFalse);
+          if (rejectStock) {
+            return http.Response(
+              jsonEncode({'code': 'PST04', 'message': 'Stock insuficiente'}),
+              409,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
           final requestId = body['requested_request_id'] as String;
           requestIds.add(requestId);
           remoteReceipt['request_id'] = requestId;
@@ -200,7 +214,7 @@ void main() {
         );
         var checkoutOutbox = StaffTableCheckoutOutbox(db, requireSession);
         var sender = StaffTableCheckoutSender(client, checkoutOutbox);
-        final prepared = await checkoutOutbox.prepare(
+        var prepared = await checkoutOutbox.prepare(
           session: session,
           snapshot: snapshot,
           paymentMethod: 'Efectivo',
@@ -214,6 +228,23 @@ void main() {
             paid: 9,
           ),
           throwsArgumentError,
+        );
+        rejectStock = true;
+        await expectLater(
+          StaffTableCheckoutSender(
+            client,
+            checkoutOutbox,
+            reserved: true,
+          ).send(session: session, request: prepared),
+          throwsA(isA<PostgrestException>()),
+        );
+        expect(await checkoutOutbox.pending(session), isEmpty);
+        rejectStock = false;
+        prepared = await checkoutOutbox.prepare(
+          session: session,
+          snapshot: snapshot,
+          paymentMethod: 'Efectivo',
+          paid: 10,
         );
         await expectLater(
           sender.send(session: session, request: prepared),
@@ -243,6 +274,48 @@ void main() {
           isNotNull,
         );
         expect(await db.query('sales_history'), isEmpty);
+        const reopenedServiceId = '10000000-0000-4000-8000-000000000003';
+        await db.update(
+          'staff_table_service_drafts',
+          {'state': 'closed'},
+          where: 'service_id = ?',
+          whereArgs: [snapshot.serviceId],
+        );
+        await StaffTableServiceOutbox(db, requireSession).open(
+          session: session,
+          serviceId: reopenedServiceId,
+          tableId: 7,
+          tableType: 'Billar',
+          openedAt: DateTime.utc(2026, 11, 18, 19),
+        );
+        await expectLater(
+          checkoutOutbox.applyReceipt(session: session, request: persisted),
+          throwsStateError,
+        );
+        expect(
+          (await db.query(
+            'staff_table_service_drafts',
+            where: 'service_id = ?',
+            whereArgs: [reopenedServiceId],
+          )).single['state'],
+          'pending',
+        );
+        expect(
+          (await checkoutOutbox.pending(session)).single.receipt,
+          isNotNull,
+        );
+        expect(await db.query('sales_history'), isEmpty);
+        await db.delete(
+          'staff_table_service_drafts',
+          where: 'service_id = ?',
+          whereArgs: [reopenedServiceId],
+        );
+        await db.update(
+          'staff_table_service_drafts',
+          {'state': 'active'},
+          where: 'service_id = ?',
+          whereArgs: [snapshot.serviceId],
+        );
         await db.insert('table_sync_conflicts', {
           'actor_id': session.actorId,
           'billar_id': session.billarId,

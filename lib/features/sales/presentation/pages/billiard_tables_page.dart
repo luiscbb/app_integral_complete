@@ -9,6 +9,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../data/repositories/sales_repository.dart';
 import '../../data/repositories/staff_table_admin_adapter.dart';
+import '../../data/repositories/staff_table_checkout_outbox.dart';
+import '../../data/repositories/staff_table_checkout_snapshot_repository.dart';
 import '../../domain/entities/sale_item_entity.dart';
 import '../../../inventory/data/repositories/product_repository.dart';
 import '../../../inventory/domain/entities/product_entity.dart';
@@ -45,6 +47,8 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
   bool _isLoading = true;
   bool _isRefreshingCloud = false;
   bool _isRefreshingStaff = false;
+  bool _isRecoveringStaffCheckout = false;
+  List<PendingStaffTableCheckout> _pendingStaffCheckouts = [];
   String? _loadError;
   Timer? _ticker;
   RealtimeChannel? _tablesChannel;
@@ -76,9 +80,11 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
         if (!_isLoading && mounted) setState(() {});
         try {
           final tables = await adapter.load();
+          final pending = await adapter.pendingCheckouts();
           if (!mounted) return;
           setState(() {
             _tables = tables;
+            _pendingStaffCheckouts = pending;
             _conflictingTableIds = {};
             _isLoading = false;
             _loadError = null;
@@ -112,6 +118,41 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
 
     if (refreshCloud) {
       await _reloadFromCloud();
+    }
+  }
+
+  Future<void> _recoverStaffCheckout() async {
+    final adapter = widget.staffAdapter;
+    if (adapter == null || _isRecoveringStaffCheckout || _isRefreshingStaff) {
+      return;
+    }
+    setState(() => _isRecoveringStaffCheckout = true);
+    try {
+      final pending = await adapter.pendingCheckouts();
+      if (pending.length != 1) {
+        throw StateError('El cobro pendiente no es único.');
+      }
+      final result = await adapter.recoverCheckout(pending.single);
+      if (result.localSaleId == null) {
+        throw StateError('El cobro sigue pendiente de aplicarse localmente.');
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cobro recuperado y aplicado.')),
+      );
+      await _load();
+    } catch (error, stackTrace) {
+      debugPrint(
+        '[BilliardTablesPage] Error recuperando cobro: $error\n$stackTrace',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo recuperar el cobro: $error')),
+        );
+        await _load();
+      }
+    } finally {
+      if (mounted) setState(() => _isRecoveringStaffCheckout = false);
     }
   }
 
@@ -239,6 +280,29 @@ class _BilliardTablesPageState extends State<BilliardTablesPage> {
                         TextButton(
                           onPressed: () => _load(refreshCloud: true),
                           child: const Text('ACTUALIZAR'),
+                        ),
+                      ],
+                    ),
+                  if (_pendingStaffCheckouts.isNotEmpty)
+                    MaterialBanner(
+                      content: const Text(
+                        'Hay un cobro pendiente. Recupéralo antes de modificar '
+                        'la mesa o iniciar otro cobro.',
+                      ),
+                      leading: const Icon(Icons.sync_problem),
+                      actions: [
+                        TextButton(
+                          onPressed:
+                              widget.staffAdapter?.canCharge == true &&
+                                      widget
+                                              .staffAdapter
+                                              ?.reservedCheckoutEnabled ==
+                                          true &&
+                                      !_isRefreshingStaff &&
+                                      !_isRecoveringStaffCheckout
+                                  ? _recoverStaffCheckout
+                                  : null,
+                          child: const Text('RECUPERAR COBRO'),
                         ),
                       ],
                     ),
@@ -401,6 +465,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   Map<int, Map<int, int>> _promoComponents = {};
   Map<int, double> _reservedOthers = {};
   bool _staffStockKnown = true;
+  List<PendingStaffTableCheckout> _pendingStaffCheckouts = [];
   bool _isLoading = true;
   bool _isInitializing = false;
   bool _isRecoveringPromo = false;
@@ -423,6 +488,8 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   bool _resolvingStock = false;
 
   bool get _isComanda => widget.tableData['table_type'] == 'Comanda';
+  bool get _canStartTimer =>
+      widget.staffAdapter?.canOpen ?? (_prefs.hourlyRate > 0);
   String get _tableSaleType =>
       _isComanda
           ? 'Comanda: ${widget.tableData['name'] ?? 'Mesa'}'
@@ -629,6 +696,9 @@ class _TableDetailPageState extends State<_TableDetailPage> {
     final staffStock = await widget.staffAdapter?.stockForTable(
       _staffTableData,
     );
+    final pending =
+        await widget.staffAdapter?.pendingCheckouts() ??
+        const <PendingStaffTableCheckout>[];
     final prods = staffStock?.products ?? await _productRepo.getAll();
     final promoComponents =
         staffStock?.promoComponents ?? await _loadPromoComponents(prods);
@@ -649,12 +719,16 @@ class _TableDetailPageState extends State<_TableDetailPage> {
         _promoComponents = promoComponents;
         _reservedOthers = reservedOthers;
         _staffStockKnown = staffStock?.stockKnown ?? true;
+        _pendingStaffCheckouts = pending;
         _isLoading = false;
       });
       // Solo preguntar si hay tarifa, no hay timer, no hay ordenes, y no hemos preguntado antes
       if (!_isComanda &&
           _startTime == null &&
-          (_prefs.hourlyRate > 0 || widget.staffAdapter?.canOpen == true) &&
+          _canStartTimer &&
+          !_pendingStaffCheckouts.any(
+            (pending) => pending.tableId == widget.tableData['id'],
+          ) &&
           _orders.isEmpty &&
           !_askedTimer) {
         _askedTimer = true;
@@ -1203,6 +1277,15 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   }
 
   Future<void> _addProduct(ProductEntity p) async {
+    if (_isCheckingOut) return;
+    if (widget.staffAdapter != null && !widget.staffAdapter!.canConsume) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No tienes permiso para anotar consumos.'),
+        ),
+      );
+      return;
+    }
     if (_staffStockMutation) return;
     if (_refreshingStaffStock) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1262,6 +1345,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
   }
 
   Future<void> _removeItem(int idx) async {
+    if (_isCheckingOut) return;
     final adapter = widget.staffAdapter;
     if (adapter != null) {
       if (_resolvingStock) return;
@@ -1365,6 +1449,214 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       tableName: widget.tableData['name'],
     );
     // Ya no iniciamos timer automáticamente aquí, solo guardamos ordenes
+  }
+
+  Future<(double, String)?> _staffPaymentDialog(
+    StaffTableCheckoutSnapshot snapshot,
+  ) async {
+    var paidText = snapshot.total.toStringAsFixed(2);
+    var method = 'Efectivo';
+    String? error;
+    return showDialog<(double, String)>(
+      context: context,
+      builder:
+          (dialogContext) => StatefulBuilder(
+            builder:
+                (dialogContext, setDialogState) => AlertDialog(
+                  title: Text('COBRAR - ${widget.tableData['name']}'),
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (snapshot.timeCost > 0)
+                          ListTile(
+                            title: const Text('Tiempo de juego'),
+                            trailing: Text(
+                              '\$${snapshot.timeCost.toStringAsFixed(2)}',
+                            ),
+                          ),
+                        for (final item in snapshot.items)
+                          ListTile(
+                            title: Text(
+                              '${item.productName} × ${item.quantity}',
+                            ),
+                            trailing: Text(
+                              '\$${(item.price * item.quantity).toStringAsFixed(2)}',
+                            ),
+                          ),
+                        Text('Total: \$${snapshot.total.toStringAsFixed(2)}'),
+                        DropdownButton<String>(
+                          value: method,
+                          isExpanded: true,
+                          items:
+                              ['Efectivo', 'Tarjeta', 'Transferencia']
+                                  .map(
+                                    (value) => DropdownMenuItem(
+                                      value: value,
+                                      child: Text(value),
+                                    ),
+                                  )
+                                  .toList(),
+                          onChanged: (value) {
+                            if (value != null) {
+                              setDialogState(() => method = value);
+                            }
+                          },
+                        ),
+                        if (method == 'Efectivo')
+                          TextFormField(
+                            initialValue: paidText,
+                            onChanged: (value) => paidText = value,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Monto recibido',
+                            ),
+                          ),
+                        if (error != null)
+                          Text(
+                            error!,
+                            style: const TextStyle(color: Colors.redAccent),
+                          ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogContext),
+                      child: const Text('Cancelar'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        final paid =
+                            method == 'Efectivo'
+                                ? double.tryParse(
+                                  paidText.trim().replaceAll(',', '.'),
+                                )
+                                : snapshot.total;
+                        if (paid == null ||
+                            !paid.isFinite ||
+                            paid < snapshot.total) {
+                          setDialogState(
+                            () => error = 'El monto debe cubrir el total.',
+                          );
+                          return;
+                        }
+                        Navigator.pop(dialogContext, (paid, method));
+                      },
+                      child: const Text('CONFIRMAR'),
+                    ),
+                  ],
+                ),
+          ),
+    );
+  }
+
+  void _finishStaffCheckout(PendingStaffTableCheckout checkout) {
+    final receipt = checkout.receipt;
+    if (checkout.localSaleId == null || receipt == null) {
+      throw StateError('El cobro sigue pendiente de confirmación.');
+    }
+    final items =
+        (receipt['items'] as List)
+            .map(
+              (raw) => SaleItemEntity(
+                productId: (raw as Map)['product_id'] as int?,
+                productName: raw['product_name'] as String,
+                price: (raw['price_at_sale'] as num).toDouble(),
+                quantity: (raw['quantity'] as num).toDouble(),
+              ),
+            )
+            .toList();
+    Navigator.of(context).pop({
+      'items': items,
+      'total': (receipt['total'] as num).toDouble(),
+      'paid': (receipt['paid'] as num).toDouble(),
+      'method': receipt['payment_method'] as String,
+      'saleType': receipt['sale_type'] as String,
+    });
+  }
+
+  Future<void> _staffCheckout({bool recover = false}) async {
+    final adapter = widget.staffAdapter;
+    if (adapter == null || _isCheckingOut) return;
+    setState(() => _isCheckingOut = true);
+    try {
+      final pending = await adapter.pendingCheckouts();
+      PendingStaffTableCheckout result;
+      if (recover) {
+        if (pending.length != 1 ||
+            pending.single.tableId != widget.tableData['id']) {
+          throw StateError('Recupera el cobro desde la lista de mesas.');
+        }
+        result = await adapter.recoverCheckout(pending.single);
+      } else {
+        if (pending.isNotEmpty) {
+          throw StateError('Recupera el cobro pendiente antes de continuar.');
+        }
+        final snapshot = await adapter.checkoutSnapshot(_staffTableData);
+        if (snapshot.total <= 0) {
+          throw StateError('El servicio no tiene un importe para cobrar.');
+        }
+        if (!mounted) return;
+        final payment = await _staffPaymentDialog(snapshot);
+        if (payment == null || !mounted) return;
+        result = await adapter.checkout(
+          snapshot: snapshot,
+          paid: payment.$1,
+          paymentMethod: payment.$2,
+        );
+      }
+      if (result.localSaleId == null || result.receipt == null) {
+        throw StateError('El cobro sigue pendiente de confirmación.');
+      }
+      if (mounted) {
+        try {
+          _finishStaffCheckout(result);
+        } catch (error, stackTrace) {
+          debugPrint(
+            '[TableDetailPage] Cobro confirmado; error en comprobante: '
+            '$error\n$stackTrace',
+          );
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Cobro confirmado, pero no se pudo abrir el comprobante.',
+              ),
+            ),
+          );
+          Navigator.of(context).pop();
+        }
+      }
+    } catch (error, stackTrace) {
+      debugPrint('[TableDetailPage] Error en cobro: $error\n$stackTrace');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se confirmó el cobro: $error')),
+        );
+        try {
+          final pending = await adapter.pendingCheckouts();
+          if (mounted) setState(() => _pendingStaffCheckouts = pending);
+        } catch (pendingError, pendingStack) {
+          debugPrint(
+            '[TableDetailPage] Error consultando cobros pendientes: '
+            '$pendingError\n$pendingStack',
+          );
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'No se pudo consultar el cobro pendiente: $pendingError',
+                ),
+              ),
+            );
+          }
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _isCheckingOut = false);
+    }
   }
 
   Future<void> _checkout() async {
@@ -1643,7 +1935,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
         titleSpacing: 0,
         actions: [
           if (widget.staffAdapter?.globalStockEnabled == true &&
-              widget.staffAdapter?.canConsume == true)
+              widget.staffAdapter?.canViewCatalog == true)
             IconButton(
               tooltip: 'Actualizar existencias',
               icon: const Icon(Icons.refresh),
@@ -1754,10 +2046,7 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                       ),
                                     ),
                           ),
-                        if (!_isComanda &&
-                            _startTime == null &&
-                            (_prefs.hourlyRate > 0 ||
-                                widget.staffAdapter?.canOpen == true))
+                        if (!_isComanda && _startTime == null && _canStartTimer)
                           TextButton.icon(
                             icon: const Icon(
                               Icons.play_circle,
@@ -1855,8 +2144,16 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                             final q = _quantityInOrder(p.id);
                                             final displayStock =
                                                 _availableStock(p);
+                                            final canConsume =
+                                                widget
+                                                    .staffAdapter
+                                                    ?.canConsume ??
+                                                true;
                                             return GestureDetector(
-                                              onTap: () => _addProduct(p),
+                                              onTap:
+                                                  canConsume
+                                                      ? () => _addProduct(p)
+                                                      : null,
                                               child: ProductSaleCard(
                                                 product: p.copyWith(
                                                   stock:
@@ -1877,6 +2174,8 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                                   }
                                                 },
                                                 showButtons: true,
+                                                quantityControlsEnabled:
+                                                    canConsume,
                                                 stockIsSaleUnits:
                                                     widget.staffAdapter !=
                                                         null ||
@@ -1920,7 +2219,53 @@ class _TableDetailPageState extends State<_TableDetailPage> {
         color: const Color(0xFF1A1A1A),
         child:
             widget.staffAdapter != null
-                ? const SizedBox.shrink()
+                ? widget.staffAdapter!.canCharge
+                    ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!widget.staffAdapter!.reservedCheckoutEnabled)
+                          const Text(
+                            'Cobro seguro aún no habilitado.',
+                            style: TextStyle(color: Colors.orangeAccent),
+                          ),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: primary,
+                            minimumSize: const Size(double.infinity, 52),
+                          ),
+                          onPressed:
+                              !widget.staffAdapter!.reservedCheckoutEnabled ||
+                                      _isLoading ||
+                                      _detailLoadError != null ||
+                                      _isCheckingOut ||
+                                      _staffStockMutation ||
+                                      _refreshingStaffStock ||
+                                      (_pendingStaffCheckouts.isEmpty &&
+                                          (_staffTableData['service_state'] !=
+                                                  'active' ||
+                                              _staffTableData['_has_pending_consumption'] ==
+                                                  true)) ||
+                                      (_pendingStaffCheckouts.isNotEmpty &&
+                                          _pendingStaffCheckouts.every(
+                                            (pending) =>
+                                                pending.tableId !=
+                                                widget.tableData['id'],
+                                          ))
+                                  ? null
+                                  : () => _staffCheckout(
+                                    recover: _pendingStaffCheckouts.isNotEmpty,
+                                  ),
+                          child: Text(
+                            _pendingStaffCheckouts.isNotEmpty
+                                ? 'RECUPERAR COBRO'
+                                : _isComanda
+                                ? 'COBRAR / CERRAR COMANDA'
+                                : 'COBRAR',
+                          ),
+                        ),
+                      ],
+                    )
+                    : const SizedBox.shrink()
                 : ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: primary,
