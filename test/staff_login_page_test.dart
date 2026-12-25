@@ -104,8 +104,8 @@ void main() {
         await tester.pumpWidget(const MaterialApp(home: LoginPage()));
         await tester.enterText(find.byType(TextField).at(0), ' CAJERO..01 ');
         await tester.enterText(find.byType(TextField).at(1), 'test-password');
-        await tester.ensureVisible(find.text('ENTRAR'));
-        await tester.tap(find.text('ENTRAR'));
+        await tester.ensureVisible(find.text('INICIAR SESIÓN'));
+        await tester.tap(find.text('INICIAR SESIÓN'));
         for (var i = 0; i < 100; i++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 20)),
@@ -131,8 +131,8 @@ void main() {
           find.byType(TextField).at(0),
           'Owner@Example.com',
         );
-        await tester.ensureVisible(find.text('ENTRAR'));
-        await tester.tap(find.text('ENTRAR'));
+        await tester.ensureVisible(find.text('INICIAR SESIÓN'));
+        await tester.tap(find.text('INICIAR SESIÓN'));
         for (var i = 0; i < 100; i++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 20)),
@@ -146,8 +146,8 @@ void main() {
         expect(submittedEmail, 'Owner@Example.com');
 
         inactiveOwner = true;
-        await tester.ensureVisible(find.text('ENTRAR'));
-        await tester.tap(find.text('ENTRAR'));
+        await tester.ensureVisible(find.text('INICIAR SESIÓN'));
+        await tester.tap(find.text('INICIAR SESIÓN'));
         for (var i = 0; i < 100; i++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 20)),

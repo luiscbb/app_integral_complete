@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -143,6 +144,55 @@ void main() {
         expect(localPlayers[0]['golden_breaks'], 1);
         expect(localPlayers[1]['losses'], 1);
         expect(await db.query('pending_manual_matches'), hasLength(1));
+        expect(await repository.getMatchesForPlayer(1), hasLength(1));
+        final opening = Completer<void>();
+        final resume = Completer<void>();
+        final delayedRepository = MatchRepository(
+          client: client,
+          preferences: scoped,
+          openDatabase: () async {
+            opening.complete();
+            await resume.future;
+            return db;
+          },
+        );
+        final oldRead = expectLater(
+          delayedRepository.getMatchesForPlayer(1),
+          throwsStateError,
+        );
+        await opening.future;
+        try {
+          await client.auth.signInWithPassword(
+            email: 'a@b.test',
+            password: 'test',
+          );
+        } finally {
+          resume.complete();
+        }
+        await oldRead;
+        final readLocked = Completer<void>();
+        final releaseRead = Completer<void>();
+        final blocker = db.transaction((_) async {
+          readLocked.complete();
+          await releaseRead.future;
+        });
+        await readLocked.future;
+        try {
+          final staleResult = expectLater(
+            repository.getMatchesForPlayer(1),
+            throwsStateError,
+          );
+          await Future<void>.delayed(Duration.zero);
+          await client.auth.signInWithPassword(
+            email: 'a@b.test',
+            password: 'test',
+          );
+          releaseRead.complete();
+          await staleResult;
+        } finally {
+          if (!releaseRead.isCompleted) releaseRead.complete();
+          await blocker;
+        }
         final session = SyncSessionGuard(client, scoped).capture();
         final sync = ManualMatchSync(client, scoped);
         await db.update(

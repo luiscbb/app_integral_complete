@@ -533,11 +533,30 @@ test('global stock requirements share promo and presentation components', async 
       `select public.staff_quick_sale_stock_reserve($1, 'B', '[]'::jsonb)`,
       [reservationOne],
     );
-    const conflictItem = '30000000-0000-0000-0000-000000000005';
-    assert.equal(
-      (await addConsumption(conflictItem, conflictService, 'Billar', 20)).service_state,
-      'conflict',
+    const rejectedConflictItem = '30000000-0000-0000-0000-000000000005';
+    await assert.rejects(
+      addConsumption(rejectedConflictItem, conflictService, 'Billar', 20),
+      error => error.code === 'PST04',
     );
+    assert.equal(
+      (await db.query(
+        `select count(*)::int as n from public.staff_table_service_consumptions
+         where request_id = $1`,
+        [rejectedConflictItem],
+      )).rows[0].n,
+      0,
+    );
+    const conflictItem = '30000000-0000-0000-0000-000000000007';
+    const confirmedConflict = await addConsumption(
+      conflictItem, conflictService, 'Billar', 1,
+    );
+    assert.equal(confirmedConflict.service_state, 'conflict');
+    await db.query(`update public.products set stock = 0 where id = 1`);
+    assert.deepEqual(
+      await addConsumption(conflictItem, conflictService, 'Billar', 1),
+      confirmedConflict,
+    );
+    await db.query(`update public.products set stock = 18 where id = 1`);
     const lateItem = '30000000-0000-0000-0000-000000000006';
     assert.equal((await addConsumption(lateItem, closedService, 'Comanda', 20)).late, true);
     await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [actorTwo]);

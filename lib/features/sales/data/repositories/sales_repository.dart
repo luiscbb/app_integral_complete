@@ -49,11 +49,21 @@ class SalesRepository {
     return actorId;
   }
 
-  void _requireTableScope(String actorId, String billarId) {
-    if (_currentActorId() != actorId || _prefs.billarId != billarId) {
+  void _requireTableScope(String actorId, String billarId, int generation) {
+    if (!_isSaleScopeCurrent(actorId, billarId, generation)) {
       throw StateError(
         'La cuenta o el billar cambió durante la operación de mesas.',
       );
+    }
+  }
+
+  bool _isSaleScopeCurrent(String actorId, String billarId, int generation) {
+    try {
+      return _prefs.billarId == billarId &&
+          _prefs.scopeGeneration == generation &&
+          _currentActorId() == actorId;
+    } on StateError {
+      return false;
     }
   }
 
@@ -86,11 +96,12 @@ class SalesRepository {
       );
     }
     final billarId = _prefs.billarId;
+    final generation = _prefs.scopeGeneration;
     final db = await _db.database;
     final now = DateTime.now().toIso8601String();
 
     final saleId = await db.transaction((txn) async {
-      if (_prefs.billarId != billarId || _currentActorId() != actorId) {
+      if (!_isSaleScopeCurrent(actorId, billarId, generation)) {
         throw SaleScopeException(
           'La cuenta o el billar cambió durante el registro de la venta.',
         );
@@ -193,15 +204,21 @@ class SalesRepository {
           whereArgs: ['quick_sale', billarId],
         );
       }
-      if (_prefs.billarId != billarId || _currentActorId() != actorId) {
+      if (!_isSaleScopeCurrent(actorId, billarId, generation)) {
         throw SaleScopeException(
-          'La cuenta o el billar cambió durante el registro de la venta.',
+          'La venta quedó guardada en la cuenta anterior. '
+          'Verifica su estado antes de volver a cobrar.',
         );
       }
       return id;
     });
 
     // Intentar sync inmediata (fire-and-forget); si falla, SyncService reintentará luego.
+    if (!_isSaleScopeCurrent(actorId, billarId, generation)) {
+      throw SaleScopeException(
+        'La cuenta o el billar cambió durante el registro de la venta.',
+      );
+    }
     _sync.schedulePendingSync();
 
     return saleId;
@@ -219,11 +236,12 @@ class SalesRepository {
       throw SaleScopeException('Se requiere una sesión para anular la venta.');
     }
     final billarId = _prefs.billarId;
+    final generation = _prefs.scopeGeneration;
     final db = await _db.database;
     final changedProducts = <int>{};
     final result = await db.transaction((txn) async {
       void requireBillar() {
-        if (_prefs.billarId != billarId || _currentActorId() != actorId) {
+        if (!_isSaleScopeCurrent(actorId, billarId, generation)) {
           throw SaleScopeException(
             'La cuenta o el billar cambió durante la anulación.',
           );
@@ -328,10 +346,23 @@ class SalesRepository {
 
     // La cola procesa tanto anulaciones nuevas como pendientes y reintenta si
     // falla la red, incluso cuando la venta ya tiene cloud_id.
+    void requireOriginalScope() {
+      if (!_isSaleScopeCurrent(actorId, billarId, generation)) {
+        throw SaleScopeException(
+          result
+              ? 'La anulación quedó guardada en la cuenta anterior. '
+                  'Verifica su estado antes de volver a intentarlo.'
+              : 'La cuenta o el billar cambió durante la anulación.',
+        );
+      }
+    }
+    requireOriginalScope();
     if (result) {
       _sync.schedulePendingSync();
       for (final productId in changedProducts) {
+        requireOriginalScope();
         await _productRepo.syncProductById(productId);
+        requireOriginalScope();
       }
     }
 
@@ -433,11 +464,12 @@ class SalesRepository {
     int tableId,
     String billarId,
     String actorId,
+    int generation,
     Map<String, Object?> values,
   ) async {
     final db = await _db.database;
     await db.transaction((txn) async {
-      _requireTableScope(actorId, billarId);
+      _requireTableScope(actorId, billarId, generation);
       final updated = await txn.update(
         'billiard_tables',
         values,
@@ -447,7 +479,7 @@ class SalesRepository {
       if (updated != 1) {
         throw StateError('La mesa no pertenece al billar actual o no existe.');
       }
-      _requireTableScope(actorId, billarId);
+      _requireTableScope(actorId, billarId, generation);
     });
   }
 
@@ -458,6 +490,7 @@ class SalesRepository {
   }) async {
     final actorId = _captureActorId();
     final billarId = _prefs.billarId;
+    final generation = _prefs.scopeGeneration;
     final ordersJson = jsonEncode(
       items
           .map(
@@ -470,14 +503,14 @@ class SalesRepository {
           )
           .toList(),
     );
-    await _updateTable(tableId, billarId, actorId, {
+    await _updateTable(tableId, billarId, actorId, generation, {
       'orders': ordersJson,
       'is_occupied': items.isEmpty ? 0 : 1,
       if (items.isEmpty) 'start_time': null,
       'synced': 0,
     });
     // Ya no usamos temp_reservations para mesas; billiard_tables.orders es la fuente de verdad.
-    await _pushTableToCloud(tableId, billarId, actorId);
+    await _pushTableToCloud(tableId, billarId, actorId, generation);
   }
 
   /// Suma las cantidades reservadas (aún no cobradas) de cada producto en
@@ -496,6 +529,7 @@ class SalesRepository {
       throw StateError('Se requiere una sesión para consultar reservas.');
     }
     final billarId = _prefs.billarId;
+    final generation = _prefs.scopeGeneration;
     final db = await _db.database;
     String where = 'billar_id = ? AND is_occupied = 1 AND is_deleted = 0';
     final args = <dynamic>[billarId];
@@ -542,7 +576,7 @@ class SalesRepository {
     }
 
     // Las mesas ya se consideran desde billiard_tables.orders.
-    if (_prefs.billarId != billarId || _currentActorId() != actorId) {
+    if (!_isSaleScopeCurrent(actorId, billarId, generation)) {
       throw StateError(
         'La cuenta o el billar cambió durante la consulta de reservas.',
       );
@@ -550,7 +584,7 @@ class SalesRepository {
     final otherReservations = await _reservations.getReservedQuantities(
       excludeSources: {'table', if (excludeSource != null) excludeSource},
     );
-    if (_prefs.billarId != billarId || _currentActorId() != actorId) {
+    if (!_isSaleScopeCurrent(actorId, billarId, generation)) {
       throw StateError(
         'La cuenta o el billar cambió durante la consulta de reservas.',
       );
@@ -579,7 +613,7 @@ class SalesRepository {
         );
       }
     }
-    if (_prefs.billarId != billarId || _currentActorId() != actorId) {
+    if (!_isSaleScopeCurrent(actorId, billarId, generation)) {
       throw StateError(
         'La cuenta o el billar cambió durante la consulta de reservas.',
       );
@@ -594,22 +628,24 @@ class SalesRepository {
   Future<void> occupyTable(int tableId) async {
     final actorId = _captureActorId();
     final billarId = _prefs.billarId;
+    final generation = _prefs.scopeGeneration;
     // Guardar en UTC para que Supabase (columna timestamptz) lo interprete
     // correctamente y el calculo de tiempo coincida entre dispositivos.
-    await _updateTable(tableId, billarId, actorId, {
+    await _updateTable(tableId, billarId, actorId, generation, {
       'is_occupied': 1,
       'start_time': DateTime.now().toUtc().toIso8601String(),
       'synced': 0,
     });
-    await _pushTableToCloud(tableId, billarId, actorId);
+    await _pushTableToCloud(tableId, billarId, actorId, generation);
   }
 
   Future<void> freeTable(int tableId) async {
     final actorId = _captureActorId();
     final billarId = _prefs.billarId;
+    final generation = _prefs.scopeGeneration;
     final db = await _db.database;
     await db.transaction((txn) async {
-      _requireTableScope(actorId, billarId);
+      _requireTableScope(actorId, billarId, generation);
       final updated = await txn.update(
         'billiard_tables',
         {'is_occupied': 0, 'start_time': null, 'orders': '[]', 'synced': 0},
@@ -626,9 +662,9 @@ class SalesRepository {
             'product_id IN (SELECT id FROM products WHERE billar_id = ?)',
         whereArgs: ['table', tableId, billarId],
       );
-      _requireTableScope(actorId, billarId);
+      _requireTableScope(actorId, billarId, generation);
     });
-    await _pushTableToCloud(tableId, billarId, actorId);
+    await _pushTableToCloud(tableId, billarId, actorId, generation);
   }
 
   /// Sube el estado actual de una mesa (local) a Supabase para que otros
@@ -638,8 +674,9 @@ class SalesRepository {
     int tableId,
     String billarId,
     String actorId,
+    int generation,
   ) async {
-    _requireTableScope(actorId, billarId);
+    _requireTableScope(actorId, billarId, generation);
     final db = await _db.database;
     final rows = await db.query(
       'billiard_tables',
@@ -647,7 +684,7 @@ class SalesRepository {
       whereArgs: [tableId, billarId],
       limit: 1,
     );
-    _requireTableScope(actorId, billarId);
+    _requireTableScope(actorId, billarId, generation);
     if (rows.isEmpty) return;
     try {
       await _sync.pushTableToCloud(rows.first);
@@ -663,15 +700,16 @@ class SalesRepository {
   }) async {
     final actorId = _captureActorId();
     final billarId = _prefs.billarId;
+    final generation = _prefs.scopeGeneration;
     final db = await _db.database;
-    _requireTableScope(actorId, billarId);
+    _requireTableScope(actorId, billarId, generation);
     final localRows = await db.query(
       'billiard_tables',
       where: 'billar_id = ? AND is_deleted = 0',
       whereArgs: [billarId],
       orderBy: 'id ASC',
     );
-    _requireTableScope(actorId, billarId);
+    _requireTableScope(actorId, billarId, generation);
 
     if (kDebugMode) {
       debugPrint(
@@ -695,10 +733,11 @@ class SalesRepository {
   Future<Set<int>> getTableSyncConflictIds() async {
     final actorId = _captureActorId();
     final billarId = _prefs.billarId;
+    final generation = _prefs.scopeGeneration;
     final db = await _db.database;
-    _requireTableScope(actorId, billarId);
+    _requireTableScope(actorId, billarId, generation);
     final ids = await TableSyncConflicts.tableIds(db, actorId, billarId);
-    _requireTableScope(actorId, billarId);
+    _requireTableScope(actorId, billarId, generation);
     return ids;
   }
 
@@ -717,11 +756,12 @@ class SalesRepository {
   Future<void> ensureTablesExist(int count) async {
     final actorId = _captureActorId();
     final billarId = _prefs.billarId;
+    final generation = _prefs.scopeGeneration;
     await _sync.pullTablesFromCloud();
-    _requireTableScope(actorId, billarId);
+    _requireTableScope(actorId, billarId, generation);
     final db = await _db.database;
     await db.transaction((txn) async {
-      _requireTableScope(actorId, billarId);
+      _requireTableScope(actorId, billarId, generation);
       final existing = await txn.query(
         'billiard_tables',
         where: 'billar_id = ?',
@@ -746,7 +786,7 @@ class SalesRepository {
           });
         }
       }
-      _requireTableScope(actorId, billarId);
+      _requireTableScope(actorId, billarId, generation);
     });
   }
 }

@@ -78,6 +78,7 @@ void main() {
       const serviceId = '10000000-0000-4000-8000-000000000001';
       const item1 = '20000000-0000-4000-8000-000000000001';
       const item2 = '20000000-0000-4000-8000-000000000002';
+      const rejectedItem = '20000000-0000-4000-8000-000000000007';
       final auth =
           Session.fromJson({
             'access_token': 'token',
@@ -117,6 +118,14 @@ void main() {
               body[isOpen ? 'requested_service_id' : 'requested_request_id']
                   as String;
           calls.add(key);
+          if (key == rejectedItem) {
+            return http.Response(
+              jsonEncode({'code': 'PST04', 'message': 'Stock insuficiente'}),
+              409,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
           final receipt = remote.putIfAbsent(
             key,
             () =>
@@ -195,7 +204,7 @@ void main() {
 
       var db = await DatabaseHelper.instance.database;
       try {
-        expect(await db.getVersion(), 69);
+        expect(await db.getVersion(), 70);
         expect((await db.query('existing_data')).single['value'], 'preserved');
         final migrated =
             (await db.query(
@@ -394,6 +403,50 @@ void main() {
         final pending = await outbox.consumptions(session, closedWithPendingId);
         expect(pending.single.confirmed, isTrue);
         expect(pending.single.late, isTrue);
+
+        const rejectedService = '10000000-0000-4000-8000-000000000005';
+        await outbox.open(
+          session: session,
+          serviceId: rejectedService,
+          tableId: 11,
+          tableType: 'Billar',
+          openedAt: time,
+        );
+        await outbox.addConsumption(
+          session: session,
+          requestId: rejectedItem,
+          serviceId: rejectedService,
+          productId: 7,
+          productName: 'Producto 7',
+          quantity: 1,
+          price: 10,
+          recordedAt: time,
+        );
+        await expectLater(
+          sync.synchronize(session, rejectedService),
+          throwsA(isA<PostgrestException>()),
+        );
+        expect(
+          (await outbox.consumptions(
+            session,
+            rejectedService,
+          )).single.stockRejected,
+          isTrue,
+        );
+        await db.close();
+        db = await ffi.databaseFactoryFfi.openDatabase(dbPath);
+        outbox = StaffTableServiceOutbox(db, requireSession);
+        sync = StaffTableServiceSync(client, outbox);
+        expect(
+          (await sync.synchronize(session, rejectedService)).state,
+          'conflict',
+        );
+        final rejected =
+            (await outbox.consumptions(session, rejectedService)).single;
+        expect(rejected.stockRejected, isTrue);
+        expect(rejected.confirmed, isFalse);
+        expect(calls.where((key) => key == rejectedItem), hasLength(1));
+        expect(remote.containsKey(rejectedItem), isFalse);
       } finally {
         await client.dispose();
         await db.close();

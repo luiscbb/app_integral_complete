@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -26,7 +27,35 @@ void main() {
       final preferences = PreferencesService();
       await preferences.init();
       await preferences.setBillarId('A');
+      Completer<void>? downloadStarted;
+      Completer<void>? resumeDownload;
+      var remoteWins = 0;
+      var failDownload = false;
       final mock = MockClient((request) async {
+        if (request.url.path == '/auth/v1/token') {
+          final payload = base64Url.encode(utf8.encode(jsonEncode({
+            'sub': 'owner',
+            'exp': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+          }))).replaceAll('=', '');
+          return http.Response(
+            jsonEncode({
+              'access_token': 'eyJhbGciOiJub25lIn0.$payload.signature',
+              'token_type': 'bearer',
+              'expires_in': 3600,
+              'refresh_token': 'refresh',
+              'user': {
+                'id': 'owner',
+                'aud': 'authenticated',
+                'app_metadata': <String, dynamic>{},
+                'user_metadata': <String, dynamic>{},
+                'created_at': '2025-01-01T00:00:00Z',
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }
         if (request.url.path == '/functions/v1/player-admin') {
           return http.Response(
             '{}',
@@ -36,6 +65,11 @@ void main() {
           );
         }
         if (request.url.path == '/rest/v1/players') {
+          if (failDownload) throw http.ClientException('Sin conexión');
+          if (downloadStarted != null) {
+            downloadStarted.complete();
+            await resumeDownload!.future;
+          }
           return http.Response(
             jsonEncode([
               {
@@ -43,7 +77,7 @@ void main() {
                 'name': 'Jugador',
                 'billar_id': 'A',
                 'is_active': true,
-                'wins': 0,
+                'wins': remoteWins,
                 'losses': 0,
                 'draws': 0,
               },
@@ -71,6 +105,11 @@ void main() {
       );
       final db = await DatabaseHelper.instance.database;
       try {
+        final client = Supabase.instance.client;
+        await client.auth.signInWithPassword(
+          email: 'owner@example.test',
+          password: 'test',
+        );
         final localId = await db.insert('players', {
           'name': 'Jugador',
           'billar_id': 'A',
@@ -91,6 +130,49 @@ void main() {
         final repository = PlayerRepository();
         expect((await repository.getAll()).single.stats.wins, 1);
         await db.delete('pending_manual_matches');
+        expect((await repository.getAll()).single.stats.wins, 0);
+        remoteWins = 9;
+        downloadStarted = Completer<void>();
+        resumeDownload = Completer<void>();
+        final staleRead = expectLater(repository.getAll(), throwsStateError);
+        await downloadStarted.future;
+        try {
+          await client.auth.signInWithPassword(
+            email: 'owner@example.test',
+            password: 'test',
+          );
+        } finally {
+          resumeDownload.complete();
+        }
+        await staleRead;
+        expect((await db.query('players')).single['wins'], 0);
+        final cacheLocked = Completer<void>();
+        final releaseCache = Completer<void>();
+        final blocker = db.transaction((_) async {
+          cacheLocked.complete();
+          await releaseCache.future;
+        });
+        await cacheLocked.future;
+        downloadStarted = Completer<void>();
+        resumeDownload = Completer<void>();
+        try {
+          final staleCache = expectLater(repository.getAll(), throwsStateError);
+          await downloadStarted.future;
+          resumeDownload.complete();
+          await Future<void>.delayed(Duration.zero);
+          await client.auth.signInWithPassword(
+            email: 'owner@example.test',
+            password: 'test',
+          );
+          releaseCache.complete();
+          await staleCache;
+        } finally {
+          if (!resumeDownload.isCompleted) resumeDownload.complete();
+          if (!releaseCache.isCompleted) releaseCache.complete();
+          await blocker;
+        }
+        expect((await db.query('players')).single['wins'], 0);
+        failDownload = true;
         expect((await repository.getAll()).single.stats.wins, 0);
       } finally {
         await db.close();

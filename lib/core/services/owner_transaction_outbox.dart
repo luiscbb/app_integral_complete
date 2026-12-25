@@ -11,11 +11,150 @@ typedef OwnerTransactionRequest = ({
   Map<String, dynamic> payload,
 });
 
+typedef OwnerSaleReview = ({
+  int localId,
+  String requestId,
+  String? code,
+  String? message,
+  Map<String, dynamic> payload,
+});
+
 class OwnerTransactionOutbox {
   const OwnerTransactionOutbox(this.database, this.requireSession);
 
   final Database database;
   final void Function(SyncSession) requireSession;
+
+  Future<List<OwnerSaleReview>> saleReviews(SyncSession session) async {
+    requireSession(session);
+    final rows = await database.query(
+      'pending_owner_transactions',
+      where: "kind = 'sale' AND actor_id = ? AND billar_id = ? AND manual_review = 1",
+      whereArgs: [session.actorId, session.billarId],
+      orderBy: 'local_id DESC',
+    );
+    requireSession(session);
+    return rows.map((row) {
+      final payload = jsonDecode(row['payload'] as String);
+      if (payload is! Map<String, dynamic>) {
+        throw StateError('La operación pendiente no es válida.');
+      }
+      return (
+        localId: row['local_id'] as int,
+        requestId: row['request_id'] as String,
+        code: row['review_code'] as String?,
+        message: row['review_message'] as String?,
+        payload: payload,
+      );
+    }).toList();
+  }
+
+  Future<void> requeueReviewedSale({
+    required SyncSession session,
+    required int localId,
+    required String requestId,
+  }) async {
+    await database.transaction((txn) async {
+      requireSession(session);
+      final rows = await txn.query(
+        'pending_owner_transactions',
+        where: "kind = 'sale' AND local_id = ? AND actor_id = ? AND billar_id = ? "
+            "AND request_id = ? AND manual_review = 1 AND review_code = 'PST04'",
+        whereArgs: [localId, session.actorId, session.billarId, requestId],
+        limit: 1,
+      );
+      if (rows.length != 1) {
+        throw StateError('La revisión ya cambió o no está disponible.');
+      }
+      final current = await _snapshot(txn, session, 'sale', localId);
+      if (jsonEncode(current) != rows.single['payload']) {
+        throw StateError(
+          'La venta cambió desde el rechazo. Conserva la venta y revisa sus cambios antes de continuar.',
+        );
+      }
+      final updated = await txn.update(
+        'pending_owner_transactions',
+        {
+          'request_id': newUuidV4(),
+          'manual_review': 0,
+          'review_code': null,
+          'review_message': null,
+        },
+        where: "kind = 'sale' AND local_id = ? AND actor_id = ? AND billar_id = ? "
+            "AND request_id = ? AND manual_review = 1 AND review_code = 'PST04'",
+        whereArgs: [localId, session.actorId, session.billarId, requestId],
+      );
+      if (updated != 1) {
+        throw StateError('La revisión ya cambió o no está disponible.');
+      }
+      requireSession(session);
+    });
+  }
+
+  Future<bool> requiresManualReview({
+    required SyncSession session,
+    required String kind,
+    required int localId,
+  }) async {
+    requireSession(session);
+    final rows = await database.query(
+      'pending_owner_transactions',
+      columns: ['manual_review'],
+      where: 'kind = ? AND local_id = ? AND actor_id = ? AND billar_id = ?',
+      whereArgs: [kind, localId, session.actorId, session.billarId],
+      limit: 1,
+    );
+    requireSession(session);
+    return rows.isNotEmpty && rows.single['manual_review'] == 1;
+  }
+
+  Future<void> markManualReview({
+    required SyncSession session,
+    required String kind,
+    required int localId,
+    required OwnerTransactionRequest request,
+    required String code,
+    required String message,
+  }) async {
+    await database.transaction((txn) async {
+      requireSession(session);
+      final rows = await txn.query(
+        'pending_owner_transactions',
+        where: 'kind = ? AND local_id = ? AND actor_id = ? AND billar_id = ? AND request_id = ?',
+        whereArgs: [
+          kind,
+          localId,
+          session.actorId,
+          session.billarId,
+          request.requestId,
+        ],
+        limit: 1,
+      );
+      if (rows.length != 1 ||
+          rows.single['payload'] != jsonEncode(request.payload)) {
+        throw StateError(
+          'La operación pendiente cambió antes de guardarse para revisión.',
+        );
+      }
+      await txn.update(
+        'pending_owner_transactions',
+        {
+          'manual_review': 1,
+          'review_code': code,
+          'review_message': message,
+        },
+        where: 'kind = ? AND local_id = ? AND actor_id = ? AND billar_id = ? AND request_id = ?',
+        whereArgs: [
+          kind,
+          localId,
+          session.actorId,
+          session.billarId,
+          request.requestId,
+        ],
+      );
+      requireSession(session);
+    });
+  }
 
   Future<Map<String, dynamic>> _snapshot(
     Transaction txn,
@@ -113,6 +252,11 @@ class OwnerTransactionOutbox {
         if (row['actor_id'] != session.actorId ||
             row['billar_id'] != session.billarId) {
           throw StateError('La operación pendiente pertenece a otra cuenta.');
+        }
+        if (row['manual_review'] == 1) {
+          throw StateError(
+            'La operación requiere revisión manual y no se reintentará.',
+          );
         }
         final payload = jsonDecode(row['payload'] as String);
         if (payload is! Map<String, dynamic>) {

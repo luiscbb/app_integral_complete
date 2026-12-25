@@ -25,7 +25,9 @@ class AccountStorage {
     final database = DatabaseHelper.instance;
     database.requireAccountScope();
     _instance = AccountStorage(
-      client: client, database: database, preferences: PreferencesService(),
+      client: client,
+      database: database,
+      preferences: PreferencesService(),
     );
   }
 
@@ -33,15 +35,17 @@ class AccountStorage {
     required SupabaseClient client,
     required DatabaseHelper database,
     required PreferencesService preferences,
+    bool allowReactivationForTesting = false,
   }) : _client = client,
        _database = database,
-       _preferences = preferences {
+       _preferences = preferences,
+       _allowReactivationForTesting = allowReactivationForTesting {
     _subscription = client.auth.onAuthStateChange.listen((event) {
-      if (_actorId == null) return;
+      if (_scopeToken == null) return;
       if (event.event == AuthChangeEvent.signedOut ||
           (event.event == AuthChangeEvent.signedIn &&
               !identical(event.session, _authorizedSession))) {
-        _retired = true;
+        retire();
       } else if ((event.event == AuthChangeEvent.tokenRefreshed ||
               event.event == AuthChangeEvent.userUpdated) &&
           event.session?.user.id == _actorId &&
@@ -54,19 +58,81 @@ class AccountStorage {
   final SupabaseClient _client;
   final DatabaseHelper _database;
   final PreferencesService _preferences;
+  final bool _allowReactivationForTesting;
   late final StreamSubscription<AuthState> _subscription;
   String? _actorId;
   String? _billarId;
   Session? _authorizedSession;
+  Object? _scopeToken;
   bool _retired = false;
   bool _activating = false;
+  bool _preferencesActivated = false;
+  Completer<void>? _activationDone;
+  Future<void>? _deactivation;
+  Future<void>? _signOutOperation;
 
   bool get requiresRestart =>
-      _retired || _actorId != null || _database.requiresRestartAfterMigration;
-  bool get isActive => _actorId != null && !_retired &&
+      _retired ||
+      _actorId != null ||
+      _signOutOperation != null ||
+      _database.requiresRestartAfterMigration;
+  bool get isActive =>
+      _actorId != null &&
+      _scopeToken != null &&
+      !_retired &&
       identical(_client.auth.currentSession, _authorizedSession);
   void retire() {
-    if (_actorId != null) _retired = true;
+    if (_scopeToken != null || _actorId != null) {
+      _retired = true;
+      _scopeToken = null;
+    }
+  }
+
+  Future<void> signOut() {
+    retire();
+    return _signOutOperation ??= _signOut();
+  }
+
+  Future<void> _signOut() async {
+    await _client.auth.signOut();
+    if (_client.auth.currentSession != null) {
+      throw StateError('La sesión cambió durante el cierre remoto.');
+    }
+  }
+
+  Future<void> deactivate() {
+    retire();
+    final closing = _deactivation;
+    if (closing != null) return closing;
+    late final Future<void> operation;
+    operation = _deactivate().whenComplete(() {
+      if (identical(_deactivation, operation)) _deactivation = null;
+    });
+    _deactivation = operation;
+    return operation;
+  }
+
+  Future<void> _deactivate() async {
+    final activation = _activationDone;
+    if (activation != null) await activation.future;
+    if (_preferencesActivated) {
+      await _preferences.deactivateScope();
+      _preferencesActivated = false;
+    }
+    await _database.deactivateAccountDatabase();
+    if (_allowReactivationForTesting &&
+        !_database.requiresRestartAfterMigration) {
+      final signOut = _signOutOperation;
+      if (signOut != null) await signOut;
+      if (signOut != null && _client.auth.currentSession != null) {
+        throw StateError('La sesión cambió durante el cierre remoto.');
+      }
+      _actorId = null;
+      _billarId = null;
+      _authorizedSession = null;
+      _retired = false;
+      _signOutOperation = null;
+    }
   }
 
   String? verifiedOwnerBillar(String actorId) =>
@@ -81,29 +147,49 @@ class AccountStorage {
     if (session == null || session.user.id.isEmpty || billarId.trim().isEmpty) {
       throw StateError('Se requiere una cuenta y un billar válidos.');
     }
-    if (isActive && _actorId == session.user.id && _billarId == billarId) return;
-    if (_retired || _actorId != null || _activating ||
+    if (isActive && _actorId == session.user.id && _billarId == billarId) {
+      return;
+    }
+    if (_retired ||
+        _actorId != null ||
+        _activating ||
+        _deactivation != null ||
+        _signOutOperation != null ||
         _database.requiresRestartAfterMigration) {
-      throw StateError('Cierra y vuelve a abrir la aplicación para cambiar de cuenta.');
+      throw StateError(
+        'Cierra y vuelve a abrir la aplicación para cambiar de cuenta.',
+      );
     }
     _activating = true;
+    final activationDone = Completer<void>();
+    _activationDone = activationDone;
+    final scopeToken = Object();
+    _scopeToken = scopeToken;
+    _authorizedSession = session;
     ScopedDatabase? opened;
     var activated = false;
+    var databaseActivated = false;
     bool isCurrentScope() =>
         !_retired &&
+        identical(_scopeToken, scopeToken) &&
         _client.auth.currentSession?.user.id == session.user.id &&
-        identical(_client.auth.currentSession, _authorizedSession ?? session) &&
-        (_actorId == null || (_actorId == session.user.id && _billarId == billarId));
+        identical(_client.auth.currentSession, _authorizedSession) &&
+        (_actorId == null ||
+            (_actorId == session.user.id && _billarId == billarId));
     void requireInitialSession() {
-      if (!isCurrentScope() || !identical(_client.auth.currentSession, session)) {
+      if (!isCurrentScope() ||
+          !identical(_client.auth.currentSession, session)) {
         throw StateError('La sesión cambió durante la activación local.');
       }
     }
 
     try {
-      if (offline && (migrateLegacyOwner ||
-          _preferences.verifiedOwnerBillar(session.user.id) != billarId)) {
-        throw StateError('La cuenta no tiene una vinculación local verificada.');
+      if (offline &&
+          (migrateLegacyOwner ||
+              _preferences.verifiedOwnerBillar(session.user.id) != billarId)) {
+        throw StateError(
+          'La cuenta no tiene una vinculación local verificada.',
+        );
       }
       final scopedPreferences = _preferences.forScope(
         actorId: session.user.id,
@@ -112,13 +198,18 @@ class AccountStorage {
       );
       final oldBillar = _preferences.legacyPreferencesSnapshot?['billar_id'];
       final hasLegacy = await _database.hasLegacyDatabase();
-      if (migrateLegacyOwner && hasLegacy &&
+      if (migrateLegacyOwner &&
+          hasLegacy &&
           (oldBillar is! String || oldBillar.trim().isEmpty)) {
-        throw StateError('La base anterior no tiene un billar identificable; se conservó sin modificar.');
+        throw StateError(
+          'La base anterior no tiene un billar identificable; se conservó sin modificar.',
+        );
       }
-      final migrate = migrateLegacyOwner &&
+      final migrate =
+          migrateLegacyOwner &&
           oldBillar == billarId &&
-          hasLegacy;
+          hasLegacy &&
+          !_database.legacyMigrationActivated;
       requireInitialSession();
       if (migrate) {
         final legacy = LegacyLocalOwner(
@@ -152,11 +243,32 @@ class AccountStorage {
       _billarId = billarId;
       _authorizedSession = session;
       _database.activateAccountDatabase(opened);
+      databaseActivated = true;
       _preferences.activateScope(scopedPreferences);
+      _preferencesActivated = true;
+      _database.confirmAccountActivation(opened);
       activated = true;
     } finally {
-      _activating = false;
-      if (!activated && opened != null) await opened.close();
+      try {
+        if (!activated) {
+          if (databaseActivated) {
+            retire();
+            await _database.deactivateAccountDatabase();
+          } else if (opened != null) {
+            await opened.close();
+          }
+          if (!_retired) {
+            _scopeToken = null;
+            _authorizedSession = null;
+            _actorId = null;
+            _billarId = null;
+          }
+        }
+      } finally {
+        _activating = false;
+        if (identical(_activationDone, activationDone)) _activationDone = null;
+        activationDone.complete();
+      }
     }
   }
 

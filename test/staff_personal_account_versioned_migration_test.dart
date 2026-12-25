@@ -48,7 +48,7 @@ void main() {
       await previous.close();
       final db = await DatabaseHelper.instance.database;
       try {
-        expect(await db.getVersion(), 69);
+        expect(await db.getVersion(), 70);
         final account = (await db.query('personal_customer_accounts')).single;
         expect(account['client_name'], 'Cliente');
         expect(account['items_json'], '[{"product_id":1,"quantity":2}]');

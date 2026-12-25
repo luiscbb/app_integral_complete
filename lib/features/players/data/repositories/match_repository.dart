@@ -29,13 +29,18 @@ class MatchRepository {
   SupabaseClient get _sup => _client ?? Supabase.instance.client;
 
   Future<List<Map<String, dynamic>>> getMatchesForPlayer(int playerId) async {
+    final guard = SyncSessionGuard(_sup, _prefs);
+    final session = guard.capture();
     final db = await _openDatabase();
-    return db.query(
+    guard.require(session);
+    final rows = await db.query(
       'match_results',
       where: 'player1_id = ? OR player2_id = ?',
       whereArgs: [playerId, playerId],
       orderBy: 'date DESC',
     );
+    guard.require(session);
+    return rows;
   }
 
   Future<void> recordHeadToHead(MatchResult match) async {

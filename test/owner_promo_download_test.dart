@@ -394,6 +394,21 @@ void main() {
           3,
         );
         expect(await repo.getPromoComponents(10), {1: 1});
+
+        await PreferencesService().setBillarId('A');
+        final connectivityStarted = Completer<void>();
+        final resumeConnectivity = Completer<void>();
+        messenger.setMockMethodCallHandler(connectivity, (_) async {
+          connectivityStarted.complete();
+          await resumeConnectivity.future;
+          return ['none'];
+        });
+        final changedDuringConnectivity = repo.getAll();
+        final rejected = expectLater(changedDuringConnectivity, throwsStateError);
+        await connectivityStarted.future;
+        await PreferencesService().setBillarId('B');
+        resumeConnectivity.complete();
+        await rejected;
       } finally {
         await db.close();
         await Supabase.instance.dispose();

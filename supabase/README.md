@@ -17,3 +17,12 @@ Houses the backend database schema, Row Level Security (RLS) policies, operation
 
 ## Verification
 - Run: `flutter test`
+
+## Owner sale compatibility
+- Owner sale review is local to the device and account that queued the sale.
+  Requeueing preserves the rejected snapshot; it does not adjust stock.
+- The existing `sync_owner_sale` does not debit stock atomically. Legacy owner
+  clients also write product stock separately. Authenticated direct-write grants
+  and permissive RLS policies remain in place; product revision checks do not
+  coordinate those writes with the reservation advisory lock. Global stock
+  coordination is therefore not guaranteed while those paths remain available.

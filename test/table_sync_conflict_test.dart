@@ -69,11 +69,14 @@ void main() {
       Completer<void>? releaseDownload;
       final expires = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
       const actor = '00000000-0000-0000-0000-000000000001';
-      final jwtBody = base64Url
-          .encode(utf8.encode(jsonEncode({'sub': actor, 'exp': expires})))
-          .replaceAll('=', '');
+      const otherActor = '00000000-0000-0000-0000-000000000002';
       final client = MockClient((request) async {
         if (request.url.path == '/auth/v1/token') {
+          final email = (jsonDecode(request.body) as Map)['email'];
+          final actorId = email == 'b@example.com' ? otherActor : actor;
+          final jwtBody = base64Url
+              .encode(utf8.encode(jsonEncode({'sub': actorId, 'exp': expires})))
+              .replaceAll('=', '');
           return http.Response(
             jsonEncode({
               'access_token': 'eyJhbGciOiJub25lIn0.$jwtBody.signature',
@@ -81,7 +84,7 @@ void main() {
               'expires_in': 3600,
               'refresh_token': 'refresh',
               'user': {
-                'id': actor,
+                'id': actorId,
                 'aud': 'authenticated',
                 'app_metadata': <String, dynamic>{},
                 'user_metadata': <String, dynamic>{},
@@ -643,6 +646,53 @@ void main() {
           )).single['is_deleted'],
           0,
         );
+
+        deletingActor = actor;
+        final updateLocked = Completer<void>();
+        final releaseUpdate = Completer<void>();
+        final blockingUpdate = db.transaction((_) async {
+          updateLocked.complete();
+          await releaseUpdate.future;
+        });
+        await updateLocked.future;
+        final staleUpdate = scopedRepo.updateWithoutSync(
+          id: 23,
+          name: 'No debe guardarse',
+        );
+        final rejectedUpdate = expectLater(staleUpdate, throwsStateError);
+        deletingActor = 'otro-actor';
+        releaseUpdate.complete();
+        await blockingUpdate;
+        await rejectedUpdate;
+        expect(
+          (await db.query(
+            'billiard_tables',
+            where: 'id = ? AND billar_id = ?',
+            whereArgs: [23, 'A'],
+          )).single['name'],
+          'Cambio de cuenta',
+        );
+
+        deletingActor = actor;
+        nextResponses = null;
+        pauseDownload = downloads + 1;
+        downloadStarted = Completer<void>();
+        releaseDownload = Completer<void>();
+        final staleNextId = scopedRepo.getNextId();
+        final rejectedNextId = expectLater(staleNextId, throwsStateError);
+        await downloadStarted.future.timeout(const Duration(seconds: 5));
+        await Supabase.instance.client.auth.signInWithPassword(
+          email: 'b@example.com',
+          password: 'test',
+        );
+        deletingActor = otherActor;
+        releaseDownload.complete();
+        await rejectedNextId;
+        await Supabase.instance.client.auth.signInWithPassword(
+          email: 'a@example.com',
+          password: 'test',
+        );
+        pauseDownload = null;
 
         for (final id in [24, 25]) {
           await db.insert('billiard_tables', {

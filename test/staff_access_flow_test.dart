@@ -19,6 +19,7 @@ import 'package:app_integral_complete/features/quick_sale/presentation/pages/qui
 import 'package:app_integral_complete/features/purchases/presentation/pages/purchases_page.dart';
 import 'package:app_integral_complete/features/reports/presentation/pages/reports_page.dart';
 import 'package:app_integral_complete/features/sales/data/repositories/staff_table_admin_adapter.dart';
+import 'package:app_integral_complete/features/sales/data/repositories/staff_table_checkout_outbox.dart';
 import 'package:app_integral_complete/features/sales/presentation/pages/billiard_tables_page.dart';
 import 'package:app_integral_complete/features/sales/presentation/widgets/table_status_card.dart';
 import 'package:app_integral_complete/features/special_client/presentation/pages/special_client_page.dart';
@@ -110,8 +111,10 @@ void main() {
       var conflictConsumptionCalls = 0;
       var openingReviewCalls = 0;
       var activeServiceId = '';
+      var activeServiceActor = actor;
       var activeServiceOpenedAt = '';
       var serviceItems = <Map<String, dynamic>>[];
+      final cancellationRequests = <Map<String, dynamic>>[];
       final navigator = GlobalKey<NavigatorState>();
       Database? database;
       final transport = MockClient((request) async {
@@ -331,7 +334,9 @@ void main() {
                         ? null
                         : activeServiceId,
                 'service_actor_id':
-                    type == 'Comanda' || activeServiceId.isEmpty ? null : actor,
+                    type == 'Comanda' || activeServiceId.isEmpty
+                        ? null
+                        : activeServiceActor,
                 'service_state':
                     type == 'Comanda' || activeServiceId.isEmpty
                         ? null
@@ -458,6 +463,7 @@ void main() {
         } else if (request.url.path ==
             '/rest/v1/rpc/staff_table_cancel_unconfirmed_consumption') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
+          cancellationRequests.add(body);
           if (cancellationResponse == 'offline') {
             throw http.ClientException('Sin conexión');
           }
@@ -725,8 +731,8 @@ void main() {
         );
         await tester.enterText(find.byType(TextField).at(0), ' CAJA ');
         await tester.enterText(find.byType(TextField).at(1), '  temporal123  ');
-        await tester.ensureVisible(find.text('ENTRAR'));
-        await tester.tap(find.text('ENTRAR'));
+        await tester.ensureVisible(find.text('INICIAR SESIÓN'));
+        await tester.tap(find.text('INICIAR SESIÓN'));
         await waitFor(
           () => find.text('CAMBIAR CONTRASEÑA').evaluate().isNotEmpty,
         );
@@ -1003,6 +1009,136 @@ void main() {
           await localDb.delete('staff_table_service_consumptions');
           await localDb.delete('staff_table_service_drafts');
         });
+        const draftId = '10000000-0000-4000-8000-000000000051';
+        const remoteId = '10000000-0000-4000-8000-000000000052';
+        const otherActor = '00000000-0000-4000-8000-000000000002';
+        const rejectedId = '20000000-0000-4000-8000-000000000051';
+        const remoteItemId = '20000000-0000-4000-8000-000000000052';
+        activeServiceActor = otherActor;
+        activeServiceOpenedAt = DateTime.now().toUtc().toIso8601String();
+        serviceItems = [
+          {
+            'request_id': remoteItemId,
+            'productId': 42,
+            'productName': 'Consumo remoto',
+            'price': 10.0,
+            'quantity': 1.0,
+            'recorded_at': activeServiceOpenedAt,
+          },
+        ];
+        for (final visibleId in [remoteId, draftId]) {
+          activeServiceId = visibleId;
+          await tester.runAsync(() async {
+            final db = await DatabaseHelper.instance.database;
+            await db.insert('staff_table_service_drafts', {
+              'service_id': draftId,
+              'actor_id': actor,
+              'billar_id': 'A',
+              'table_id': 17,
+              'table_type': 'Billar',
+              'opened_at': activeServiceOpenedAt,
+              'state': 'conflict',
+            });
+            await db.insert('staff_table_service_consumptions', {
+              'request_id': rejectedId,
+              'service_id': draftId,
+              'actor_id': actor,
+              'billar_id': 'A',
+              'product_id': 43,
+              'product_name': 'Consumo local',
+              'quantity': 1,
+              'price': 35,
+              'recorded_at': activeServiceOpenedAt,
+              'stock_rejected': 1,
+            });
+            final tables = await tableAdapter.load();
+            expect(tables, hasLength(2));
+            final remote = tables.singleWhere(
+              (table) => table['service_actor_id'] == otherActor,
+            );
+            final local = tables.singleWhere(
+              (table) => table['service_actor_id'] == actor,
+            );
+            expect(remote['service_id'], visibleId);
+            expect(
+              (remote['service_items'] as List).single['request_id'],
+              remoteItemId,
+            );
+            expect(remote['_has_pending_consumption'], isNull);
+            expect(remote['_pending_service_id'], isNull);
+            expect(local['service_id'], draftId);
+            expect(local['service_state'], 'conflict');
+            expect(
+              (local['service_items'] as List).single['request_id'],
+              rejectedId,
+            );
+            expect(local['_has_pending_consumption'], isTrue);
+            const checkout = PendingStaffTableCheckout(
+              requestId: '30000000-0000-4000-8000-000000000051',
+              serviceId: draftId,
+              serviceActorId: actor,
+              tableId: 17,
+              payload: {},
+              receipt: null,
+              localSaleId: null,
+            );
+            expect(
+              StaffTableAdminAdapter.checkoutMatchesTable(checkout, local),
+              isTrue,
+            );
+            expect(
+              StaffTableAdminAdapter.checkoutMatchesTable(checkout, remote),
+              isFalse,
+            );
+            expect(
+              StaffTableAdminAdapter.checkoutMatchesTable(checkout, {
+                ...local,
+                'id': 18,
+              }),
+              isFalse,
+            );
+            final before = cancellationRequests.length;
+            await expectLater(
+              tableAdapter.removeRejectedConsumption(remote, rejectedId),
+              throwsA(isA<StateError>()),
+            );
+            await expectLater(
+              tableAdapter.removeRejectedConsumption({
+                ...local,
+                '_pending_service_id': remoteId,
+              }, rejectedId),
+              throwsA(isA<StateError>()),
+            );
+            await expectLater(
+              tableAdapter.addConsumption(remote, tableAdapter.products.first),
+              throwsA(isA<StateError>()),
+            );
+            expect(cancellationRequests, hasLength(before));
+            cancellationResponse = 'cancelled';
+            final reviewed = await tableAdapter.removeRejectedConsumption(
+              local,
+              rejectedId,
+            );
+            expect(reviewed['service_items'], isEmpty);
+            expect(cancellationRequests.last['requested_service_id'], draftId);
+            expect(
+              cancellationRequests.last['requested_request_id'],
+              rejectedId,
+            );
+            final reloaded = await tableAdapter.load();
+            expect(
+              (reloaded.singleWhere(
+                        (table) => table['service_actor_id'] == otherActor,
+                      )['service_items']
+                      as List)
+                  .single['request_id'],
+              remoteItemId,
+            );
+            await db.delete('staff_table_service_consumptions');
+            await db.delete('staff_table_service_drafts');
+          });
+        }
+        activeServiceActor = actor;
         activeServiceId = '';
         activeServiceOpenedAt = '';
         serviceItems = [];
@@ -1116,8 +1252,14 @@ void main() {
         });
         await tester.tap(find.text('Mesa de personal'));
         await waitFor(() => find.text('INICIAR TIEMPO').evaluate().isNotEmpty);
+        final opensBeforeTimer = serviceOpenCalls;
         await tester.tap(find.text('INICIAR TIEMPO'));
         await waitFor(() => find.text('INICIAR TIEMPO').evaluate().isEmpty);
+        await waitFor(() => serviceOpenCalls > opensBeforeTimer);
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 300)),
+        );
+        await tester.pump();
         await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
         final waterCard = find.ancestor(
           of: find.text('AGUA CATÁLOGO'),
@@ -1270,6 +1412,56 @@ void main() {
           await tester.pumpAndSettle();
           await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
         }
+        modules = [
+          'quick_sale',
+          'billiard_tables',
+          'billiard_tables_view_all',
+          'dine_in',
+          'dine_in_view_all',
+        ];
+        await tester.tap(find.byTooltip('Actualizar permisos'));
+        await waitFor(() => find.text('MESAS\nBILLAR').evaluate().isNotEmpty);
+        for (final entry in [
+          ('MESAS\nBILLAR', 'Mesa de personal'),
+          ('COMANDAS', 'Comanda libre'),
+        ]) {
+          final catalogBefore = catalogCalls;
+          await tester.tap(find.text(entry.$1));
+          await waitFor(() => find.text(entry.$2).evaluate().isNotEmpty);
+          expect(catalogCalls, greaterThan(catalogBefore));
+          await tester.tap(find.text(entry.$2));
+          await waitFor(() => find.text('AGUA CATÁLOGO').evaluate().isNotEmpty);
+          final card = find.ancestor(
+            of: find.text('AGUA CATÁLOGO'),
+            matching: find.byType(ProductSaleCard),
+          );
+          expect(
+            tester.widget<ProductSaleCard>(card).quantityControlsEnabled,
+            isFalse,
+          );
+          expect(find.text('COBRAR'), findsNothing);
+          expect(find.text('COBRAR / CERRAR COMANDA'), findsNothing);
+          final beforeConsumption = serviceConsumptionCalls;
+          await tester.tap(find.text('AGUA CATÁLOGO'));
+          await tester.pump();
+          expect(serviceConsumptionCalls, beforeConsumption);
+          navigator.currentState!.pop();
+          await tester.pumpAndSettle();
+          navigator.currentState!.pop();
+          await tester.pumpAndSettle();
+          await waitFor(() => find.byType(StaffHomePage).evaluate().isNotEmpty);
+        }
+        modules = [
+          'quick_sale',
+          'billiard_tables',
+          'billiard_tables_charge',
+          'billiard_tables_view_all',
+          'dine_in',
+          'dine_in_charge',
+          'dine_in_view_all',
+        ];
+        await tester.tap(find.byTooltip('Actualizar permisos'));
+        await waitFor(() => find.text('MESAS\nBILLAR').evaluate().isNotEmpty);
         if (const bool.fromEnvironment('STAFF_TABLE_RESERVED_CHECKOUT')) {
           activeServiceId = '10000000-0000-4000-8000-000000000098';
           activeServiceOpenedAt =
@@ -1852,7 +2044,7 @@ void main() {
         expect(find.byType(PurchasesPage), findsNothing);
         expect(membershipCalls, checked);
         await tester.tap(find.text('CERRAR SESIÓN'));
-        await waitFor(() => find.text('ENTRAR').evaluate().isNotEmpty);
+        await waitFor(() => find.text('INICIAR SESIÓN').evaluate().isNotEmpty);
         expect(Supabase.instance.client.auth.currentUser, isNull);
         expect(AccountStorage.instance.requiresRestart, isTrue);
       } finally {

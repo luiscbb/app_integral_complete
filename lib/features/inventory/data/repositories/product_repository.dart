@@ -66,10 +66,18 @@ class ProductRepository implements IProductRepository {
     bool syncRemote = true,
     bool includeArchived = false,
   }) async {
-    if (syncRemote && _atomicPromoSync && await AppServices.connectivityService.isOnline) {
-      await _syncFromCloud();
+    SyncSession? session;
+    if (syncRemote && _atomicPromoSync) {
+      session = _sessionGuard.capture();
+      final online = await AppServices.connectivityService.isOnline;
+      _sessionGuard.require(session);
+      if (online) {
+        await _syncFromCloud();
+        _sessionGuard.require(session);
+      }
     }
     final db = await _db.database;
+    if (session != null) _sessionGuard.require(session);
     final maps = await db.query(
       'products',
       where: includeArchived ? 'billar_id = ?' : 'billar_id = ? AND is_active = ?',
@@ -114,11 +122,14 @@ class ProductRepository implements IProductRepository {
       }
       result.add(p.copyWith(stock: stock));
     }
+    if (session != null) _sessionGuard.require(session);
     return result;
   }
 
   Future<List<ProductEntity>> refreshFromCloud() async {
+    final session = _sessionGuard.capture();
     await _syncFromCloud();
+    _sessionGuard.require(session);
     return getAll(syncRemote: false);
   }
 

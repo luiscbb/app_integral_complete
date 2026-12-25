@@ -288,13 +288,14 @@ void main() {
         downloadStarted = Completer<void>();
         allowDownload = Completer<void>();
         final download = repo.refreshFromCloud();
+        final rejectedDownload = expectLater(download, throwsStateError);
         await downloadStarted!.future.timeout(const Duration(seconds: 5));
         await Supabase.instance.client.auth.signInWithPassword(
           email: 'other@example.com',
           password: 'test-password',
         );
         allowDownload!.complete();
-        await download;
+        await rejectedDownload;
         expect(
           (await database.query('products', where: 'id = 1')).single['is_active'],
           0,

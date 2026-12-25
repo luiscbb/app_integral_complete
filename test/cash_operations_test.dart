@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -106,13 +107,70 @@ void main() {
       Database? db;
       try {
         db = await DatabaseHelper.instance.database;
-        final repo = ReportsRepository();
+        var auth = Session.fromJson({
+          'access_token': 'token',
+          'token_type': 'bearer',
+          'user': {
+            'id': 'admin-A',
+            'aud': 'authenticated',
+            'app_metadata': <String, dynamic>{},
+            'user_metadata': <String, dynamic>{},
+            'created_at': '2025-01-01T00:00:00Z',
+          },
+        })!;
+        final repo = ReportsRepository(currentSession: () => auth);
         final opening = DateTime.now().subtract(const Duration(hours: 1));
         final during = opening.add(const Duration(minutes: 5));
         final sessionId = await repo.openSession(
           openingAmount: 50,
           createdBy: 'Caja',
         );
+        final lockStarted = Completer<void>();
+        final releaseLock = Completer<void>();
+        final blocker = db.transaction((_) async {
+          lockStarted.complete();
+          await releaseLock.future;
+        });
+        await lockStarted.future;
+        try {
+          final stale = [
+            expectLater(repo.getOpenSession(), throwsStateError),
+            expectLater(
+              repo.closeSession(closingAmount: 50, sessionId: sessionId),
+              throwsStateError,
+            ),
+            expectLater(
+              repo.addPartialClosure(amount: 2, sessionId: sessionId),
+              throwsStateError,
+            ),
+            expectLater(
+              repo.addCashOutflow(
+                outflowType: 'GASTO',
+                amount: 3,
+                description: 'Interrumpido',
+              ),
+              throwsStateError,
+            ),
+            expectLater(
+              repo.recordInventoryMovement(
+                productId: 1,
+                movementType: 'adjustment',
+                quantity: 1,
+              ),
+              throwsStateError,
+            ),
+          ];
+          await Future<void>.delayed(Duration.zero);
+          auth = Session.fromJson(auth.toJson())!;
+          releaseLock.complete();
+          await Future.wait(stale);
+        } finally {
+          if (!releaseLock.isCompleted) releaseLock.complete();
+          await blocker;
+        }
+        expect((await db.query('cashier_sessions')).single['is_closed'], 0);
+        expect(await db.query('cash_outflows'), isEmpty);
+        expect(await db.query('inventory_movements'), isEmpty);
         await db.update(
           'cashier_sessions',
           {
@@ -313,6 +371,28 @@ void main() {
           repo.closeSession(closingAmount: 0),
           throwsStateError,
         );
+        final openingLocked = Completer<void>();
+        final releaseOpening = Completer<void>();
+        final openingBlocker = db.transaction((_) async {
+          openingLocked.complete();
+          await releaseOpening.future;
+        });
+        await openingLocked.future;
+        try {
+          final staleOpening = expectLater(
+            repo.openSession(openingAmount: 10),
+            throwsStateError,
+          );
+          await Future<void>.delayed(Duration.zero);
+          await PreferencesService().setBillarId('B');
+          await PreferencesService().setBillarId('A');
+          releaseOpening.complete();
+          await staleOpening;
+        } finally {
+          if (!releaseOpening.isCompleted) releaseOpening.complete();
+          await openingBlocker;
+        }
+        expect(await db.query('cashier_sessions', where: 'is_closed = 0'), isEmpty);
       } finally {
         if (db?.isOpen == true) await db!.close();
         messenger.setMockMethodCallHandler(channel, null);

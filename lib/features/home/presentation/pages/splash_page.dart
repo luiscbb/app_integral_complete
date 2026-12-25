@@ -90,8 +90,7 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
 
       void requireInitialSession() {
         final current = Supabase.instance.client.auth.currentSession;
-        if (current?.user.id != session.user.id ||
-            current?.accessToken != session.accessToken) {
+        if (!identical(current, session)) {
           throw StateError('La sesión cambió durante el inicio.');
         }
       }
@@ -109,9 +108,10 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
           migrateLegacyOwner: false,
         );
         requireInitialSession();
+        final accountPreferences = prefs.captureActiveScope();
         if (mounted) context.read<ThemeProvider>().reloadFromPreferences();
         if (account.billarId.isNotEmpty) {
-          await prefs.setBillarId(account.billarId);
+          await accountPreferences.setBillarId(account.billarId);
         }
         if (account.kind == AccountKind.manager && !account.mustChangePassword) {
           SyncService().schedulePendingSync();
@@ -163,8 +163,10 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
         migrateLegacyOwner: true,
       );
       requireInitialSession();
+      final accountPreferences = prefs.captureActiveScope();
       if (mounted) context.read<ThemeProvider>().reloadFromPreferences();
-      await _applyRemoteSettings(prefs, remoteSettings);
+      await _applyRemoteSettings(accountPreferences, remoteSettings);
+      requireInitialSession();
       if (mounted) {
         Navigator.of(context).pushReplacementNamed(AppRoutes.home);
         SyncService().schedulePendingSync();
@@ -174,8 +176,7 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
       debugPrint('[Splash] Error durante navegación inicial: $e');
       debugPrint('[Splash] Stack: $st');
       final current = Supabase.instance.client.auth.currentSession;
-      if (current?.user.id != initialSession?.user.id ||
-          current?.accessToken != initialSession?.accessToken) {
+      if (!identical(current, initialSession)) {
         if (mounted) unawaited(_checkSessionAndNavigate());
         return;
       }

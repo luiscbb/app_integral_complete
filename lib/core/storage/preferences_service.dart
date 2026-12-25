@@ -1,5 +1,7 @@
-import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
 
 class PreferencesService {
   static final PreferencesService _instance = PreferencesService._internal();
@@ -92,6 +94,48 @@ class PreferencesService {
     _scopeGeneration++;
   }
 
+  PreferencesService captureActiveScope() {
+    final current = _prefs;
+    if (current == null ||
+        current.prefix.isEmpty ||
+        current.isCurrentScope == null) {
+      throw StateError('No hay un ámbito de preferencias activo.');
+    }
+    current._key('billar_id');
+    final snapshot = PreferencesService._scoped(current);
+    snapshot._scopeGeneration = _scopeGeneration;
+    return snapshot;
+  }
+
+  bool get isCurrentAccountScope {
+    final current = _prefs;
+    return current != null &&
+        current.prefix.isNotEmpty &&
+        current.isCurrentScope?.call() == true;
+  }
+
+  Future<void> deactivateScope() async {
+    final current = _prefs;
+    if (current == null) {
+      throw StateError('Las preferencias no están inicializadas.');
+    }
+    if (current.prefix.isEmpty && current.isCurrentScope != null) return;
+    if (current.prefix.isEmpty) {
+      throw StateError('No hay un ámbito de preferencias activo.');
+    }
+    if (current.isCurrentScope == null || current.isCurrentScope!()) {
+      throw StateError(
+        'El ámbito de preferencias debe invalidarse antes del cierre.',
+      );
+    }
+    await current.waitForWrites();
+    if (!identical(_prefs, current)) {
+      throw StateError('El ámbito de preferencias cambió durante el cierre.');
+    }
+    _prefs = _PreferencesView(current.raw, isCurrentScope: () => false);
+    _scopeGeneration++;
+  }
+
   String _verifiedOwnerKey(String actorId) {
     if (actorId.trim().isEmpty) throw ArgumentError('La cuenta es obligatoria.');
     return 'verified_owner_scope_v1.${base64Url.encode(utf8.encode(actorId)).replaceAll('=', '')}';
@@ -181,7 +225,7 @@ class PreferencesService {
     target.getString('billar_id');
     final savedBillar = source.legacyPreferencesSnapshot?['billar_id'];
     if (savedBillar != expectedBillarId ||
-        legacy.getString('billar_id') != expectedBillarId) {
+        legacy.raw.getString('billar_id') != expectedBillarId) {
       throw StateError('La configuración anterior pertenece a otro billar.');
     }
     final completedKey = target._key('legacy_import_completed_v1');
@@ -445,6 +489,22 @@ class _PreferencesView {
   final String? actorId;
   final String? billarId;
   final bool Function()? isCurrentScope;
+  final Set<Future<bool>> _pendingWrites = {};
+  Object? _writeFailure;
+
+  Future<void> waitForWrites() async {
+    while (_pendingWrites.isNotEmpty) {
+      final results = await Future.wait(_pendingWrites.toList());
+      if (results.any((saved) => !saved)) {
+        throw StateError('No se pudieron guardar las preferencias pendientes.');
+      }
+    }
+    if (_writeFailure != null) {
+      throw StateError(
+        'Falló una escritura de preferencias; reinicia la aplicación antes de cambiar de cuenta.',
+      );
+    }
+  }
 
   String _key(String key) {
     if (isCurrentScope != null && !isCurrentScope!()) {
@@ -477,6 +537,19 @@ class _PreferencesView {
   }
 
   Future<void> _write(String key, Future<bool> result) async {
+    _pendingWrites.add(result);
+    unawaited(
+      result.then<void>(
+        (saved) {
+          _pendingWrites.remove(result);
+          if (!saved) _writeFailure ??= StateError('Falló la escritura de $key.');
+        },
+        onError: (Object error, StackTrace stack) {
+          _pendingWrites.remove(result);
+          _writeFailure ??= error;
+        },
+      ),
+    );
     if (!await result) {
       throw StateError('No se pudo guardar la preferencia local: $key.');
     }

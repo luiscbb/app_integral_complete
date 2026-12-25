@@ -10,16 +10,61 @@ import '../../../../core/database/purchase_scope.dart';
 import '../../../../core/services/inventory_movement_sync_service.dart';
 import '../../../../core/storage/preferences_service.dart';
 
+typedef _ReportScope = ({Session session, String billarId, int generation});
+
 /// Repositorio para el módulo de Informes (Reports).
 /// Maneja lectura local de ventas, compras, kardex, flujo de caja,
 /// retiros/gastos y cortes de caja.
 class ReportsRepository {
+  ReportsRepository({
+    Session? Function()? currentSession,
+    SupabaseClient? client,
+  }) : _currentSession =
+           currentSession ??
+           (() => (client ?? Supabase.instance.client).auth.currentSession),
+       _client = client;
+
+  final Session? Function() _currentSession;
+  final SupabaseClient? _client;
   final _db = DatabaseHelper.instance;
   final _prefs = PreferencesService();
 
-  SupabaseClient get _supabase => Supabase.instance.client;
+  SupabaseClient get _supabase => _client ?? Supabase.instance.client;
 
-  String get _billarId => _prefs.billarId;
+  _ReportScope _captureScope() {
+    final session = _currentSession();
+    final billarId = _prefs.billarId;
+    if (session == null ||
+        session.user.id.isEmpty ||
+        session.accessToken.isEmpty ||
+        billarId.trim().isEmpty) {
+      throw StateError('Se requiere una sesión y un billar válidos.');
+    }
+    return (
+      session: session,
+      billarId: billarId,
+      generation: _prefs.scopeGeneration,
+    );
+  }
+
+  void _requireScope(_ReportScope scope) {
+    if (!identical(_currentSession(), scope.session) ||
+        _prefs.scopeGeneration != scope.generation ||
+        _prefs.billarId != scope.billarId) {
+      throw StateError('La sesión o el billar cambió durante el informe.');
+    }
+  }
+
+  void _requireCommittedScope(_ReportScope scope) {
+    try {
+      _requireScope(scope);
+    } on StateError {
+      throw StateError(
+        'La operación quedó guardada en la cuenta anterior. '
+        'Verifica su estado antes de repetirla.',
+      );
+    }
+  }
 
   // ─────────────────────────────────────────────────────────────────
   // VENTAS
@@ -29,34 +74,44 @@ class ReportsRepository {
     DateTime start,
     DateTime end,
   ) async {
+    final scope = _captureScope();
     final db = await _db.database;
+    _requireScope(scope);
     final s = DateTime(start.year, start.month, start.day).toIso8601String();
     final e =
         DateTime(end.year, end.month, end.day, 23, 59, 59).toIso8601String();
-    return db.query(
+    final rows = await db.query(
       'sales_history',
       where: 'billar_id = ? AND date >= ? AND date <= ? AND cancelled = 0',
-      whereArgs: [_billarId, s, e],
+      whereArgs: [scope.billarId, s, e],
       orderBy: 'date DESC',
     );
+    _requireScope(scope);
+    return rows;
   }
 
   Future<List<Map<String, dynamic>>> getSaleDetails(int saleId) async {
+    final scope = _captureScope();
     final db = await _db.database;
-    return db.query(
+    _requireScope(scope);
+    final rows = await db.query(
       'sale_details',
       where:
           'sale_id = ? AND EXISTS '
           '(SELECT 1 FROM sales_history s WHERE s.id = sale_details.sale_id AND s.billar_id = ?)',
-      whereArgs: [saleId, _billarId],
+      whereArgs: [saleId, scope.billarId],
     );
+    _requireScope(scope);
+    return rows;
   }
 
   Future<Map<String, double>> getSalesSummary(
     DateTime start,
     DateTime end,
   ) async {
+    final scope = _captureScope();
     final sales = await getSalesByDateRange(start, end);
+    _requireScope(scope);
     double total = 0;
     for (final s in sales) {
       total += (s['total'] as num).toDouble();
@@ -72,36 +127,46 @@ class ReportsRepository {
     DateTime start,
     DateTime end,
   ) async {
+    final scope = _captureScope();
     final db = await _db.database;
+    _requireScope(scope);
     final s = DateTime(start.year, start.month, start.day).toIso8601String();
     final e =
         DateTime(end.year, end.month, end.day, 23, 59, 59).toIso8601String();
-    return db.query(
+    final rows = await db.query(
       'purchases',
       where:
           '${purchaseBusinessScope()} AND date >= ? AND date <= ? AND cancelled = 0',
-      whereArgs: [_billarId, s, e],
+      whereArgs: [scope.billarId, s, e],
       orderBy: 'date DESC',
     );
+    _requireScope(scope);
+    return rows;
   }
 
   Future<List<Map<String, dynamic>>> getPurchaseDetails(int purchaseId) async {
+    final scope = _captureScope();
     final db = await _db.database;
-    return db.query(
+    _requireScope(scope);
+    final rows = await db.query(
       'purchase_details',
       where:
           'purchase_id = ? AND EXISTS '
           '(SELECT 1 FROM purchases p WHERE p.id = purchase_details.purchase_id '
           'AND ${purchaseBusinessScope('p')})',
-      whereArgs: [purchaseId, _billarId],
+      whereArgs: [purchaseId, scope.billarId],
     );
+    _requireScope(scope);
+    return rows;
   }
 
   Future<Map<String, double>> getPurchasesSummary(
     DateTime start,
     DateTime end,
   ) async {
+    final scope = _captureScope();
     final purchases = await getPurchasesByDateRange(start, end);
+    _requireScope(scope);
     double total = 0;
     for (final p in purchases) {
       total += (p['total'] as num).toDouble();
@@ -116,18 +181,22 @@ class ReportsRepository {
     DateTime start,
     DateTime end,
   ) async {
+    final scope = _captureScope();
     final db = await _db.database;
+    _requireScope(scope);
     final s = DateTime(start.year, start.month, start.day).toIso8601String();
     final e =
         DateTime(end.year, end.month, end.day, 23, 59, 59).toIso8601String();
-    return db.query(
+    final rows = await db.query(
       'purchases',
       where:
           "${purchaseBusinessScope()} AND date >= ? AND date <= ? "
           "AND cash_source = 'caja' AND cancelled = 0",
-      whereArgs: [_billarId, s, e],
+      whereArgs: [scope.billarId, s, e],
       orderBy: 'date DESC',
     );
+    _requireScope(scope);
+    return rows;
   }
 
   // ─────────────────────────────────────────────────────────────────
@@ -138,15 +207,20 @@ class ReportsRepository {
     int productId, {
     int limit = 100,
   }) async {
+    final scope = _captureScope();
     await InventoryMovementSyncService.instance.sync();
+    _requireScope(scope);
     final db = await _db.database;
-    return db.query(
+    _requireScope(scope);
+    final rows = await db.query(
       'inventory_movements',
       where: 'product_id = ? AND billar_id = ?',
-      whereArgs: [productId, _billarId],
+      whereArgs: [productId, scope.billarId],
       orderBy: 'created_at DESC',
       limit: limit,
     );
+    _requireScope(scope);
+    return rows;
   }
 
   Future<void> recordInventoryMovement({
@@ -159,19 +233,26 @@ class ReportsRepository {
     String? referenceType,
     String notes = '',
   }) async {
+    final scope = _captureScope();
     final db = await _db.database;
-    await db.insert('inventory_movements', {
-      'billar_id': _billarId,
-      'product_id': productId,
-      'movement_type': movementType,
-      'quantity': quantity,
-      'unit_cost': unitCost,
-      'unit_price': unitPrice,
-      'reference_id': referenceId,
-      'reference_type': referenceType,
-      'notes': notes,
-      'synced': 0,
+    _requireScope(scope);
+    await db.transaction((txn) async {
+      _requireScope(scope);
+      await txn.insert('inventory_movements', {
+        'billar_id': scope.billarId,
+        'product_id': productId,
+        'movement_type': movementType,
+        'quantity': quantity,
+        'unit_cost': unitCost,
+        'unit_price': unitPrice,
+        'reference_id': referenceId,
+        'reference_type': referenceType,
+        'notes': notes,
+        'synced': 0,
+      });
+      _requireScope(scope);
     });
+    _requireCommittedScope(scope);
   }
 
   // ─────────────────────────────────────────────────────────────────
@@ -189,38 +270,49 @@ class ReportsRepository {
       throw ArgumentError('El movimiento debe tener un monto mayor a cero.');
     }
     _cashMethod(paymentMethod);
+    final scope = _captureScope();
     final db = await _db.database;
-    return await db.insert('cash_outflows', {
-      'billar_id': _billarId,
-      'outflow_type': outflowType,
-      'amount': amount,
-      'description': description,
-      'payment_method': paymentMethod,
-      'created_by': createdBy,
-      // Importante: se fija created_at con el MISMO formato ISO (con 'T') que
-      // usan ventas/compras, para que el filtro por rango de fechas de
-      // getCashOutflows lo encuentre. Si se deja el default de SQLite
-      // (datetime('now'), con espacio y UTC) la comparación lexicográfica
-      // falla y el retiro no descuenta del flujo de caja.
-      'created_at': DateTime.now().toIso8601String(),
-      'synced': 0,
+    _requireScope(scope);
+    final id = await db.transaction((txn) async {
+      _requireScope(scope);
+      final id = await txn.insert('cash_outflows', {
+        'billar_id': scope.billarId,
+        'outflow_type': outflowType,
+        'amount': amount,
+        'description': description,
+        'payment_method': paymentMethod,
+        'created_by': createdBy,
+        // Importante: se fija created_at con el MISMO formato ISO (con 'T') que
+        // usan ventas/compras, para que el filtro por rango de fechas de
+        // getCashOutflows lo encuentre. Si se deja el default de SQLite
+        // (datetime('now'), con espacio y UTC) la comparación lexicográfica
+        // falla y el retiro no descuenta del flujo de caja.
+        'created_at': DateTime.now().toIso8601String(),
+        'synced': 0,
+      });
+      _requireScope(scope);
+      return id;
     });
+    _requireCommittedScope(scope);
+    return id;
   }
 
   Future<List<Map<String, dynamic>>> getCashOutflows(
     DateTime start,
     DateTime end,
   ) async {
-    final billarId = _billarId;
+    final scope = _captureScope();
     final db = await _db.database;
+    _requireScope(scope);
     final rows = await _cashRows(
       db,
-      billarId,
+      scope.billarId,
       'cash_outflows',
       'created_at',
       DateTime(start.year, start.month, start.day),
       DateTime(end.year, end.month, end.day + 1),
     );
+    _requireScope(scope);
     rows.sort(
       (a, b) => _cashTimestamp(
         b['created_at'],
@@ -233,16 +325,22 @@ class ReportsRepository {
     DateTime start,
     DateTime end,
   ) async {
-    final billarId = _billarId;
+    final scope = _captureScope();
     final db = await _db.database;
-    return db.transaction(
-      (txn) => _cashSummary(
+    _requireScope(scope);
+    final summary = await db.transaction((txn) async {
+      _requireScope(scope);
+      final result = await _cashSummary(
         txn,
-        billarId,
+        scope.billarId,
         DateTime(start.year, start.month, start.day),
         DateTime(end.year, end.month, end.day + 1),
-      ),
-    );
+      );
+      _requireScope(scope);
+      return result;
+    });
+    _requireScope(scope);
+    return summary;
   }
 
   DateTime _cashTimestamp(Object? value) {
@@ -464,8 +562,8 @@ class ReportsRepository {
   Future<Map<String, double>> getSessionCashFlowSummary(
     Map<String, dynamic> session,
   ) async {
-    final billarId = _billarId;
-    if (session['billar_id'] != billarId) {
+    final scope = _captureScope();
+    if (session['billar_id'] != scope.billarId) {
       throw StateError('El turno no pertenece al billar actual.');
     }
     final start = _cashTimestamp(session['opened_at']);
@@ -474,9 +572,21 @@ class ReportsRepository {
             ? DateTime.now()
             : _cashTimestamp(session['closed_at']);
     final db = await _db.database;
-    return db.transaction(
-      (txn) => _cashSummary(txn, billarId, start, end, includeShared: false),
-    );
+    _requireScope(scope);
+    final summary = await db.transaction((txn) async {
+      _requireScope(scope);
+      final result = await _cashSummary(
+        txn,
+        scope.billarId,
+        start,
+        end,
+        includeShared: false,
+      );
+      _requireScope(scope);
+      return result;
+    });
+    _requireScope(scope);
+    return summary;
   }
 
   // ─────────────────────────────────────────────────────────────────
@@ -493,10 +603,14 @@ class ReportsRepository {
     DateTime start,
     DateTime end,
   ) async {
+    final scope = _captureScope();
     final sales = await getSalesByDateRange(start, end);
+    _requireScope(scope);
     final outflows = await getCashOutflows(start, end);
+    _requireScope(scope);
 
     final db = await _db.database;
+    _requireScope(scope);
     double totalSales = 0;
     double totalCost = 0;
     var costsAvailable = true;
@@ -508,6 +622,7 @@ class ReportsRepository {
         where: 'sale_id = ?',
         whereArgs: [s['id']],
       );
+      _requireScope(scope);
       if (rows.isEmpty) costsAvailable = false;
       for (final d in rows) {
         if (d['cancelled'] == 1) continue;
@@ -522,8 +637,9 @@ class ReportsRepository {
     final partialOutflowIds =
         (await _cashPartials(
           db,
-          _billarId,
+          scope.billarId,
         )).map((partial) => partial['outflow_id']).whereType<int>().toSet();
+    _requireScope(scope);
     final Map<String, double> expensesByConcept = {};
     for (final o in outflows) {
       if (partialOutflowIds.contains(o['id'])) continue;
@@ -538,12 +654,13 @@ class ReportsRepository {
     }
     final shared = await _cashRows(
       db,
-      _billarId,
+      scope.billarId,
       'cash_shared_movement_cache',
       'created_at',
       DateTime(start.year, start.month, start.day),
       DateTime(end.year, end.month, end.day + 1),
     );
+    _requireScope(scope);
     for (final movement in shared.where((row) => row['kind'] == 'expense')) {
       final amount = _cashAmount(movement['amount']);
       totalOutflows += amount;
@@ -571,40 +688,50 @@ class ReportsRepository {
     String createdBy = '',
   }) async {
     _cashAmount(openingAmount);
-    final billarId = _billarId;
+    final scope = _captureScope();
     final db = await _db.database;
-    return db.transaction((txn) async {
+    _requireScope(scope);
+    final id = await db.transaction((txn) async {
+      _requireScope(scope);
       final open = await txn.query(
         'cashier_sessions',
         where: 'billar_id = ? AND is_closed = 0',
-        whereArgs: [billarId],
+        whereArgs: [scope.billarId],
         limit: 1,
       );
+      _requireScope(scope);
       if (open.isNotEmpty) {
         throw StateError(
           'Ya hay un turno abierto. Ciérralo explícitamente antes de abrir otro.',
         );
       }
-      return txn.insert('cashier_sessions', {
-        'billar_id': billarId,
+      final id = await txn.insert('cashier_sessions', {
+        'billar_id': scope.billarId,
         'opened_at': DateTime.now().toIso8601String(),
         'opening_amount': openingAmount,
         'created_by': createdBy,
         'is_closed': 0,
         'synced': 0,
       });
+      _requireScope(scope);
+      return id;
     });
+    _requireCommittedScope(scope);
+    return id;
   }
 
   Future<Map<String, dynamic>?> getOpenSession() async {
+    final scope = _captureScope();
     final db = await _db.database;
+    _requireScope(scope);
     final rows = await db.query(
       'cashier_sessions',
       where: 'billar_id = ? AND is_closed = ?',
-      whereArgs: [_billarId, 0],
+      whereArgs: [scope.billarId, 0],
       orderBy: 'opened_at DESC',
       limit: 2,
     );
+    _requireScope(scope);
     if (rows.length > 1) {
       throw StateError(
         'Hay más de un turno abierto. Solicita revisión antes de operar caja.',
@@ -622,14 +749,18 @@ class ReportsRepository {
   }) async {
     _cashAmount(closingAmount);
     if (nextOpeningAmount != null) _cashAmount(nextOpeningAmount);
-    final billarId = _billarId;
+    final scope = _captureScope();
+    final billarId = scope.billarId;
     final db = await _db.database;
-    return db.transaction((txn) async {
+    _requireScope(scope);
+    final result = await db.transaction((txn) async {
+      _requireScope(scope);
       final rows = await txn.query(
         'cashier_sessions',
         where: 'billar_id = ? AND is_closed = 0',
         whereArgs: [billarId],
       );
+      _requireScope(scope);
       if (rows.length != 1 ||
           (sessionId != null && rows.single['id'] != sessionId)) {
         throw StateError(
@@ -672,6 +803,7 @@ class ReportsRepository {
           'synced': 0,
         });
       }
+      _requireScope(scope);
       return {
         ...summary,
         'openingAmount': opening,
@@ -679,6 +811,8 @@ class ReportsRepository {
         'difference': difference,
       };
     });
+    _requireCommittedScope(scope);
+    return result;
   }
 
   Future<void> addPartialClosure({
@@ -690,14 +824,18 @@ class ReportsRepository {
     if (!amount.isFinite || amount <= 0) {
       throw ArgumentError('El retiro parcial debe ser mayor a cero.');
     }
-    final billarId = _billarId;
+    final scope = _captureScope();
+    final billarId = scope.billarId;
     final db = await _db.database;
+    _requireScope(scope);
     await db.transaction((txn) async {
+      _requireScope(scope);
       final rows = await txn.query(
         'cashier_sessions',
         where: 'billar_id = ? AND is_closed = 0',
         whereArgs: [billarId],
       );
+      _requireScope(scope);
       if (rows.length != 1 ||
           (sessionId != null && rows.single['id'] != sessionId)) {
         throw StateError(
@@ -736,7 +874,9 @@ class ReportsRepository {
         where: 'id = ? AND billar_id = ?',
         whereArgs: [session['id'], billarId],
       );
+      _requireScope(scope);
     });
+    _requireCommittedScope(scope);
   }
 
   // ─────────────────────────────────────────────────────────────────
@@ -745,11 +885,21 @@ class ReportsRepository {
 
   /// Devuelve los conceptos del catálogo (con pull en background desde la nube).
   Future<List<String>> getConcepts() async {
+    final scope = _captureScope();
     final db = await _db.database;
-    _syncConceptsFromCloud().catchError(
-      (e) => debugPrint('[Concepts] Background sync error: $e'),
+    _requireScope(scope);
+    final rows = await db.query(
+      'cash_outflow_concepts',
+      where: 'billar_id = ?',
+      whereArgs: [scope.billarId],
+      orderBy: 'name ASC',
     );
-    final rows = await db.query('cash_outflow_concepts', orderBy: 'name ASC');
+    _requireScope(scope);
+    unawaited(
+      _syncConceptsFromCloud(
+        scope,
+      ).catchError((e) => debugPrint('[Concepts] Background sync error: $e')),
+    );
     return rows.map((m) => m['name'].toString()).toList();
   }
 
@@ -757,22 +907,34 @@ class ReportsRepository {
   Future<void> addConcept(String name) async {
     final clean = name.trim().toUpperCase();
     if (clean.isEmpty) return;
+    final scope = _captureScope();
     final db = await _db.database;
+    _requireScope(scope);
+    await db.transaction((txn) async {
+      _requireScope(scope);
+      try {
+        await txn.insert('cash_outflow_concepts', {
+          'name': clean,
+          'billar_id': scope.billarId,
+        });
+      } on DatabaseException catch (e) {
+        if (!e.isUniqueConstraintError()) rethrow;
+      }
+      _requireScope(scope);
+    });
+    _requireCommittedScope(scope);
     try {
-      await db.insert('cash_outflow_concepts', {
-        'name': clean,
-        'billar_id': _billarId,
-      });
-    } catch (e) {
-      debugPrint('[Concepts] addConcept aviso (posible duplicado): $e');
-    }
-    try {
-      await _supabase.from('cash_outflow_concepts').upsert({
-        'name': clean,
-        'billar_id': _billarId,
-      }, onConflict: 'billar_id,name');
+      await _supabase
+          .from('cash_outflow_concepts')
+          .upsert({
+            'name': clean,
+            'billar_id': scope.billarId,
+          }, onConflict: 'billar_id,name')
+          .setHeader('Authorization', 'Bearer ${scope.session.accessToken}');
+      _requireCommittedScope(scope);
       debugPrint('[Supabase] Concepto sincronizado: $clean');
     } catch (e) {
+      _requireCommittedScope(scope);
       debugPrint('[Supabase] addConcept ERROR: $e');
     }
   }
@@ -782,29 +944,39 @@ class ReportsRepository {
     final oldClean = oldName.trim().toUpperCase();
     final newClean = newName.trim().toUpperCase();
     if (oldClean.isEmpty || newClean.isEmpty || oldClean == newClean) return;
+    final scope = _captureScope();
     final db = await _db.database;
-    try {
-      await db.update(
+    _requireScope(scope);
+    await db.transaction((txn) async {
+      _requireScope(scope);
+      await txn.update(
         'cash_outflow_concepts',
         {'name': newClean},
         where: 'name = ? AND billar_id = ?',
-        whereArgs: [oldClean, _billarId],
+        whereArgs: [oldClean, scope.billarId],
       );
-    } catch (e) {
-      debugPrint('[Concepts] renameConcept local aviso: $e');
-    }
+      _requireScope(scope);
+    });
+    _requireCommittedScope(scope);
     try {
-      await _supabase.from('cash_outflow_concepts').upsert({
-        'name': newClean,
-        'billar_id': _billarId,
-      }, onConflict: 'billar_id,name');
+      await _supabase
+          .from('cash_outflow_concepts')
+          .upsert({
+            'name': newClean,
+            'billar_id': scope.billarId,
+          }, onConflict: 'billar_id,name')
+          .setHeader('Authorization', 'Bearer ${scope.session.accessToken}');
+      _requireCommittedScope(scope);
       await _supabase
           .from('cash_outflow_concepts')
           .delete()
-          .eq('billar_id', _billarId)
-          .eq('name', oldClean);
+          .eq('billar_id', scope.billarId)
+          .eq('name', oldClean)
+          .setHeader('Authorization', 'Bearer ${scope.session.accessToken}');
+      _requireCommittedScope(scope);
       debugPrint('[Supabase] Concepto renombrado: $oldClean -> $newClean');
     } catch (e) {
+      _requireCommittedScope(scope);
       debugPrint('[Supabase] renameConcept ERROR: $e');
     }
   }
@@ -813,51 +985,61 @@ class ReportsRepository {
   Future<void> deleteConcept(String name) async {
     final clean = name.trim().toUpperCase();
     if (clean.isEmpty) return;
+    final scope = _captureScope();
     final db = await _db.database;
-    try {
-      await db.delete(
+    _requireScope(scope);
+    await db.transaction((txn) async {
+      _requireScope(scope);
+      await txn.delete(
         'cash_outflow_concepts',
         where: 'name = ? AND billar_id = ?',
-        whereArgs: [clean, _billarId],
+        whereArgs: [clean, scope.billarId],
       );
-    } catch (e) {
-      debugPrint('[Concepts] deleteConcept local aviso: $e');
-    }
+      _requireScope(scope);
+    });
+    _requireCommittedScope(scope);
     try {
       await _supabase
           .from('cash_outflow_concepts')
           .delete()
-          .eq('billar_id', _billarId)
-          .eq('name', clean);
+          .eq('billar_id', scope.billarId)
+          .eq('name', clean)
+          .setHeader('Authorization', 'Bearer ${scope.session.accessToken}');
+      _requireCommittedScope(scope);
       debugPrint('[Supabase] Concepto eliminado: $clean');
     } catch (e) {
+      _requireCommittedScope(scope);
       debugPrint('[Supabase] deleteConcept ERROR: $e');
     }
   }
 
   /// Descarga los conceptos de la nube hacia la base local (idempotente).
-  Future<void> _syncConceptsFromCloud() async {
-    try {
-      final response = await _supabase
-          .from('cash_outflow_concepts')
-          .select()
-          .eq('billar_id', _billarId)
-          .timeout(const Duration(seconds: 8));
-      final db = await _db.database;
+  Future<void> _syncConceptsFromCloud(_ReportScope scope) async {
+    final response = await _supabase
+        .from('cash_outflow_concepts')
+        .select()
+        .eq('billar_id', scope.billarId)
+        .setHeader('Authorization', 'Bearer ${scope.session.accessToken}')
+        .timeout(const Duration(seconds: 8));
+    _requireScope(scope);
+    final db = await _db.database;
+    _requireScope(scope);
+    await db.transaction((txn) async {
+      _requireScope(scope);
       for (final item in (response as List)) {
         final name = item['name']?.toString();
         if (name == null || name.isEmpty) continue;
         try {
-          await db.insert('cash_outflow_concepts', {
+          await txn.insert('cash_outflow_concepts', {
             'name': name,
-            'billar_id': _billarId,
+            'billar_id': scope.billarId,
           });
-        } catch (_) {
-          // Ya existe localmente (UNIQUE), se ignora.
+        } on DatabaseException catch (e) {
+          if (!e.isUniqueConstraintError()) rethrow;
         }
+        _requireScope(scope);
       }
-    } catch (e) {
-      debugPrint('[Supabase] _syncConceptsFromCloud ERROR: $e');
-    }
+      _requireScope(scope);
+    });
   }
 }

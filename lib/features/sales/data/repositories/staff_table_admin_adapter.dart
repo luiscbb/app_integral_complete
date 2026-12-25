@@ -85,6 +85,14 @@ class StaffTableAdminAdapter {
   bool get canViewAll => allowedModules.contains(viewAllPermission);
   List<ProductEntity> get products => _products;
 
+  static bool checkoutMatchesTable(
+    PendingStaffTableCheckout checkout,
+    Map<String, dynamic> table,
+  ) =>
+      checkout.tableId == table['id'] &&
+      checkout.serviceId == table['service_id'] &&
+      checkout.serviceActorId == table['service_actor_id'];
+
   static const _stockReviewMessage =
       'Hay consumos rechazados por falta de existencia (código PST04). '
       'Requieren revisión manual y no se reintentarán automáticamente.';
@@ -251,10 +259,17 @@ class StaffTableAdminAdapter {
       usingCache = true;
       cachedAt = snapshot.fetchedAt;
     }
+    final existingDrafts = await _outbox!.drafts(session);
     for (final table in visible) {
       if (table['service_actor_id'] == session.actorId &&
           table['service_id'] is String &&
-          table['start_time'] is String) {
+          table['start_time'] is String &&
+          !existingDrafts.any(
+            (draft) =>
+                draft.tableType == tableType &&
+                draft.tableId == table['id'] &&
+                (draft.id != table['service_id'] || draft.state == 'conflict'),
+          )) {
         await _outbox!.adoptVisibleActive(
           session: session,
           serviceId: table['service_id'] as String,
@@ -401,7 +416,10 @@ class StaffTableAdminAdapter {
             break;
           }
         }
-        if (remote != null && remote['service_id'] != draft.id) {
+        if (draft.tableType == tableType &&
+            remote != null &&
+            (remote['service_id'] != draft.id ||
+                remote['service_actor_id'] != session.actorId)) {
           await _outbox!.reconcileClosed(session, draft.id);
         }
       }
@@ -543,10 +561,26 @@ class StaffTableAdminAdapter {
     final tables = <int, Map<String, dynamic>>{
       for (final table in visible) table['id'] as int: _normalized(table),
     };
+    final separatedDrafts = <Map<String, dynamic>>[];
     for (final draft in drafts.where((draft) => draft.tableType == tableType)) {
       final localItems = await _outbox!.consumptions(session, draft.id);
+      final visibleTable = tables[draft.tableId];
+      final separate =
+          visibleTable?['service_id'] != null &&
+          (visibleTable!['service_id'] != draft.id ||
+              visibleTable['service_actor_id'] != session.actorId);
       final table =
-          tables[draft.tableId] ??
+          (separate
+              ? {
+                ...visibleTable,
+                'name': '${visibleTable['name']} · borrador local',
+                'service_id': null,
+                'service_actor_id': null,
+                'service_state': null,
+                'service_items': <Map<String, dynamic>>[],
+                'orders': '[]',
+              }
+              : visibleTable) ??
           {
             'id': draft.tableId,
             'billar_id': session.billarId,
@@ -584,21 +618,20 @@ class StaffTableAdminAdapter {
         'service_items': items.values.toList(growable: false),
         '_has_pending_consumption': localItems.any((item) => !item.confirmed),
       };
-      if (table['service_id'] == null || table['service_id'] == draft.id) {
-        merged
-          ..['service_id'] = draft.id
-          ..['service_actor_id'] = session.actorId
-          ..['service_state'] = draft.state
-          ..['_local_draft_state'] = draft.state
-          ..['is_occupied'] = 1
-          ..['start_time'] = draft.openedAt.toIso8601String();
+      merged
+        ..['service_id'] = draft.id
+        ..['service_actor_id'] = session.actorId
+        ..['service_state'] = draft.state
+        ..['_local_draft_state'] = draft.state
+        ..['is_occupied'] = 1
+        ..['start_time'] = draft.openedAt.toIso8601String();
+      if (separate) {
+        separatedDrafts.add(_normalized(merged));
       } else {
-        merged['_pending_service_id'] = draft.id;
-        merged['_local_draft_state'] = draft.state;
+        tables[draft.tableId] = _normalized(merged);
       }
-      tables[draft.tableId] = _normalized(merged);
     }
-    return tables.values.toList()
+    return [...tables.values, ...separatedDrafts]
       ..sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
   }
 
@@ -621,6 +654,9 @@ class StaffTableAdminAdapter {
     final session = _session!;
     if (!canOpen) {
       throw StateError('No tienes permiso para abrir este servicio.');
+    }
+    if (table['service_id'] != null || table['is_occupied'] == 1) {
+      throw StateError('La mesa ya tiene un servicio.');
     }
     if ((await _checkoutOutbox!.pending(
       session,
@@ -671,13 +707,25 @@ class StaffTableAdminAdapter {
       throw StateError('Recupera el cobro pendiente antes de anotar consumos.');
     }
     var current = table;
-    final existingService =
-        current['_pending_service_id'] ?? current['service_id'];
+    if ((current['_pending_service_id'] != null &&
+            current['_pending_service_id'] != current['service_id']) ||
+        (current['service_id'] != null &&
+            (current['service_actor_id'] != session.actorId ||
+                current['service_state'] == 'conflict'))) {
+      throw StateError('El servicio no está disponible para anotar consumos.');
+    }
+    final existingService = current['service_id'];
     if (existingService is! String) {
       current = await open(current);
+    } else if (!(await _outbox!.drafts(session)).any(
+      (draft) =>
+          draft.id == existingService &&
+          draft.tableId == current['id'] &&
+          draft.tableType == tableType,
+    )) {
+      throw StateError('El servicio local no está disponible.');
     }
-    final serviceId =
-        current['_pending_service_id'] ?? current['service_id'] as String;
+    final serviceId = current['service_id'] as String;
     final item = await _outbox!.addConsumption(
       session: session,
       requestId: newUuidV4(),
@@ -748,9 +796,21 @@ class StaffTableAdminAdapter {
         'Recupera el cobro pendiente antes de revisar consumos.',
       );
     }
-    final serviceId = table['_pending_service_id'] ?? table['service_id'];
-    if (serviceId is! String) {
+    final serviceId = table['service_id'];
+    if (serviceId is! String ||
+        table['service_actor_id'] != session.actorId ||
+        (table['_pending_service_id'] != null &&
+            table['_pending_service_id'] != serviceId)) {
       throw StateError('El servicio no está disponible.');
+    }
+    final drafts = await _outbox!.drafts(session);
+    if (!drafts.any(
+      (draft) =>
+          draft.id == serviceId &&
+          draft.tableId == table['id'] &&
+          draft.tableType == tableType,
+    )) {
+      throw StateError('El servicio local no está disponible.');
     }
     final matches =
         (await _outbox!.consumptions(session, serviceId))

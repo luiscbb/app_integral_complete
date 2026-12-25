@@ -1,8 +1,506 @@
 # Avance: aislamiento por cuenta y sincronización
 
+## Reanudación vigente — 25/12/2026
+
+Esta sección prevalece sobre las guías y pendientes históricos de más abajo.
+El objetivo inmediato es **terminar el cambio seguro de sesión sin cerrar ni
+recargar la aplicación**. Todavía no está habilitado: no quitar
+`AccountStorage.requiresRestart` hasta proteger y validar el ciclo completo.
+Los cambios están locales; conservar los cambios propios y ajenos, incluidos
+los de inicio de sesión, `pubspec.yaml` y `assets/login_backgrounds/`.
+
+### Continuación: respuesta tardía de configuración
+
+- `fetchSettings` ahora exige la misma instancia de sesión además del usuario
+  y token originales. Descarta una respuesta anterior si se vuelve a iniciar
+  sesión con la misma cuenta y el mismo token.
+- Aprobó `flutter test --no-pub test\config_session_guard_test.dart`, que cubre
+  tanto el cambio de usuario como el nuevo inicio de la misma cuenta con igual
+  token. `dart analyze` del repositorio de configuración y la prueba terminó
+  sin incidencias. Un primer comando no ejecutó la prueba porque esta versión
+  de Flutter no acepta `--build-dir` en `flutter test`; se corrigió el comando.
+- **Siguiente ruta identificada:** el ajuste de ventas con existencias
+  negativas en Configuración espera una escritura local antes de obtener la
+  sesión para sincronizar. Debe conservar el ámbito original durante ambas
+  operaciones y evitar que una pantalla antigua escriba con una cuenta nueva.
+  Esta ruta aún no se ha corregido ni probado.
+- El cambio de sesión sigue bloqueado en producción y no se modificó la base
+  real, no se usó Docker ni se instaló APK.
+
+### Continuación: tareas y respuestas tardías
+
+- Se corrigieron los selectores de `test\staff_access_flow_test.dart` para el
+  botón actual `INICIAR SESIÓN`. La prueba integral que había fallado aprobó
+  completa, también después de los cambios de sesión de esta continuación.
+  Los mensajes de permisos denegados y el conflicto simulado PCA01 forman
+  parte de sus casos de prueba. Se actualizaron asimismo los selectores de
+  `test\staff_login_page_test.dart`, que aprobó.
+- `AccountStorage` conserva la operación real de cierre remoto aun si vence el
+  tiempo de espera del llamador. El cierre y la reactivación de prueba no
+  habilitan otra cuenta mientras esa operación siga pendiente; un fallo remoto
+  o una sesión reemplazada durante la espera mantienen el bloqueo. Los flujos
+  de administrador y cuentas gestionadas usan esa operación coordinada.
+- Inicio de sesión, splash e inicio de administrador conservan una vista de
+  preferencias ligada a la activación original. Las tareas anteriores no
+  pueden aplicar preferencias a una cuenta nueva. Las comprobaciones de
+  sesión del inicio y splash distinguen también un nuevo inicio del mismo
+  usuario. Inicio descarta contadores y configuración tardíos de una pantalla
+  anterior.
+- El canal de productos conserva el ámbito y un identificador de propietario:
+  ignora eventos de una sesión anterior, incluso entre usuarios del mismo
+  billar, y la destrucción de una pantalla antigua no cierra el canal nuevo.
+- Aprobaron juntas 10 pruebas: `test\account_signout_race_test.dart`,
+  `test\account_storage_reactivation_test.dart`, `test\account_storage_test.dart`,
+  `test\managed_account_sign_out_test.dart`, `test\logout_scope_test.dart`,
+  `test\splash_session_change_test.dart`, `test\staff_login_page_test.dart`,
+  `test\owner_login_logo_test.dart`, `test\owner_storage_startup_test.dart` y
+  `test\owner_offline_startup_test.dart`. Cubren cierre remoto retrasado o
+  fallido, una cuenta reemplazada antes de su respuesta, una tarea suspendida
+  hasta la activación de otra cuenta, A→B→A, eventos antiguos y arranque.
+  Se volvió a ejecutar y aprobar `test\logout_scope_test.dart` tras ajustar
+  la pantalla anterior. `dart analyze` de los archivos afectados y las pruebas
+  terminó sin incidencias.
+- Un primer lanzamiento concurrente de Flutter falló porque el proceso de la
+  prueba integral tenía abierto `sqlite3.dll`; se esperó a que terminara y se
+  ejecutaron de nuevo las 10 pruebas, que aprobaron. Durante el desarrollo se
+  sustituyó una conexión realtime local de prueba por un canal simulado para
+  evitar que su limpieza bloqueara el test.
+- **El cambio de sesión sigue desactivado en la app.** Estas guardas no cubren
+  todavía todas las tareas, pantallas y servicios compartidos; además sigue
+  pendiente la recuperación idempotente de retiros. No se modificó la base
+  real, no se usó Docker y no se instaló APK.
+
+### Continuación: cierre y reactivación del almacenamiento
+
+- Al cerrar sesión se invalida inmediatamente el ámbito anterior. Después se
+  esperan las escrituras pendientes de preferencias y el cierre de SQLite,
+  incluidas sus transacciones en curso, antes de liberar el almacenamiento.
+  Los cierres simultáneos comparten la misma operación; si se solicita el
+  cierre durante una activación, se espera a que esa activación termine.
+- Cada activación tiene una identidad irrepetible. Las bases anteriores no
+  vuelven a ser válidas al regresar a la misma cuenta. Una migración anterior
+  confirmada no se repite al reabrir. Mientras no hay ámbito activo, las
+  preferencias ordinarias quedan bloqueadas en vez de exponer valores antiguos.
+- Si falla una escritura de preferencias, el cambio de cuenta queda bloqueado
+  y requiere reiniciar; una falla de cierre de SQLite conserva el bloqueo y
+  permite intentar de nuevo el cierre. Los flujos de administrador y cuentas
+  gestionadas esperan el cierre local e informan sus errores.
+- Aprobaron juntas 13 pruebas de `test\account_storage_reactivation_test.dart`,
+  `test\account_database_close_test.dart`, `test\account_storage_test.dart`,
+  `test\account_storage_offline_test.dart`, `test\scoped_preferences_test.dart`,
+  `test\legacy_preferences_snapshot_test.dart` y `test\logout_scope_test.dart`.
+  Cubren transacción y preferencia pendientes, A→B→A entre usuarios del mismo
+  billar, reingreso, activación interrumpida, fallos de escritura y cierre,
+  migración y cierre remoto con tiempo agotado. También aprobó por separado
+  `test\managed_account_sign_out_test.dart`. `dart analyze` de los archivos
+  afectados y las pruebas nuevas terminó sin incidencias.
+- La prueba integral `test\staff_access_flow_test.dart` falló inicialmente por
+  el texto antiguo `ENTRAR`. Fue corregida y aprobó después; ver la
+  continuación vigente de tareas y respuestas tardías.
+- **Todavía no está habilitado el cambio de sesión en la app.** La reactivación
+  se probó únicamente con `allowReactivationForTesting`; en producción se
+  conserva `requiresRestart`. Aún deben aislarse las tareas y pantallas que
+  acceden a servicios compartidos tras una espera y coordinar las respuestas
+  tardías del cierre remoto. Tampoco se resolvió la idempotencia de retiros.
+  No se modificó la base real ni se instaló APK.
+
+### Continuación: temporizadores de sincronización
+
+- Los temporizadores y las solicitudes automáticas acumuladas durante un
+  ciclo conservan la sesión, el token, el billar y la generación originales.
+  Se descartan si el ámbito cambió, en vez de iniciar el trabajo bajo la
+  cuenta nueva. Las solicitudes nuevas de la cuenta actual siguen funcionando.
+- La sincronización manual que encuentra otro ciclo en curso ahora espera a
+  que termine y ejecuta su propio ciclo; si su sesión cambió durante la espera,
+  informa el error. Esto evita dar por terminada una solicitud de la cuenta
+  nueva solo porque acabó el ciclo de una cuenta anterior.
+- Aprobaron juntas `test\sync_timer_session_scope_test.dart` y
+  `test\player_pending_sync_scope_test.dart` (dos pruebas). La primera cubre
+  A→B→A, nuevo inicio de la misma cuenta, temporizador y solicitud antiguos,
+  solicitud manual de la cuenta nueva y arranque sin Supabase inicializado.
+  La segunda se volvió a ejecutar porque este cambio afecta directamente el
+  ciclo general de sincronización; conserva la marca del jugador pendiente si
+  cambia la sesión. Son pruebas locales con Supabase simulado.
+- `dart analyze` de `sync_service.dart` y la prueba nueva terminó sin
+  incidencias. Los mensajes de sesión descartada y de Supabase sin inicializar
+  son esperados en esa prueba. No se modificó la base real ni se instaló APK.
+- Sigue pendiente coordinar la desactivación de SQLite y preferencias, las
+  tareas y pantallas restantes y los cierres remotos tardíos. No retirar
+  `AccountStorage.requiresRestart` ni dar por terminada la fase por este
+  avance. La recuperación idempotente de retiros sigue pendiente.
+
+### Continuación: conceptos de caja
+
+- La lectura, alta, cambio de nombre y eliminación de conceptos conservan la
+  sesión y el billar originales. Las escrituras locales comprueban el ámbito
+  dentro de la transacción. La descarga en segundo plano usa el token original
+  y descarta la respuesta si cambió el ámbito; al renombrar no se inicia el
+  borrado remoto del nombre anterior si la sesión cambió tras el alta remota.
+  La lectura local filtra los conceptos por billar.
+- Aprobó `flutter test --no-pub test\reports_concepts_session_test.dart`:
+  operaciones locales bloqueadas con cambio A→B→A, reingreso de la misma
+  cuenta durante una descarga, interrupción entre las dos operaciones remotas
+  del renombrado, token y billar originales, y alta, renombrado, eliminación
+  y descarga normales. Es una prueba local con Supabase simulado, no una
+  prueba en teléfonos ni en la base real.
+- `dart analyze` del repositorio y de esa prueba terminó sin incidencias.
+  Las fallas de red del catálogo siguen registrándose como antes: no se
+  implementó una cola durable para altas, cambios o eliminaciones remotas.
+  Un renombrado interrumpido después del alta remota requiere verificar ambos
+  nombres antes de repetir. No se modificó la base real ni se instaló APK.
+
+### Continuación: consultas de informes
+
+- Las lecturas de ventas, compras, movimientos de inventario, retiros, flujo
+  de caja y utilidad ahora conservan la sesión, el billar y la generación
+  originales. Rechazan el resultado si cambia cualquiera de ellos durante la
+  operación; los informes compuestos también comprueban el ámbito entre
+  consultas. Los registros locales de movimientos y retiros, así como la
+  apertura, cierre y retiro parcial de turnos, validan el ámbito dentro de una
+  transacción; si ya se confirmó antes del cambio de sesión, se advierte que
+  hay que verificar antes de repetir. La consulta del turno abierto también
+  verifica el ámbito. Esto **no** cubre aún todo `ReportsRepository` ni la
+  sincronización remota de retiros.
+- Aprobaron juntas `test\reports_business_scope_test.dart` y
+  `test\cash_operations_test.dart` (nueve pruebas), incluso después de proteger
+  las escrituras. Las regresiones cubren cambios A→B→A y reingreso de la misma
+  cuenta durante lecturas y transacciones bloqueadas, y comprueban que no se
+  cierren turnos ni se creen movimientos antiguos. La regresión de caja falló
+  antes de las nuevas guardas y aprobó después. El mock de informes registra
+  avisos esperados de Supabase sin inicializar.
+- `dart analyze` del repositorio y `test\reports_business_scope_test.dart`
+  terminó sin incidencias. Al incluir `test\cash_operations_test.dart` informó
+  una sugerencia de estilo preexistente en el `if` de cierre de sesión; está
+  también en `HEAD` y no se cambió. `git diff --check` pasó.
+- **Pendiente de seguridad funcional en retiros:** `pushOutflowToCloud` inserta
+  sin una clave idempotente cuando no hay `cloud_id`. Si el servidor confirma
+  pero se pierde la respuesta o cambia la sesión antes de guardar el ID, un
+  reintento podría duplicar el retiro. No aplicar una guarda que simplemente
+  deje el registro pendiente de reintento: primero diseñar una recuperación
+  verificable o revisión manual que no duplique movimientos, sin desplegar SQL
+  ni modificar la base real sin autorización.
+
+### Pruebas aprobadas de la última continuación
+
+El 24/12/2026 se protegieron las altas, ediciones y archivos locales de
+jugadores con transacciones y la sesión original; también las operaciones
+remotas de jugadores y encargados, sus consultas y la sincronización de un
+jugador lanzada por `PlayerRepository`. Si una respuesta remota llega después
+del cambio de sesión, se advierte que la operación pudo haberse completado
+antes de repetirla. Si falla la asociación local posterior a un registro
+remoto, se informa que el registro ya quedó en el servidor.
+
+Validaciones locales realizadas en esta continuación:
+
+| Prueba | Lo que se comprobó |
+| --- | --- |
+| `test\player_session_isolation_test.dart` | Rechazo de altas, ediciones y archivos locales bloqueados al cambiar de usuario; respuesta remota tardía en operaciones de jugadores y encargados; consultas antiguas de rol, encargados y perfil; asociación local inexistente; operaciones locales normales; y sincronización remota confirmada cuya marca local queda pendiente si cambia la sesión. El error registrado por esa última interrupción es esperado. |
+| `test\legacy_manager_filter_test.dart` | Se conserva el filtro de encargados sin incluir usuarios de personal, con sesión autenticada. |
+| `test\player_manual_cache_test.dart` | Se conserva la caché de jugadores y su uso sin red tras modificar el repositorio. El error simulado de conexión es esperado. |
+| `test\player_pending_sync_scope_test.dart` | En el ciclo general de `SyncService`, una respuesta remota confirmada no marca el jugador local si la sesión cambia durante la espera de SQLite; al volver a la sesión original se sincroniza. |
+
+Las primeras tres pruebas aprobaron juntas. Tras ampliar la primera, volvió a
+aprobar; la cuarta se ejecutó y aprobó por separado. `dart analyze` del
+repositorio de jugadores y sus dos pruebas modificadas, y de `sync_service.dart`
+con la prueba aislada, no encontró incidencias. Son pruebas con servicios
+simulados y base local temporal, no pruebas en teléfonos ni en la base real.
+
+La regresión se reprodujo primero dentro de `test\sale_business_sync_test.dart`:
+antes de corregir el ciclo general marcaba indebidamente el jugador como
+sincronizado; después conservó el pendiente. La prueba extensa **no aprobó
+completa**: más adelante espera que todo el resumen de caja permanezca igual
+al agregar una compra a crédito, pero `creditPurchases` cambia de 0 a 250.
+Esa expectativa ya estaba en `HEAD` y el repositorio de informes no se cambió
+en esta continuación. No se alteró esa expectativa; investigar su intención
+antes de considerarla aprobada. La prueba extensa se dejó sin cambios y la
+regresión de jugadores quedó en la prueba aislada anterior.
+
+#### Validación anterior — 23/12/2026
+
+Se ejecutaron localmente, con `flutter test --no-pub` y una configuración de
+compilación aislada. No equivalen a pruebas en teléfonos ni en la base real.
+
+| Prueba | Lo que se comprobó |
+| --- | --- |
+| `test\provider_business_sync_test.dart` | Las cinco consultas de proveedores y compras rechazan resultados tras un cambio A→B→A durante la espera; también pasan los casos existentes de compras, proveedores y sincronización. |
+| `test\manual_match_sync_test.dart` | El historial rechaza una sesión anterior durante la apertura de la base o una lectura bloqueada, incluso al volver a entrar con el mismo usuario; pasan los casos existentes de partidas y cola. |
+| `test\player_manual_cache_test.dart` | Una descarga o escritura en caché interrumpida por una nueva sesión no aplica los datos anteriores; se conserva la consulta de caché sin conexión. El error de red mostrado por el mock es esperado. |
+
+Las tres regresiones nuevas fallaron antes de sus guardas y aprobaron después.
+También aprobó `dart analyze` para cada repositorio modificado y su prueba:
+`purchases_repository.dart` con `provider_business_sync_test.dart`,
+`match_repository.dart` con `manual_match_sync_test.dart`, y
+`player_repository.dart` con `player_manual_cache_test.dart`.
+`git diff --check` terminó correctamente. Los mensajes de errores simulados
+de red o de mocks no convierten una prueba aprobada en una prueba de producción.
+
+En continuaciones anteriores también se registraron como aprobadas las pruebas
+de productos, promociones, sincronización, mesas, ventas y acceso indicadas en
+la sección «Cambio de sesión sin reiniciar» más abajo. **No volver a ejecutar
+pruebas aprobadas ni rehacer código validado por rutina**. Si un cambio nuevo
+afecta directamente una conducta o sus dependencias, ejecutar las pruebas
+mínimas pertinentes y agregar una regresión para la conducta nueva; registrar
+el resultado. Si no se cambia código, no ejecutar pruebas por costumbre.
+
+### Siguiente trabajo y límites
+
+1. Revisar `git status --short` y los cambios relevantes, sin revertirlos.
+   Continuar por las rutas aún no aisladas, en particular la recuperación
+   segura de retiros descrita arriba, las demás rutas restantes de informes,
+   otras marcas del ciclo general de `SyncService`, proveedores y pantallas
+   que conservan resultados asíncronos, juegos y los demás repositorios.
+2. Diseñar e implementar la desactivación/reactivación segura de SQLite y
+   preferencias, la invalidación irreversible de sesiones previas y la
+   coordinación de tareas y pantallas. Probar operaciones pausadas, A→B→A,
+   reingreso de la misma cuenta, usuarios del mismo negocio, sincronización y
+   fallos de cierre. No declarar completo el cambio solo por guardas parciales.
+3. La venta y el descuento de stock del propietario siguen sin ser atómicos.
+   Mantener `STAFF_TABLE_RESERVED_CHECKOUT=false`; no presentar el cobro
+   protegido como listo para producción.
+4. No usar Docker ni escribir en la base real, desplegar SQL o modificar
+   permisos sin una nueva autorización específica. El vaciado ya autorizado
+   fue realizado; no autoriza escrituras posteriores.
+5. El usuario ya autorizó instalar la APK actualizada en ambos teléfonos y
+   borrar **solo los datos locales de la app después de actualizar**, pero
+   pidió completar primero el cambio de sesión. Todavía no se instaló ni se
+   borraron datos locales. No usar la APK anterior como actualizada ni
+   interrumpir procesos ajenos.
+6. No hacer commit ni push salvo petición explícita. Actualizar este documento
+   al terminar cada avance, diferenciando pruebas aprobadas, pendientes y
+   limitaciones; no registrar una prueba como aprobada si no se ejecutó.
+
+### Mensaje recomendado para continuar
+
+> Continúa desde «Reanudación vigente» de AVANCE_AISLAMIENTO.md. Revisa el
+> árbol y conserva todos los cambios. Termina el aislamiento para cambiar de
+> sesión sin cerrar ni recargar la app. No rehagas código validado ni repitas
+> pruebas aprobadas por rutina; ejecuta solo las afectadas por cambios nuevos
+> y documenta sus resultados. Mantén el cobro protegido desactivado, no uses
+> Docker ni modifiques la base real sin autorización. Instala la APK y limpia
+> solo los datos locales autorizados después de completar y validar el cambio
+> de sesión.
+
+## Cambio de sesión sin reiniciar — pendiente
+
+- El usuario pidió cerrar sesión y abrir otra sin cerrar la app y eligió el
+  aislamiento completo, sin recarga interna. La protección actual exige
+  reiniciar; **no se ha eliminado ni implementado aún el cambio solicitado**.
+- No basta con limpiar `AccountStorage`: `DatabaseHelper.instance` y
+  `PreferencesService()` son compartidos por procesos asíncronos. Por ejemplo,
+  `ProductRepository.getAll` puede esperar la red antes de consultar la base;
+  si se reutilizaran esos objetos para otra cuenta, una operación anterior
+  podría acceder al nuevo ámbito. Hay que vincular las operaciones y servicios
+  al ámbito de origen, invalidarlos al salir y probar también cambios entre
+  usuarios del mismo negocio, sincronizaciones en curso y cierre fallido.
+- Avance parcial: la actualización explícita de productos comprueba la sesión
+  original después de la descarga; la lectura con promociones atómicas también
+  la verifica tras consultar conectividad, sincronizar y leer. Antes devolvían
+  resultados con otro ámbito en los dos escenarios de regresión añadidos.
+  Pasaron `test\product_stock_sync_test.dart` y
+  `test\owner_promo_download_test.dart`, además de análisis Dart de sus archivos.
+  Estas guardas no cubren todos los módulos ni habilitan el cambio de cuenta.
+- La sincronización solicitada al cerrar sesión ahora espera un ciclo ya en
+  ejecución en lugar de regresar inmediatamente. El cierre administrativo
+  limita esa espera a 12 segundos y conserva los datos locales si falla o se
+  agota el tiempo. La prueba nueva reproduce una sincronización pausada y
+  comprobó que la segunda solicitud espera; pasaron
+  `test\provider_business_sync_test.dart` y
+  `test\owner_sale_stock_rejection_sync_test.dart`, y el análisis Dart de
+  los archivos afectados. Esto todavía no implementa el cambio de cuenta.
+- Las operaciones administrativas de mesas/comandas ahora comprueban cuenta,
+  billar y generación al continuar lecturas y escrituras. Se probaron un
+  cambio de usuario durante una actualización bloqueada y otro durante la
+  consulta del siguiente identificador, ambos dentro del mismo negocio.
+  Pasaron `test\table_sync_conflict_test.dart` y
+  `test\staff_access_flow_test.dart`, además de análisis Dart. Falta aislar
+  los demás repositorios y servicios antes de habilitar la transición.
+- En el registro y anulación de ventas se verifica también la generación del
+  ámbito, por lo que cambiar de negocio y regresar al mismo mientras una
+  transacción espera no permite completarla con el ámbito anterior. Si el
+  cambio ocurre después de confirmar, se advierte que la operación ya quedó
+  guardada antes de volver a intentarla. Pasó
+  `test\reports_business_scope_test.dart` y el análisis Dart; la prueba usa
+  repositorios simulados y registra avisos esperados de Supabase sin inicializar.
+  Se usó un directorio de compilación aislado por una prueba concurrente que
+  bloqueaba SQLite; no se detuvieron procesos ajenos.
+- La misma verificación de generación se extendió en `SalesRepository` a
+  pedidos, apertura y liberación de mesas, lectura de mesas y conflictos,
+  creación de mesas y consulta de reservas. La prueba simula una operación
+  pausada mientras el ámbito cambia de A a B y vuelve a A; rechaza ventas,
+  anulaciones, pedidos, aperturas y consultas anteriores. Pasaron juntas las
+  pruebas de alcance de informes/ventas y conflictos de mesas.
+- La anulación administrativa de compras captura la sesión original y agrupa
+  stock, kardex y marcas de anulación en una transacción local. Si cambia la
+  sesión o falla un movimiento, revierte todo; si ya confirmó, advierte antes
+  de reintentar. No se habilitó la anulación al personal. La prueba
+  `test\provider_business_sync_test.dart` verificó ambos rechazos y la
+  anulación normal; el análisis Dart pasó.
+- Continuación: las consultas locales de proveedores, sus relaciones,
+  historial y detalle de compras capturan y verifican la sesión original,
+  también al terminar la lectura. La regresión en
+  `test\provider_business_sync_test.dart` pausó la base y cambió A→B→A:
+  las cinco consultas anteriores se rechazan. Falló antes de las guardas y
+  pasó después; el análisis Dart no encontró incidencias.
+- El historial manual de partidas rechaza resultados si cambia la sesión
+  mientras se obtiene la base o se espera una consulta, incluso al volver a
+  iniciar la misma cuenta. La descarga de jugadores conserva el token y ámbito
+  originales y protege su inserción en caché; las respuestas anteriores no se
+  aplican a la sesión nueva. Pasaron `test\manual_match_sync_test.dart` y
+  `test\player_manual_cache_test.dart` y el análisis Dart correspondiente.
+  La última prueba incluye uso de caché sin red y registra el error simulado
+  de conexión esperado.
+- Las operaciones pendientes de `PlayerRepository` y la marca del jugador en
+  el ciclo general de sincronización indicadas en la versión anterior se
+  abordaron el 24/12/2026; ver las pruebas y límites en «Reanudación vigente».
+  Siguen pendientes otras rutas, incluidos informes y juegos, y coordinar la
+  desactivación y reactivación de SQLite, preferencias, tareas y pantallas.
+  No retirar la exigencia de reinicio hasta validar la transición completa;
+  no repetir las pruebas aprobadas salvo que cambie código del que dependan.
+- Durante este trabajo aparecieron cambios concurrentes en la pantalla de
+  inicio de sesión, `pubspec.yaml` y `assets/login_backgrounds/`; el usuario
+  autorizó conservarlos e integrarlos. No sobrescribirlos.
+- Se autorizó instalar la APK actualizada y borrar los datos locales de la app
+  en ambos teléfonos de prueba para comenzar desde cero. Ambos se conectaron,
+  pero **no se instaló ni se borró nada**: el usuario pidió completar primero
+  el cambio de sesión. La compilación previa falló por archivos generados de
+  solo lectura; se quitó ese atributo únicamente a los recursos generados de
+  `build\app\intermediates\flutter\debug\flutter_assets`. No usar la APK
+  anterior como si contuviera la corrección. Mantener el cobro protegido
+  desactivado.
+
+## Reinicio autorizado de datos y avance local — 23/12/2026
+
+- Con autorización expresa se vaciaron las 49 tablas públicas del proyecto
+  real, conservando su estructura y reiniciando sus secuencias. Se utilizó
+  `RESTRICT`, sin `CASCADE`. La verificación posterior confirmó 49 tablas y
+  cero filas públicas; permanecieron 13 usuarios de autenticación, 3 buckets
+  y 13 objetos de Storage. Las cuentas deberán volver a configurar sus
+  negocios. Los dispositivos pueden conservar datos y colas locales anteriores:
+  no se ha verificado su efecto al reconectar.
+- Antes del vaciado se guardó un respaldo SQL local con 126 filas para el
+  esquema existente. No incluye esquema, autenticación ni Storage y no se ha
+  probado su restauración. No se usó Docker ni se desplegó código SQL nuevo.
+- La revisión manual de ventas `PST04` ya tiene pantalla y reencolado explícito
+  con nuevo UUID, sin descuento automático de stock. La venta y el descuento
+  del propietario siguen sin ser atómicos; mantener desactivado el cobro
+  protegido hasta completar y validar la coordinación.
+- Se aisló el borrador conflictivo de mesas/comandas y se vinculó su revisión
+  y recuperación con el servicio y responsable correspondientes. El catálogo
+  del encargado ya era accesible mediante el permiso alternativo de Venta
+  rápida; no se cambiaron permisos ni se comprobó el despliegue en producción.
+  Pasaron `test\staff_access_flow_test.dart` con valores normales y con
+  `STAFF_TABLE_GLOBAL_STOCK` y `STAFF_TABLE_RESERVED_CHECKOUT` activados;
+  el análisis estático de los tres archivos modificados no mostró incidencias.
+- Continuar sin repetir pruebas aprobadas: resolver la venta y descuento
+  atómicos con compatibilidad para ventas pendientes antiguas, y comprobar
+  de forma segura las colas locales antes de reconectar dispositivos. No se
+  instaló APK ni se hizo commit o push de estos cambios.
+
+## Continuación: ventas offline rechazadas por stock
+
+- En esa etapa, en Supabase real solo se consultaron permisos y definiciones; no se hizo
+  ninguna escritura ni despliegue. La consulta confirma que `authenticated`
+  conserva `INSERT`, `UPDATE`, `DELETE` y `SELECT` en `products`,
+  `billiard_tables`, `personal_customer_accounts`, `promo_items`,
+  `sales_history`, `sale_details` e `inventory_movements`. Las tablas internas
+  de reservas y consumos de personal no tienen esos permisos directos. Esto
+  mantiene abiertas rutas heredadas y confirma que no basta con proteger una
+  única RPC; no se modificaron permisos porque hacerlo sin migración compatible
+  rompería clientes existentes.
+- La sincronización local del propietario ahora conserva una venta rechazada
+  con `PST04` para revisión manual: guarda el código y mensaje junto al UUID y
+  payload originales del outbox, deja la venta pendiente sin cambiarla, y
+  bloquea su reintento desde la ruta de sincronización. Se elevó SQLite de 69
+  a 70 con migración que conserva las colas previas. Esto **no** hace atómica
+  la escritura de venta y stock, no permite todavía resolver/reintentar la
+  revisión desde una pantalla y no coordina las subidas directas de productos.
+- Pasaron `flutter test --no-pub
+  test\owner_sale_stock_rejection_sync_test.dart
+  test\owner_transaction_manual_review_test.dart` y la prueba dirigida
+  `test\staff_table_service_outbox_test.dart`. La integración simula `PST04`,
+  comprueba que no se borra ni marca sincronizada la venta y que no se vuelve
+  a invocar la RPC; la prueba SQLite migra una cola de versión 69 y verifica
+  que payload y solicitud quedan protegidos de reintentos. No son pruebas de
+  concurrencia ni de la base real.
+- `flutter test --no-pub test\sale_business_sync_test.dart` terminó con una
+  aserción de flujo de caja: esperaba `creditPurchases = 0` y obtuvo `250`.
+  Esa ruta no fue modificada en este cambio; queda pendiente confirmar el
+  resultado sobre el baseline antes de atribuirlo o corregirlo.
+- Siguiente: diseñar una operación atómica e idempotente para las ventas del
+  propietario y el ajuste de stock, cubriendo productos compuestos,
+  promociones, anulaciones y reservas; decidir cómo aplicar una revisión
+  manual con nueva solicitud sin perder la venta; y definir una migración
+  compatible que cierre las escrituras directas solo después de actualizar
+  clientes. Corregir también el merge local/remoto de servicios conflictivos.
+  Mantener el cobro protegido apagado y no escribir ni desplegar en Supabase
+  sin autorización explícita.
+
+## Diagnóstico de coordinación — 23/12/2026
+
+- Se publicó el corte `90e55dd` en `origin/master`, incluyendo las imágenes
+  de escritorio autorizadas. `.vscode/settings.json` y `supabase/.temp/` se
+  conservaron fuera del commit. No se instaló APK.
+- Una nueva consulta de solo lectura al Supabase real verificó que el consumo
+  `staff_table_add_consumption` concedido no llama directamente al bloqueo
+  global ni a `staff_stock_assert_change`; el SQL local preparado difiere y
+  no se ha desplegado. La revisión también confirmó la coordinación ya
+  documentada de Cuenta personal y Venta rápida en sus envolturas protegidas.
+- Las rutas heredadas de propietario suben `billiard_tables`,
+  `personal_customer_accounts` y `products` directamente. Sus triggers reales
+  observados no llaman directamente al bloqueo global ni a los validadores de
+  reservas. `resolve_product_stock_conflict` tampoco los llama directamente.
+  La venta de propietario `sync_owner_sale` guarda la venta por separado de la
+  sincronización del producto: coordinar solo una de esas escrituras no hace
+  atómica la operación.
+- `record_staff_sale` modifica productos y está concedida a `authenticated`;
+  su definición no toma directamente el bloqueo global. Algunas envolturas
+  protegidas pueden llamar funciones internas mientras ya mantienen el
+  bloqueo; por ello una búsqueda textual no demuestra por sí sola el
+  comportamiento completo de todas las llamadas. Revisar también el acceso
+  directo y el orden de bloqueos antes de cambiar concesiones.
+- Decisiones del usuario: si una venta del administrador ya realizada offline
+  queda sin stock al sincronizar, conservarla para revisión manual sin
+  modificar reservas ajenas; si una apertura en conflicto tiene un consumo
+  offline sin stock, conservarlo en el teléfono para revisión sin confirmarlo
+  como reserva. No borrar ventas ni consumos.
+- El SQL experimental ahora valida el stock al agregar consumo tanto en
+  `active` como en `conflict`; conserva la regla existente para consumos
+  tardíos de servicios cerrados y la configuración de stock negativo.
+  La comprobación adquiere el bloqueo del negocio antes de bloquear el servicio,
+  para mantener el orden de bloqueos de las escrituras de reservas.
+  Cuando corresponde `PST04`, el cliente ya guarda el consumo como rechazado
+  y no lo reintenta automáticamente. El script sigue **NO DESPLEGAR**.
+- Validación dirigida de este cambio: `node --test
+  test/staff_global_stock_test.cjs` pasó con PostgreSQL local PGlite; el caso
+  nuevo primero falló antes de corregir el SQL. Verifica rechazo sin insertar
+  reserva, éxito con stock e idempotencia del consumo ya confirmado.
+  `flutter test --no-pub test/staff_table_service_sync_test.dart` pasó:
+  verifica que el rechazo de una apertura en conflicto persista en el teléfono
+  y no se reintente. `dart analyze` de esa prueba pasó. Son pruebas locales,
+  no prueban concurrencia en la base real.
+- Pendiente importante de interfaz: `StaffTableAdminAdapter._merge` puede
+  combinar consumos del borrador local en conflicto con los de otro servicio
+  visible en la misma mesa. La revisión de un rechazo prioriza
+  `_pending_service_id`, pero la presentación puede mezclar ambos consumos.
+  Antes de habilitar el cambio, corregir y probar la separación y recuperación
+  del borrador propio, sin mezclarlo ni modificar el servicio de otro actor.
+- Después del commit `90e55dd`, los cambios de este diagnóstico y del SQL
+  experimental quedan locales, sin otro commit: `AVANCE_AISLAMIENTO.md`,
+  `supabase/staff_global_stock_table_partial.sql`,
+  `test/staff_global_stock_test.cjs` y
+  `test/staff_table_service_sync_test.dart`. Preservarlos al continuar.
+- Falta diseñar e implementar la coordinación de ventas offline del
+  propietario y las demás escrituras, sin perder ventas ni auditoría. Mantener
+  el cobro protegido apagado. No se escribió ni desplegó nada en Supabase ni
+  se usó Docker.
+
 ## Guía para continuar sin repetir — 23/12/2026
 
-1. Leer primero este punto y el siguiente. Revisar `git status --short --branch`
+> Guía histórica de la fase de reservas. Para el trabajo actual, sus
+> prioridades, autorizaciones y mensaje de continuación quedan sustituidos
+> por «Reanudación vigente» al principio de este documento.
+
+1. Leer primero el diagnóstico anterior, este punto y el siguiente. Revisar `git status --short --branch`
    y el diff antes de editar. El corte parte de `2253db2` en `master`; consultar
    `git log` y el estado del remoto para identificar la revisión más reciente.
    No descartar ni sobrescribir cambios locales.
@@ -21,7 +519,8 @@
    tarjetas comparadas, ni la lectura de `Prueba` con 16 disponibles ya
    observada. No reinstalar APK para repetirlas. Las correcciones locales
    posteriores aún no están en los teléfonos; su validación física específica
-   sigue pendiente y requiere autorización antes de instalar.
+   sigue pendiente. La instalación ya fue autorizada, pero debe esperar al
+   cambio de sesión, conforme a «Reanudación vigente».
 4. Ya pasaron `dart analyze` sobre los cinco archivos Dart modificados,
    `dart format --output=none --set-exit-if-changed` sobre esos archivos y
    estas pruebas simuladas:
@@ -41,23 +540,15 @@
    local de cobro ya existen; no volver a implementarlos desde cero.
 6. Usar Supabase/PostgreSQL real, **sin Docker**. Las consultas de lectura no
    sustituyen las pruebas de concurrencia. No desplegar SQL, escribir datos,
-   modificar permisos, realizar cobros ni instalar APK sin autorización
-   explícita. Mantener `STAFF_TABLE_RESERVED_CHECKOUT` apagado; el cobro
-   todavía no está listo para producción.
+   modificar permisos ni realizar cobros sin autorización explícita.
+   La instalación autorizada sigue las condiciones de «Reanudación vigente».
+   Mantener `STAFF_TABLE_RESERVED_CHECKOUT` apagado; el cobro todavía no está
+   listo para producción.
 7. El archivo `initial_setup_page.dart` aparece etiquetado en la conversación,
    pero no forma parte de esta tarea: no modificarlo ni ejecutar sus pruebas
    salvo una petición concreta.
 
-Mensaje sugerido para retomar:
-
-> Continúa desde «Guía para continuar sin repetir» y el «Punto de reanudación»
-> de AVANCE_AISLAMIENTO.md. Revisa primero el árbol y conserva los cambios
-> locales y ajenos. No repitas implementaciones ni pruebas ya aprobadas;
-> ejecuta únicamente pruebas afectadas por cambios nuevos. Sigue con la
-> coordinación integral de reservas. Usa la base real sin Docker, mantén el
-> cobro desactivado y pide autorización antes de escribir en la base, desplegar
-> SQL, cobrar o instalar APK. No trabajes en initial_setup_page.dart salvo que
-> te lo pida.
+Para el mensaje actualizado, consultar «Reanudación vigente».
 
 ## Punto de reanudación: catálogo y cobro protegido en preparación
 

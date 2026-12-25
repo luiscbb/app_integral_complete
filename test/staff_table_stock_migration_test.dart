@@ -38,7 +38,7 @@ void main() {
     await previous.close();
     final db = await DatabaseHelper.instance.database;
     try {
-      expect(await db.getVersion(), 69);
+      expect(await db.getVersion(), 70);
       expect((await db.query('existing_data')).single['value'], 'preserved');
       expect(await db.query('staff_table_stock_cache'), isEmpty);
     } finally {

@@ -48,6 +48,7 @@ begin
         when 'Billar' then 'billiard_tables_consume' else 'dine_in_consume' end;
     perform public.staff_table_require_permission(requested_billar_id, permission);
     perform pg_advisory_xact_lock(hashtext(requested_billar_id));
+    perform pg_advisory_xact_lock(hashtext(requested_billar_id));
     perform pg_advisory_xact_lock(hashtext('staff_consumption_request'), hashtext(requested_request_id::text));
     select * into service from public.staff_table_service_requests
     where service_id = requested_service_id and billar_id = requested_billar_id
@@ -67,7 +68,7 @@ begin
             raise exception 'El consumo fue retirado tras revisión.'
                 using errcode = 'PST05';
         end if;
-        if service.state = 'active' then
+        if service.state in ('active', 'conflict') then
             perform public.staff_stock_assert_change(
                 requested_billar_id,
                 '[]'::jsonb,

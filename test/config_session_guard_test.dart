@@ -13,8 +13,8 @@ void main() {
 
   test('settings fetched for one session are not returned to another', () async {
     SharedPreferences.setMockInitialValues({});
-    final started = Completer<void>();
-    final resume = Completer<void>();
+    var started = Completer<void>();
+    var resume = Completer<void>();
     String? authorization;
     var networkFailure = false;
     final httpClient = MockClient((request) async {
@@ -80,6 +80,19 @@ void main() {
       resume.complete();
       await assertion;
       expect(authorization, 'Bearer $token');
+
+      await client.auth.signInWithPassword(email: 'a@example.com', password: 'test');
+      started = Completer<void>();
+      resume = Completer<void>();
+      final previousSession = client.auth.currentSession!;
+      final sameUserPending = ConfigRemoteRepository().fetchSettings();
+      final sameUserAssertion = expectLater(sameUserPending, throwsStateError);
+      await started.future.timeout(const Duration(seconds: 5));
+      await client.auth.signInWithPassword(email: 'a@example.com', password: 'test');
+      expect(client.auth.currentSession!.accessToken, previousSession.accessToken);
+      expect(identical(client.auth.currentSession, previousSession), isFalse);
+      resume.complete();
+      await sameUserAssertion;
 
       networkFailure = true;
       await expectLater(

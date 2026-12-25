@@ -542,6 +542,30 @@ void main() {
         expect(await repository.getProviderProductIds(offlineId), [1]);
         expect(await repository.getProductProviderIds(1), isNot(contains(offlineId)));
         expect((await repository.getHistory()).single['provider_name'], 'Guardado sin conexión');
+        final readLocked = Completer<void>();
+        final releaseReads = Completer<void>();
+        final blocker = db.transaction((_) async {
+          readLocked.complete();
+          await releaseReads.future;
+        });
+        await readLocked.future;
+        try {
+          final staleReads = [
+            expectLater(repository.getProviders(), throwsStateError),
+            expectLater(repository.getHistory(), throwsStateError),
+            expectLater(repository.getPurchaseDetails(1), throwsStateError),
+            expectLater(repository.getProviderProductIds(offlineId), throwsStateError),
+            expectLater(repository.getProductProviderIds(1), throwsStateError),
+          ];
+          await Future<void>.delayed(Duration.zero);
+          await PreferencesService().setBillarId('B');
+          await PreferencesService().setBillarId('A');
+          releaseReads.complete();
+          await Future.wait(staleReads);
+        } finally {
+          if (!releaseReads.isCompleted) releaseReads.complete();
+          await blocker;
+        }
         await repository.setProductProviders(1, []);
         expect(await repository.getProviderProductIds(offlineId), [1]);
         online = true;
@@ -562,12 +586,19 @@ void main() {
         allowInsert = Completer<void>();
         final interruptedSync = SyncService().syncAllPending();
         await insertStarted!.future.timeout(const Duration(seconds: 5));
+        var joinedSyncCompleted = false;
+        final joinedSync = SyncService().syncAllPending().then((_) {
+          joinedSyncCompleted = true;
+        });
+        await Future<void>.delayed(Duration.zero);
+        expect(joinedSyncCompleted, isFalse);
         await Supabase.instance.client.auth.signInWithPassword(
           email: 'b@example.com',
           password: 'test',
         );
         allowInsert.complete();
         await interruptedSync;
+        await joinedSync;
         expect(
           await db.query(
             'pending_provider_operations',
@@ -715,7 +746,7 @@ void main() {
         final reports = ReportsRepository();
         final cashBefore = await reports.getCashFlowSummary(today, today);
         final outflowsBefore = await db.query('cash_outflows');
-        final session = SyncService().captureProviderSession();
+        var session = SyncService().captureProviderSession();
         final creditId = await repository.savePurchase(
           expectedSession: session,
           purchase: PurchaseEntity(
@@ -737,6 +768,49 @@ void main() {
         expect((await db.query('providers', where: 'id = ?', whereArgs: [creditProviderId])).single['credit_days'], 30);
         expect(await db.query('cash_outflows'), outflowsBefore);
         expect(await reports.getCashFlowSummary(today, today), cashBefore);
+        final stockBeforeInterruptedCancellation = await db.query('products');
+        final movementBeforeInterruptedCancellation =
+            await db.query('inventory_movements');
+        final lockedCancellation = Completer<void>();
+        final releaseCancellation = Completer<void>();
+        final blockingCancellation = db.transaction((_) async {
+          lockedCancellation.complete();
+          await releaseCancellation.future;
+        });
+        await lockedCancellation.future;
+        final staleCancellation = repository.cancelPurchase(creditId);
+        final rejectedCancellation = expectLater(
+          staleCancellation,
+          throwsStateError,
+        );
+        await PreferencesService().setBillarId('B');
+        await PreferencesService().setBillarId('A');
+        releaseCancellation.complete();
+        await blockingCancellation;
+        await rejectedCancellation;
+        expect(await db.query('products'), stockBeforeInterruptedCancellation);
+        expect(
+          await db.query('inventory_movements'),
+          movementBeforeInterruptedCancellation,
+        );
+        session = SyncService().captureProviderSession();
+        await db.execute('''
+          CREATE TEMP TRIGGER fail_cancel_movement
+          BEFORE INSERT ON inventory_movements
+          WHEN NEW.movement_type = 'cancel'
+          BEGIN SELECT RAISE(ABORT, 'Movimiento no disponible'); END
+        ''');
+        await expectLater(repository.cancelPurchase(creditId), throwsA(isA<DatabaseException>()));
+        await db.execute('DROP TRIGGER fail_cancel_movement');
+        expect(await db.query('products'), stockBeforeInterruptedCancellation);
+        expect(
+          await db.query('inventory_movements'),
+          movementBeforeInterruptedCancellation,
+        );
+        expect(
+          (await repository.getPurchaseHeader(creditId, session: session))['cancelled'],
+          0,
+        );
         expect(await repository.cancelPurchase(creditId), isTrue);
         final cancelledCredit = await repository.getPurchaseHeader(creditId, session: session);
         expect(cancelledCredit['cancelled'], 1);

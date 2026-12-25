@@ -54,4 +54,5 @@ flutter:
     - assets/baumar_8_personal-sf.png
     - assets/balls/
     - assets/fonts/
+    - assets/login_backgrounds/
     - .env

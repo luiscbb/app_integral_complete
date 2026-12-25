@@ -27,6 +27,7 @@ import 'table_sync_conflicts.dart';
 class SyncService {
   static final SyncService _instance = SyncService._internal();
   factory SyncService() => _instance;
+  static final ValueNotifier<int> ownerSaleReviewChanges = ValueNotifier(0);
 
   final _db = DatabaseHelper.instance;
   final _prefs = PreferencesService();
@@ -34,8 +35,8 @@ class SyncService {
 
   Timer? _retryTimer;
   StreamSubscription<bool>? _connectivitySubscription;
-  bool _isSyncing = false;
-  bool _syncRequestedWhileRunning = false;
+  Future<void>? _syncInFlight;
+  SyncSession? _syncRequestedWhileRunning;
   final Map<int, Future<bool>> _providerOperations = {};
 
   SyncService._internal() {
@@ -51,12 +52,44 @@ class SyncService {
   void schedulePendingSync() {
     _retryTimer?.cancel();
     if (!_db.isAccountDatabaseAvailable) return;
-    _retryTimer = Timer(const Duration(seconds: 3), _syncAllPending);
+    final session = _scheduledSession();
+    if (session != null) {
+      _scheduleSessionSync(session, const Duration(seconds: 3));
+    }
   }
 
-  void _scheduleRetry() {
+  SyncSession? _scheduledSession() {
+    Supabase supabase;
+    try {
+      supabase = Supabase.instance;
+    } on AssertionError catch (error) {
+      debugPrint('[SyncService] Supabase no está inicializado: $error');
+      return null;
+    }
+    try {
+      if (!supabase.isInitialized || _sup.auth.currentSession == null) {
+        return null;
+      }
+      return _syncSession();
+    } on StateError catch (error) {
+      debugPrint('[SyncService] No se programó la sincronización: $error');
+      return null;
+    }
+  }
+
+  void _scheduleSessionSync(SyncSession session, Duration delay) {
     _retryTimer?.cancel();
-    _retryTimer = Timer(const Duration(seconds: 30), _syncAllPending);
+    _retryTimer = Timer(delay, () {
+      try {
+        _requireSyncSession(session);
+      } on StateError {
+        debugPrint(
+          '[SyncService] Se descartó un reintento de una sesión anterior.',
+        );
+        return;
+      }
+      _syncAllPending();
+    });
   }
 
   /// Cancelar timer.
@@ -103,22 +136,51 @@ class SyncService {
       _requireSyncSession(session);
       final db = await _db.database;
       final outbox = OwnerTransactionOutbox(db, _requireSyncSession);
+      if (await outbox.requiresManualReview(
+        session: session,
+        kind: 'sale',
+        localId: localSaleId,
+      )) {
+        debugPrint(
+          '[SyncService] Venta $localSaleId conservada para revisión manual.',
+        );
+        return null;
+      }
       final request = await outbox.prepare(
         session: session,
         kind: 'sale',
         localId: localSaleId,
       );
       _requireSyncSession(session);
-      final response = await _sup
-          .rpc(
-            'sync_owner_sale',
-            params: {
-              'p_request_id': request.requestId,
-              'p_billar_id': billarId,
-              ...request.payload,
-            },
-          )
-          .setHeader('Authorization', 'Bearer $accessToken');
+      dynamic response;
+      try {
+        response = await _sup
+            .rpc(
+              'sync_owner_sale',
+              params: {
+                'p_request_id': request.requestId,
+                'p_billar_id': billarId,
+                ...request.payload,
+              },
+            )
+            .setHeader('Authorization', 'Bearer $accessToken');
+      } on PostgrestException catch (error) {
+        if (error.code == 'PST04') {
+          await outbox.markManualReview(
+            session: session,
+            kind: 'sale',
+            localId: localSaleId,
+            request: request,
+            code: error.code!,
+            message: error.message,
+          );
+          ownerSaleReviewChanges.value++;
+          debugPrint(
+            '[SyncService] Venta $localSaleId conservada para revisión manual por PST04.',
+          );
+        }
+        rethrow;
+      }
       if (response is! int || response <= 0) {
         throw StateError('La respuesta de la venta no es válida.');
       }
@@ -320,6 +382,30 @@ class SyncService {
 
   SyncSession _syncSession() {
     return SyncSessionGuard(_sup, _prefs).capture();
+  }
+
+  SyncSession captureOwnerSaleReviewSession() => _syncSession();
+
+  Future<List<OwnerSaleReview>> ownerSaleReviews(SyncSession session) async {
+    _requireSyncSession(session);
+    final db = await _db.database;
+    return OwnerTransactionOutbox(db, _requireSyncSession).saleReviews(session);
+  }
+
+  Future<void> requeueOwnerSaleReview({
+    required SyncSession session,
+    required int localId,
+    required String requestId,
+  }) async {
+    _requireSyncSession(session);
+    final db = await _db.database;
+    await OwnerTransactionOutbox(db, _requireSyncSession).requeueReviewedSale(
+      session: session,
+      localId: localId,
+      requestId: requestId,
+    );
+    ownerSaleReviewChanges.value++;
+    schedulePendingSync();
   }
 
   SyncSession captureProviderSession() => _syncSession();
@@ -664,235 +750,278 @@ class SyncService {
 
   /// Sincroniza manualmente los datos pendientes. Público para permitir
   /// su uso antes de cerrar sesión u otras acciones explícitas.
-  Future<void> syncAllPending() async => _syncAllPending();
-
-  Future<void> _syncAllPending() async {
-    if (!_db.isAccountDatabaseAvailable) return;
-    if (_isSyncing) {
-      _syncRequestedWhileRunning = true;
-      return;
+  Future<void> syncAllPending() async {
+    if (_syncInFlight == null) return _syncAllPending();
+    final session = _syncSession();
+    while (_syncInFlight != null) {
+      await _syncInFlight;
+      _requireSyncSession(session);
     }
-    _isSyncing = true;
+    await _syncAllPending();
+  }
 
-    try {
-      if (_sup.auth.currentSession == null) {
-        debugPrint(
-          '[SyncService] Sin sesión activa; se conservan los pendientes.',
-        );
-        return;
-      }
-      final scope = _syncSession();
-      bool ensureSession() {
+  Future<void> _syncAllPending() {
+    final running = _syncInFlight;
+    if (running != null) {
+      _syncRequestedWhileRunning = _scheduledSession();
+      return running;
+    }
+    late final Future<void> cycle;
+    cycle = _executeSyncAllPending().whenComplete(() {
+      if (identical(_syncInFlight, cycle)) _syncInFlight = null;
+      final requested = _syncRequestedWhileRunning;
+      _syncRequestedWhileRunning = null;
+      if (requested != null) {
         try {
-          _requireSyncSession(scope);
-          return true;
+          _requireSyncSession(requested);
+          _scheduleSessionSync(requested, const Duration(seconds: 3));
         } on StateError {
           debugPrint(
-            '[SyncService] La sesión cambió; se detiene la sincronización.',
-          );
-          return false;
-        }
-      }
-
-      final hasNet = await AppServices.connectivityService.isOnline;
-      if (!ensureSession()) return;
-      if (!hasNet) {
-        debugPrint('[SyncService] Sin red, auto-sync abortado');
-        _scheduleRetry();
-        return;
-      }
-
-      final db = await _db.database;
-      if (!ensureSession()) return;
-      final billarId = scope.billarId;
-      final session = scope.authSession;
-
-      await pullTablesFromCloud();
-      if (!ensureSession()) return;
-
-      // ── Ventas pendientes ──
-      final pendingSales = await db.query(
-        'sales_history',
-        where: 'synced = ? AND billar_id = ?',
-        whereArgs: [0, billarId],
-        orderBy: 'date ASC',
-      );
-      debugPrint('[SyncService] Ventas pendientes: ${pendingSales.length}');
-      final otherBusinessSales = await db.rawQuery(
-        'SELECT COUNT(*) AS count FROM sales_history '
-        'WHERE synced = 0 AND billar_id != ?',
-        [billarId],
-      );
-      if ((otherBusinessSales.first['count'] as int? ?? 0) > 0) {
-        debugPrint(
-          '[SyncService] Hay ventas pendientes de otro billar; se conservan sin sincronizar.',
-        );
-      }
-
-      // Descargar ventas nuevas de la nube (incluye anulaciones hechas en
-      // otro dispositivo) dentro del ciclo de auto-sync.
-      await pullSalesFromCloud();
-      if (!ensureSession()) return;
-
-      // Descargar retiros/gastos hechos en otro dispositivo (afectan
-      // utilidad y flujo de caja en ambos lados).
-      await pullOutflowsFromCloud();
-      if (!ensureSession()) return;
-
-      for (final sale in pendingSales) {
-        if (!ensureSession()) return;
-        final localId = sale['id'] as int;
-        final cloudId = await pushSaleToCloud(
-          localSaleId: localId,
-          billarId: billarId,
-          accessToken: session.accessToken,
-        );
-
-        if (cloudId == null) {
-          debugPrint(
-            '[SyncService] Falló sync venta $localId, se reintentará luego',
+            '[SyncService] Se descartó una solicitud de una sesión anterior.',
           );
         }
-        if (!ensureSession()) return;
       }
+    });
+    _syncInFlight = cycle;
+    return cycle;
+  }
 
-      // ── Compras pendientes ──
-      final pendingPurchases = await db.query(
-        'purchases',
-        where: 'synced = ? AND ${purchaseBusinessScope()}',
-        whereArgs: [0, billarId],
-        orderBy: 'date ASC',
-      );
+  Future<void> _executeSyncAllPending() async {
+    if (!_db.isAccountDatabaseAvailable) return;
+
+    if (_sup.auth.currentSession == null) {
       debugPrint(
-        '[SyncService] Compras pendientes: ${pendingPurchases.length}',
+        '[SyncService] Sin sesión activa; se conservan los pendientes.',
       );
-
-      for (final purchase in pendingPurchases) {
-        if (!ensureSession()) return;
-        final localId = purchase['id'] as int;
-        final cloudId = await pushPurchaseToCloud(
-          localPurchaseId: localId,
-          billarId: billarId,
-          accessToken: session.accessToken,
-        );
-
-        if (cloudId == null) {
-          debugPrint(
-            '[SyncService] Falló sync compra $localId, se reintentará luego',
-          );
-        }
-      }
-
-      // ── Jugadores pendientes ──
-      final pendingPlayers = await db.query(
-        'players',
-        where: 'synced = ? AND billar_id = ?',
-        whereArgs: [0, billarId],
-        orderBy: 'created_at ASC',
-      );
-      debugPrint(
-        '[SyncService] Jugadores pendientes: ${pendingPlayers.length}',
-      );
-
-      for (final row in pendingPlayers) {
-        if (!ensureSession()) return;
-        final localId = row['id'] as int;
-        final player = PlayerEntity.fromMap(row);
-        final cloudId = await pushPlayerToCloud(player);
-        if (cloudId != null) {
-          await db.update(
-            'players',
-            {'synced': 1, 'cloud_id': cloudId},
-            where: 'id = ?',
-            whereArgs: [localId],
-          );
-          debugPrint('[SyncService] Jugador $localId sync OK cloudId=$cloudId');
-        } else {
-          debugPrint(
-            '[SyncService] Falló sync jugador $localId, se reintentará luego',
-          );
-        }
-      }
-
+      return;
+    }
+    final scope = _syncSession();
+    bool ensureSession() {
       try {
-        await ManualMatchSync(_sup, _prefs).sync(db, scope);
-      } catch (error, stack) {
-        debugPrint('[SyncService] Partida manual pendiente: $error');
-        if (kDebugMode) debugPrint('$stack');
-      }
-      if (!ensureSession()) return;
-
-      // ── Retiros/Gastos pendientes ──
-      final pendingOutflows = await db.query(
-        'cash_outflows',
-        where: 'synced = ? AND billar_id = ?',
-        whereArgs: [0, billarId],
-        orderBy: 'created_at ASC',
-      );
-      debugPrint(
-        '[SyncService] Retiros/gastos pendientes: ${pendingOutflows.length}',
-      );
-
-      for (final row in pendingOutflows) {
-        if (!ensureSession()) return;
-        final localId = row['id'] as int;
-        final cloudId = await pushOutflowToCloud(
-          localOutflowId: localId,
-          billarId: billarId,
-          accessToken: session.accessToken,
-          outflowType: row['outflow_type'] as String,
-          amount: (row['amount'] as num).toDouble(),
-          description: (row['description'] as String?) ?? '',
-          paymentMethod: (row['payment_method'] as String?) ?? 'Efectivo',
-          createdBy: (row['created_by'] as String?) ?? '',
-          createdAt: row['created_at'] as String,
-          existingCloudId: row['cloud_id'] as String?,
-        );
-        if (cloudId != null) {
-          await db.update(
-            'cash_outflows',
-            {'synced': 1, 'cloud_id': cloudId},
-            where: 'id = ?',
-            whereArgs: [localId],
-          );
-        } else {
-          debugPrint(
-            '[SyncService] Falló sync retiro $localId, se reintentará luego',
-          );
-        }
-      }
-
-      if (!ensureSession()) return;
-      await ProductRepository().syncPendingProducts();
-      if (!ensureSession()) return;
-      await InventoryMovementSyncService.instance.sync();
-      if (!ensureSession()) return;
-      await QuickSaleRepositoryImpl().syncPendingSales();
-      if (!ensureSession()) return;
-      try {
-        await _syncPendingProviderOperations(db, scope);
-      } catch (error, stack) {
-        debugPrint('[SyncService] Cola de proveedores no sincronizada: $error');
-        if (kDebugMode) debugPrint('$stack');
-        if (ensureSession()) _scheduleRetry();
-        return;
-      }
-      if (!ensureSession()) return;
-
-      if (await _hasPendingUploads(db)) {
+        _requireSyncSession(scope);
+        return true;
+      } on StateError {
         debugPrint(
-          '[SyncService] Quedan registros pendientes; se reintentará en 30 segundos',
+          '[SyncService] La sesión cambió; se detiene la sincronización.',
         );
-        _scheduleRetry();
-      }
-      debugPrint('[SyncService] Ciclo auto-sync completado');
-    } finally {
-      _isSyncing = false;
-      if (_syncRequestedWhileRunning) {
-        _syncRequestedWhileRunning = false;
-        schedulePendingSync();
+        return false;
       }
     }
+
+    final hasNet = await AppServices.connectivityService.isOnline;
+    if (!ensureSession()) return;
+    if (!hasNet) {
+      debugPrint('[SyncService] Sin red, auto-sync abortado');
+      _scheduleSessionSync(scope, const Duration(seconds: 30));
+      return;
+    }
+
+    final db = await _db.database;
+    if (!ensureSession()) return;
+    final billarId = scope.billarId;
+    final session = scope.authSession;
+
+    await pullTablesFromCloud();
+    if (!ensureSession()) return;
+
+    // ── Ventas pendientes ──
+    final pendingSales = await db.rawQuery(
+      '''
+        SELECT sales_history.*
+        FROM sales_history
+        WHERE sales_history.synced = ? AND sales_history.billar_id = ?
+          AND NOT EXISTS (
+            SELECT 1
+            FROM pending_owner_transactions
+            WHERE pending_owner_transactions.kind = 'sale'
+              AND pending_owner_transactions.local_id = sales_history.id
+              AND pending_owner_transactions.billar_id = ?
+              AND pending_owner_transactions.manual_review = 1
+          )
+        ORDER BY sales_history.date ASC
+        ''',
+      [0, billarId, billarId],
+    );
+    debugPrint('[SyncService] Ventas pendientes: ${pendingSales.length}');
+    final otherBusinessSales = await db.rawQuery(
+      'SELECT COUNT(*) AS count FROM sales_history '
+      'WHERE synced = 0 AND billar_id != ?',
+      [billarId],
+    );
+    if ((otherBusinessSales.first['count'] as int? ?? 0) > 0) {
+      debugPrint(
+        '[SyncService] Hay ventas pendientes de otro billar; se conservan sin sincronizar.',
+      );
+    }
+
+    // Descargar ventas nuevas de la nube (incluye anulaciones hechas en
+    // otro dispositivo) dentro del ciclo de auto-sync.
+    await pullSalesFromCloud();
+    if (!ensureSession()) return;
+
+    // Descargar retiros/gastos hechos en otro dispositivo (afectan
+    // utilidad y flujo de caja en ambos lados).
+    await pullOutflowsFromCloud();
+    if (!ensureSession()) return;
+
+    for (final sale in pendingSales) {
+      if (!ensureSession()) return;
+      final localId = sale['id'] as int;
+      final cloudId = await pushSaleToCloud(
+        localSaleId: localId,
+        billarId: billarId,
+        accessToken: session.accessToken,
+      );
+
+      if (cloudId == null) {
+        debugPrint(
+          '[SyncService] Falló sync venta $localId, se reintentará luego',
+        );
+      }
+      if (!ensureSession()) return;
+    }
+
+    // ── Compras pendientes ──
+    final pendingPurchases = await db.query(
+      'purchases',
+      where: 'synced = ? AND ${purchaseBusinessScope()}',
+      whereArgs: [0, billarId],
+      orderBy: 'date ASC',
+    );
+    debugPrint('[SyncService] Compras pendientes: ${pendingPurchases.length}');
+
+    for (final purchase in pendingPurchases) {
+      if (!ensureSession()) return;
+      final localId = purchase['id'] as int;
+      final cloudId = await pushPurchaseToCloud(
+        localPurchaseId: localId,
+        billarId: billarId,
+        accessToken: session.accessToken,
+      );
+
+      if (cloudId == null) {
+        debugPrint(
+          '[SyncService] Falló sync compra $localId, se reintentará luego',
+        );
+      }
+    }
+
+    // ── Jugadores pendientes ──
+    final pendingPlayers = await db.query(
+      'players',
+      where: 'synced = ? AND billar_id = ?',
+      whereArgs: [0, billarId],
+      orderBy: 'created_at ASC',
+    );
+    debugPrint('[SyncService] Jugadores pendientes: ${pendingPlayers.length}');
+
+    for (final row in pendingPlayers) {
+      if (!ensureSession()) return;
+      final localId = row['id'] as int;
+      final player = PlayerEntity.fromMap(row);
+      final cloudId = await pushPlayerToCloud(player);
+      if (!ensureSession()) return;
+      if (cloudId != null) {
+        try {
+          await db.transaction((txn) async {
+            _requireSyncSession(scope);
+            await txn.update(
+              'players',
+              {'synced': 1, 'cloud_id': cloudId},
+              where: 'id = ? AND billar_id = ?',
+              whereArgs: [localId, billarId],
+            );
+            _requireSyncSession(scope);
+          });
+        } on StateError {
+          if (!ensureSession()) return;
+          rethrow;
+        }
+        if (!ensureSession()) return;
+        debugPrint('[SyncService] Jugador $localId sync OK cloudId=$cloudId');
+      } else {
+        debugPrint(
+          '[SyncService] Falló sync jugador $localId, se reintentará luego',
+        );
+      }
+    }
+
+    try {
+      await ManualMatchSync(_sup, _prefs).sync(db, scope);
+    } catch (error, stack) {
+      debugPrint('[SyncService] Partida manual pendiente: $error');
+      if (kDebugMode) debugPrint('$stack');
+    }
+    if (!ensureSession()) return;
+
+    // ── Retiros/Gastos pendientes ──
+    final pendingOutflows = await db.query(
+      'cash_outflows',
+      where: 'synced = ? AND billar_id = ?',
+      whereArgs: [0, billarId],
+      orderBy: 'created_at ASC',
+    );
+    debugPrint(
+      '[SyncService] Retiros/gastos pendientes: ${pendingOutflows.length}',
+    );
+
+    for (final row in pendingOutflows) {
+      if (!ensureSession()) return;
+      final localId = row['id'] as int;
+      final cloudId = await pushOutflowToCloud(
+        localOutflowId: localId,
+        billarId: billarId,
+        accessToken: session.accessToken,
+        outflowType: row['outflow_type'] as String,
+        amount: (row['amount'] as num).toDouble(),
+        description: (row['description'] as String?) ?? '',
+        paymentMethod: (row['payment_method'] as String?) ?? 'Efectivo',
+        createdBy: (row['created_by'] as String?) ?? '',
+        createdAt: row['created_at'] as String,
+        existingCloudId: row['cloud_id'] as String?,
+      );
+      if (cloudId != null) {
+        await db.update(
+          'cash_outflows',
+          {'synced': 1, 'cloud_id': cloudId},
+          where: 'id = ?',
+          whereArgs: [localId],
+        );
+      } else {
+        debugPrint(
+          '[SyncService] Falló sync retiro $localId, se reintentará luego',
+        );
+      }
+    }
+
+    if (!ensureSession()) return;
+    await ProductRepository().syncPendingProducts();
+    if (!ensureSession()) return;
+    await InventoryMovementSyncService.instance.sync();
+    if (!ensureSession()) return;
+    await QuickSaleRepositoryImpl().syncPendingSales();
+    if (!ensureSession()) return;
+    try {
+      await _syncPendingProviderOperations(db, scope);
+    } catch (error, stack) {
+      debugPrint('[SyncService] Cola de proveedores no sincronizada: $error');
+      if (kDebugMode) debugPrint('$stack');
+      if (ensureSession()) {
+        _scheduleSessionSync(scope, const Duration(seconds: 30));
+      }
+      return;
+    }
+    if (!ensureSession()) return;
+
+    final hasPendingUploads = await _hasPendingUploads(db);
+    if (!ensureSession()) return;
+    if (hasPendingUploads) {
+      debugPrint(
+        '[SyncService] Quedan registros pendientes; se reintentará en 30 segundos',
+      );
+      _scheduleSessionSync(scope, const Duration(seconds: 30));
+    }
+    debugPrint('[SyncService] Ciclo auto-sync completado');
   }
 
   Future<bool> _hasPendingUploads(Database db) async {

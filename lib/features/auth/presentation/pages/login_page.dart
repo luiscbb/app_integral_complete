@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -27,15 +28,43 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
+  static const _useLegacyLogin = false;
+  static const _loginBackgrounds = [
+    'assets/login_backgrounds/joshua_filler.jpg',
+    'assets/login_backgrounds/ajm_2.jpeg',
+    'assets/login_backgrounds/atencio.jpeg',
+    'assets/login_backgrounds/bolas.jpeg',
+    'assets/login_backgrounds/joshua_2.jpeg',
+    'assets/login_backgrounds/efren_2.jpeg',
+    'assets/login_backgrounds/joshua.jpeg',
+    'assets/login_backgrounds/svb_4.jpeg',
+    'assets/login_backgrounds/katch_2.jpeg',
+    'assets/login_backgrounds/shaw.jpeg',
+    'assets/login_backgrounds/efren_3.jpeg',
+    'assets/login_backgrounds/pia.jpeg',
+    'assets/login_backgrounds/svb_2.jpeg',
+  ];
+
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   final _prefs = PreferencesService();
   bool _loading = false;
   bool _obscurePass = true;
+  int _backgroundIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now().toUtc();
+    final week = (now.difference(DateTime.utc(2024, 1, 1)).inDays / 7).floor();
+    _backgroundIndex = week % _loginBackgrounds.length;
+  }
 
   Future<void> _login() async {
     if (AccountStorage.instance.requiresRestart) {
-      _showError('Cierra y vuelve a abrir la aplicación para cambiar de cuenta.');
+      _showError(
+        'Cierra y vuelve a abrir la aplicación para cambiar de cuenta.',
+      );
       return;
     }
     if (_emailCtrl.text.isEmpty || _passCtrl.text.isEmpty) return;
@@ -46,9 +75,10 @@ class _LoginPageState extends State<LoginPage> {
       if (!identifier.contains('@') && !isValidStaffUsername(identifier)) {
         throw const AuthException('El usuario no tiene un formato válido.');
       }
-      final email = identifier.contains('@')
-          ? identifier
-          : staffUsernameToAuthEmail(identifier);
+      final email =
+          identifier.contains('@')
+              ? identifier
+              : staffUsernameToAuthEmail(identifier);
       final res = await Supabase.instance.client.auth
           .signInWithPassword(email: email, password: _passCtrl.text)
           .timeout(const Duration(seconds: 12));
@@ -60,19 +90,20 @@ class _LoginPageState extends State<LoginPage> {
         }
         void requireLoginSession() {
           final current = Supabase.instance.client.auth.currentSession;
-          if (current?.user.id != session.user.id ||
-              current?.accessToken != session.accessToken) {
+          if (!identical(current, session)) {
             throw StateError('La sesión cambió durante el inicio.');
           }
         }
 
         requireLoginSession();
-        final account = await AuthAccessRepository(
-          enableStaffForIntegration: widget.enableStaffForIntegration,
-        ).resolveCurrentAccount();
+        final account =
+            await AuthAccessRepository(
+              enableStaffForIntegration: widget.enableStaffForIntegration,
+            ).resolveCurrentAccount();
         requireLoginSession();
         if (account.kind == AccountKind.blocked ||
-            (account.kind == AccountKind.staff && !widget.enableStaffForIntegration) ||
+            (account.kind == AccountKind.staff &&
+                !widget.enableStaffForIntegration) ||
             (account.kind == AccountKind.unavailable &&
                 requiresManagedAccountAccess(res.user!))) {
           await Supabase.instance.client.auth.signOut();
@@ -88,22 +119,29 @@ class _LoginPageState extends State<LoginPage> {
             migrateLegacyOwner: false,
           );
           requireLoginSession();
+          final accountPreferences = _prefs.captureActiveScope();
           if (mounted) context.read<ThemeProvider>().reloadFromPreferences();
-          await _prefs.setUserName(res.user!.userMetadata?['full_name'] ?? 'Administrador');
-          await _prefs.setBusinessName(res.user!.userMetadata?['business_name'] ?? 'Baumar Billar');
+          await accountPreferences.setUserName(
+            res.user!.userMetadata?['full_name'] ?? 'Administrador',
+          );
+          await accountPreferences.setBusinessName(
+            res.user!.userMetadata?['business_name'] ?? 'Baumar Billar',
+          );
           if (account.billarId.isNotEmpty) {
-            await _prefs.setBillarId(account.billarId);
+            await accountPreferences.setBillarId(account.billarId);
           }
-          if (account.kind == AccountKind.manager && !account.mustChangePassword) {
+          if (account.kind == AccountKind.manager &&
+              !account.mustChangePassword) {
             SyncService().schedulePendingSync();
           }
-          final route = account.mustChangePassword
-              ? AppRoutes.changeTemporaryPassword
-              : account.kind == AccountKind.player
-              ? AppRoutes.playerPortal
-              : account.kind == AccountKind.staff
-              ? AppRoutes.staffPortal
-              : AppRoutes.managerPortal;
+          final route =
+              account.mustChangePassword
+                  ? AppRoutes.changeTemporaryPassword
+                  : account.kind == AccountKind.player
+                  ? AppRoutes.playerPortal
+                  : account.kind == AccountKind.staff
+                  ? AppRoutes.staffPortal
+                  : AppRoutes.managerPortal;
           if (mounted) {
             Navigator.pushNamedAndRemoveUntil(
               context,
@@ -120,79 +158,108 @@ class _LoginPageState extends State<LoginPage> {
         requireLoginSession();
         if (account.kind != AccountKind.owner) {
           if (remoteSettings != null) {
-            throw StateError('No se pudo verificar al administrador del negocio.');
+            throw StateError(
+              'No se pudo verificar al administrador del negocio.',
+            );
           }
           if (mounted) {
             Navigator.pushReplacementNamed(context, AppRoutes.initialSetup);
           }
           return;
         }
-        if (remoteSettings == null || account.mustChangePassword ||
+        if (remoteSettings == null ||
+            account.mustChangePassword ||
             remoteSettings['billar_id'] != account.billarId) {
-          throw StateError('No se pudo verificar la configuración del administrador.');
+          throw StateError(
+            'No se pudo verificar la configuración del administrador.',
+          );
         }
         await AccountStorage.instance.activate(
           billarId: account.billarId,
           migrateLegacyOwner: true,
         );
         requireLoginSession();
+        final accountPreferences = _prefs.captureActiveScope();
         if (mounted) context.read<ThemeProvider>().reloadFromPreferences();
-        await _prefs.setUserName(res.user!.userMetadata?['full_name'] ?? 'Administrador');
-        await _prefs.setBusinessName(res.user!.userMetadata?['business_name'] ?? 'Baumar Billar');
-        await _prefs.setBillarId(
+        await accountPreferences.setUserName(
+          res.user!.userMetadata?['full_name'] ?? 'Administrador',
+        );
+        await accountPreferences.setBusinessName(
+          res.user!.userMetadata?['business_name'] ?? 'Baumar Billar',
+        );
+        await accountPreferences.setBillarId(
           account.billarId.isNotEmpty
               ? account.billarId
               : res.user!.userMetadata?['billar_id'] ?? 'BILLAR_001',
         );
         {
-          await _prefs.setBusinessName(
-            remoteSettings['business_name']?.toString() ?? _prefs.businessName,
+          await accountPreferences.setBusinessName(
+            remoteSettings['business_name']?.toString() ??
+                accountPreferences.businessName,
           );
-          await _prefs.setBillarId(remoteSettings['billar_id']?.toString() ?? _prefs.billarId);
+          await accountPreferences.setBillarId(
+            remoteSettings['billar_id']?.toString() ??
+                accountPreferences.billarId,
+          );
           final remoteLogoUrl = ConfigRemoteRepository.normalizeLogoUrl(
             remoteSettings['logo_url']?.toString(),
           );
-          await _prefs.setLogoUrl(
-            remoteLogoUrl.isNotEmpty ? remoteLogoUrl : _prefs.logoUrl,
+          await accountPreferences.setLogoUrl(
+            remoteLogoUrl.isNotEmpty
+                ? remoteLogoUrl
+                : accountPreferences.logoUrl,
           );
-          await _prefs.setBusinessAddress(
-            remoteSettings['business_address']?.toString() ?? _prefs.businessAddress,
+          await accountPreferences.setBusinessAddress(
+            remoteSettings['business_address']?.toString() ??
+                accountPreferences.businessAddress,
           );
-          await _prefs.setBusinessStreet(
-            remoteSettings['business_street']?.toString() ?? _prefs.businessStreet,
+          await accountPreferences.setBusinessStreet(
+            remoteSettings['business_street']?.toString() ??
+                accountPreferences.businessStreet,
           );
-          await _prefs.setBusinessExtNumber(
-            remoteSettings['business_ext_number']?.toString() ?? _prefs.businessExtNumber,
+          await accountPreferences.setBusinessExtNumber(
+            remoteSettings['business_ext_number']?.toString() ??
+                accountPreferences.businessExtNumber,
           );
-          await _prefs.setBusinessIntNumber(
-            remoteSettings['business_int_number']?.toString() ?? _prefs.businessIntNumber,
+          await accountPreferences.setBusinessIntNumber(
+            remoteSettings['business_int_number']?.toString() ??
+                accountPreferences.businessIntNumber,
           );
-          await _prefs.setBusinessColony(
-            remoteSettings['business_colony']?.toString() ?? _prefs.businessColony,
+          await accountPreferences.setBusinessColony(
+            remoteSettings['business_colony']?.toString() ??
+                accountPreferences.businessColony,
           );
-          await _prefs.setBusinessZipCode(
-            remoteSettings['business_zip_code']?.toString() ?? _prefs.businessZipCode,
+          await accountPreferences.setBusinessZipCode(
+            remoteSettings['business_zip_code']?.toString() ??
+                accountPreferences.businessZipCode,
           );
-          await _prefs.setBusinessCity(
-            remoteSettings['business_city']?.toString() ?? _prefs.businessCity,
+          await accountPreferences.setBusinessCity(
+            remoteSettings['business_city']?.toString() ??
+                accountPreferences.businessCity,
           );
-          await _prefs.setBusinessState(
-            remoteSettings['business_state']?.toString() ?? _prefs.businessState,
+          await accountPreferences.setBusinessState(
+            remoteSettings['business_state']?.toString() ??
+                accountPreferences.businessState,
           );
-          await _prefs.setBusinessPhone(
-            remoteSettings['business_phone']?.toString() ?? _prefs.businessPhone,
+          await accountPreferences.setBusinessPhone(
+            remoteSettings['business_phone']?.toString() ??
+                accountPreferences.businessPhone,
           );
-          await _prefs.setBusinessWhatsapp(
-            remoteSettings['business_whatsapp']?.toString() ?? _prefs.businessWhatsapp,
+          await accountPreferences.setBusinessWhatsapp(
+            remoteSettings['business_whatsapp']?.toString() ??
+                accountPreferences.businessWhatsapp,
           );
-          await _prefs.setBusinessSlogan(
-            remoteSettings['business_slogan']?.toString() ?? _prefs.businessSlogan,
+          await accountPreferences.setBusinessSlogan(
+            remoteSettings['business_slogan']?.toString() ??
+                accountPreferences.businessSlogan,
           );
-          await _prefs.setBusinessWebsite(
-            remoteSettings['business_website']?.toString() ?? _prefs.businessWebsite,
+          await accountPreferences.setBusinessWebsite(
+            remoteSettings['business_website']?.toString() ??
+                accountPreferences.businessWebsite,
           );
-          await _prefs.setTicketFarewell(
-            remoteSettings['ticket_farewell']?.toString() ?? _prefs.ticketFarewell,
+          await accountPreferences.setTicketFarewell(
+            remoteSettings['ticket_farewell']?.toString() ??
+                accountPreferences.ticketFarewell,
           );
           final rawSocials = remoteSettings['social_networks'];
           if (rawSocials != null) {
@@ -203,21 +270,33 @@ class _LoginPageState extends State<LoginPage> {
                   (k, v) => MapEntry(k, v.toString()),
                 );
               } else if (rawSocials is Map) {
-                parsed = rawSocials.map((k, v) => MapEntry(k.toString(), v.toString()));
+                parsed = rawSocials.map(
+                  (k, v) => MapEntry(k.toString(), v.toString()),
+                );
               }
-              await _prefs.setSocialNetworks(parsed);
-            } catch (_) {}
+              await accountPreferences.setSocialNetworks(parsed);
+            } on FormatException catch (error) {
+              debugPrint('[Login] Redes sociales inválidas: $error');
+            } on TypeError catch (error) {
+              debugPrint('[Login] Redes sociales inválidas: $error');
+            }
           }
-          final tableCount = (remoteSettings['table_count'] as num?)?.toInt() ?? _prefs.tableCount;
-          await _prefs.setTableCount(tableCount);
-          await _prefs.setHourlyRate(
-            (remoteSettings['hourly_rate'] as num?)?.toDouble() ?? _prefs.hourlyRate,
+          final tableCount =
+              (remoteSettings['table_count'] as num?)?.toInt() ??
+              accountPreferences.tableCount;
+          await accountPreferences.setTableCount(tableCount);
+          await accountPreferences.setHourlyRate(
+            (remoteSettings['hourly_rate'] as num?)?.toDouble() ??
+                accountPreferences.hourlyRate,
           );
-          final primaryColor = (remoteSettings['primary_color'] as num?)?.toInt();
+          final primaryColor =
+              (remoteSettings['primary_color'] as num?)?.toInt();
           if (primaryColor != null) {
-            await _prefs.setPrimaryColorValue(primaryColor);
+            await accountPreferences.setPrimaryColorValue(primaryColor);
             if (mounted) {
-              context.read<ThemeProvider>().setPrimaryColor(Color(primaryColor));
+              context.read<ThemeProvider>().setPrimaryColor(
+                Color(primaryColor),
+              );
             }
           }
 
@@ -226,9 +305,11 @@ class _LoginPageState extends State<LoginPage> {
           await repo.ensureTablesExist(tableCount);
 
           // Descargar mesas desde la nube
+          requireLoginSession();
           await SyncService().pullTablesFromCloud();
 
-          await _prefs.setIsFirstRun(false);
+          requireLoginSession();
+          await accountPreferences.setIsFirstRun(false);
           SyncService().schedulePendingSync();
           if (mounted) {
             Navigator.pushReplacementNamed(context, AppRoutes.home);
@@ -246,16 +327,21 @@ class _LoginPageState extends State<LoginPage> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('No hay respuesta del servidor. Intente de nuevo más tarde.'),
+            content: Text(
+              'No hay respuesta del servidor. Intente de nuevo más tarde.',
+            ),
             backgroundColor: Colors.red,
           ),
         );
       }
     } on AuthException catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Error: ${e.message}'), backgroundColor: Colors.red));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error: ${e.message}'),
+            backgroundColor: Colors.red,
+          ),
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -340,9 +426,9 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   void _showError(String msg) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(msg), backgroundColor: Colors.orange));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), backgroundColor: Colors.orange),
+    );
   }
 
   Future<void> _showRecoveryLinkDialog() async {
@@ -364,18 +450,28 @@ class _LoginPageState extends State<LoginPage> {
                   style: TextStyle(color: Colors.white70, fontSize: 12),
                 ),
                 const SizedBox(height: 12),
-                AppTextField(controller: linkCtrl, label: 'Pega el enlace', icon: Icons.link),
+                AppTextField(
+                  controller: linkCtrl,
+                  label: 'Pega el enlace',
+                  icon: Icons.link,
+                ),
               ],
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Cancelar', style: TextStyle(color: Colors.white38)),
+                child: const Text(
+                  'Cancelar',
+                  style: TextStyle(color: Colors.white38),
+                ),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
                 onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('CONTINUAR', style: TextStyle(color: Colors.white)),
+                child: const Text(
+                  'CONTINUAR',
+                  style: TextStyle(color: Colors.white),
+                ),
               ),
             ],
           ),
@@ -391,7 +487,10 @@ class _LoginPageState extends State<LoginPage> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Enlace no válido'), backgroundColor: Colors.red),
+          const SnackBar(
+            content: Text('Enlace no válido'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
       return;
@@ -413,7 +512,9 @@ class _LoginPageState extends State<LoginPage> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('No se encontró el token de recuperación en el enlace.'),
+            content: Text(
+              'No se encontró el token de recuperación en el enlace.',
+            ),
             backgroundColor: Colors.red,
           ),
         );
@@ -468,15 +569,26 @@ class _LoginPageState extends State<LoginPage> {
       builder:
           (ctx) => AlertDialog(
             backgroundColor: const Color(0xFF1A1A1A),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Text(title, style: const TextStyle(color: Colors.redAccent, fontSize: 16)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            title: Text(
+              title,
+              style: const TextStyle(color: Colors.redAccent, fontSize: 16),
+            ),
             content: SingleChildScrollView(
-              child: Text(message, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+              child: Text(
+                message,
+                style: const TextStyle(color: Colors.white70, fontSize: 13),
+              ),
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cerrar', style: TextStyle(color: Colors.white54)),
+                child: const Text(
+                  'Cerrar',
+                  style: TextStyle(color: Colors.white54),
+                ),
               ),
             ],
           ),
@@ -484,11 +596,293 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Widget _buildLogoWidget() {
-    return Image.asset('assets/baumar_8_personal-sf.png', width: 160, height: 160);
+    return Image.asset(
+      'assets/baumar_8_personal-sf.png',
+      width: 160,
+      height: 160,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_useLegacyLogin) return _buildLegacyLogin();
+
+    return Scaffold(
+      resizeToAvoidBottomInset: false,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 700),
+            child: Image.asset(
+              _loginBackgrounds[_backgroundIndex],
+              key: ValueKey(_loginBackgrounds[_backgroundIndex]),
+              width: double.infinity,
+              height: double.infinity,
+              fit: BoxFit.cover,
+              alignment: const Alignment(0.15, 0.2),
+            ),
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.black.withValues(alpha: 0.2),
+                  const Color(0xFF0B2035).withValues(alpha: 0.48),
+                  const Color(0xFF06111F).withValues(alpha: 0.84),
+                ],
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 14, 0),
+              child: Align(
+                alignment: Alignment.topRight,
+                child: Image.asset(
+                  'assets/baumar_8_personal-sf.png',
+                  width: 92,
+                  height: 92,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.high,
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Spacer(),
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 470),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(28),
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                          child: Container(
+                            padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(28),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.35),
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.18),
+                                  blurRadius: 32,
+                                  offset: const Offset(0, 14),
+                                ),
+                              ],
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                const SizedBox(
+                                  width: double.infinity,
+                                  child: Text(
+                                    'BILLIARDS POS',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 29,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 1.2,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                const SizedBox(
+                                  width: double.infinity,
+                                  child: Text(
+                                    'BAUMAR SOLUTIONS',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 2.2,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: Text(
+                                    'Sistema Integral Punto de Venta',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white.withValues(
+                                        alpha: 0.7,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 22),
+                                if (AccountStorage
+                                    .instance
+                                    .requiresRestart) ...[
+                                  const Text(
+                                    'Cierra y vuelve a abrir la aplicación para cambiar de cuenta.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.orangeAccent,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                ],
+                                TextField(
+                                  controller: _emailCtrl,
+                                  keyboardType: TextInputType.emailAddress,
+                                  textInputAction: TextInputAction.next,
+                                  style: const TextStyle(color: Colors.white),
+                                  decoration: _glassInputDecoration(
+                                    label: 'Correo / Usuario',
+                                    icon: Icons.person_outline_rounded,
+                                  ),
+                                ),
+                                const SizedBox(height: 13),
+                                TextField(
+                                  controller: _passCtrl,
+                                  obscureText: _obscurePass,
+                                  textInputAction: TextInputAction.done,
+                                  onSubmitted: (_) {
+                                    if (!_loading) _login();
+                                  },
+                                  style: const TextStyle(color: Colors.white),
+                                  decoration: _glassInputDecoration(
+                                    label: 'Contraseña',
+                                    icon: Icons.lock_outline_rounded,
+                                    suffix: IconButton(
+                                      onPressed:
+                                          () => setState(
+                                            () => _obscurePass = !_obscurePass,
+                                          ),
+                                      color: Colors.white70,
+                                      icon: Icon(
+                                        _obscurePass
+                                            ? Icons.visibility_off_outlined
+                                            : Icons.visibility_outlined,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: FilledButton(
+                                    onPressed: _loading ? null : _login,
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: const Color(0xFF52A8FF),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 16,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(14),
+                                      ),
+                                    ),
+                                    child:
+                                        _loading
+                                            ? const SizedBox(
+                                              width: 20,
+                                              height: 20,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.white,
+                                              ),
+                                            )
+                                            : const Text(
+                                              'INICIAR SESIÓN',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w900,
+                                                letterSpacing: 0.5,
+                                              ),
+                                            ),
+                                  ),
+                                ),
+                                const SizedBox(height: 11),
+                                TextButton(
+                                  onPressed: _loading ? null : _forgotPassword,
+                                  child: const Text(
+                                    '¿Olvidaste tu contraseña?',
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed:
+                                      _loading
+                                          ? null
+                                          : () =>
+                                              Navigator.pushReplacementNamed(
+                                                context,
+                                                AppRoutes.initialSetup,
+                                              ),
+                                  child: const Text(
+                                    'Continuar sin cuenta (modo local)',
+                                    style: TextStyle(
+                                      color: Colors.white60,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Center(
+                    child: Text(
+                      'BauMar · Soluciones Integrales',
+                      style: TextStyle(color: Colors.white70, fontSize: 10),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  InputDecoration _glassInputDecoration({
+    required String label,
+    required IconData icon,
+    Widget? suffix,
+  }) {
+    return InputDecoration(
+      labelText: label,
+      labelStyle: const TextStyle(color: Colors.white70),
+      prefixIcon: Icon(icon, color: Colors.white70),
+      suffixIcon: suffix,
+      filled: true,
+      fillColor: Colors.white.withValues(alpha: 0.12),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(13),
+        borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.3)),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(13),
+        borderSide: const BorderSide(color: Colors.white),
+      ),
+    );
+  }
+
+  Widget _buildLegacyLogin() {
     final primary = Theme.of(context).colorScheme.primary;
     return Scaffold(
       backgroundColor: Colors.black,
@@ -568,7 +962,8 @@ class _LoginPageState extends State<LoginPage> {
                         color: Colors.white54,
                         size: 20,
                       ),
-                      onPressed: () => setState(() => _obscurePass = !_obscurePass),
+                      onPressed:
+                          () => setState(() => _obscurePass = !_obscurePass),
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -583,13 +978,19 @@ class _LoginPageState extends State<LoginPage> {
                     child: TextButton(
                       onPressed: _loading ? null : _forgotPassword,
                       style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 6,
+                          horizontal: 4,
+                        ),
                         minimumSize: Size.zero,
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       child: Text(
                         '¿Olvidaste tu contraseña?',
-                        style: TextStyle(color: primary.withValues(alpha: 0.8), fontSize: 12),
+                        style: TextStyle(
+                          color: primary.withValues(alpha: 0.8),
+                          fontSize: 12,
+                        ),
                       ),
                     ),
                   ),
@@ -599,7 +1000,10 @@ class _LoginPageState extends State<LoginPage> {
                     child: TextButton(
                       onPressed: _loading ? null : _showRecoveryLinkDialog,
                       style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 6,
+                          horizontal: 4,
+                        ),
                         minimumSize: Size.zero,
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
@@ -613,7 +1017,10 @@ class _LoginPageState extends State<LoginPage> {
                   const SizedBox(height: 8),
                   TextButton(
                     onPressed:
-                        () => Navigator.pushReplacementNamed(context, AppRoutes.initialSetup),
+                        () => Navigator.pushReplacementNamed(
+                          context,
+                          AppRoutes.initialSetup,
+                        ),
                     child: const Text(
                       'Continuar sin cuenta (modo local)',
                       style: TextStyle(color: Colors.white38, fontSize: 12),
@@ -660,7 +1067,10 @@ class _CodeResetDialogState extends State<_CodeResetDialog> {
         Navigator.pushReplacementNamed(context, AppRoutes.resetPassword);
       }
     } on TimeoutException catch (_) {
-      _showError('Sin respuesta', 'No hay respuesta del servidor. Intenta más tarde.');
+      _showError(
+        'Sin respuesta',
+        'No hay respuesta del servidor. Intenta más tarde.',
+      );
     } on AuthException catch (e) {
       _showError('Error', e.message);
     } catch (e) {
@@ -676,13 +1086,24 @@ class _CodeResetDialogState extends State<_CodeResetDialog> {
       builder:
           (ctx) => AlertDialog(
             backgroundColor: const Color(0xFF1A1A1A),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Text(title, style: const TextStyle(color: Colors.redAccent, fontSize: 16)),
-            content: Text(message, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            title: Text(
+              title,
+              style: const TextStyle(color: Colors.redAccent, fontSize: 16),
+            ),
+            content: Text(
+              message,
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
+            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cerrar', style: TextStyle(color: Colors.white54)),
+                child: const Text(
+                  'Cerrar',
+                  style: TextStyle(color: Colors.white54),
+                ),
               ),
             ],
           ),
@@ -725,7 +1146,10 @@ class _CodeResetDialogState extends State<_CodeResetDialog> {
       actions: [
         TextButton(
           onPressed: _saving ? null : () => Navigator.pop(context),
-          child: const Text('Cancelar', style: TextStyle(color: Colors.white38)),
+          child: const Text(
+            'Cancelar',
+            style: TextStyle(color: Colors.white38),
+          ),
         ),
         ElevatedButton(
           style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
@@ -735,9 +1159,15 @@ class _CodeResetDialogState extends State<_CodeResetDialog> {
                   ? const SizedBox(
                     width: 16,
                     height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
-                  : const Text('VERIFICAR', style: TextStyle(color: Colors.white)),
+                  : const Text(
+                    'VERIFICAR',
+                    style: TextStyle(color: Colors.white),
+                  ),
         ),
       ],
     );

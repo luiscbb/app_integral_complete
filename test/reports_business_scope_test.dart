@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -103,7 +104,18 @@ void main() {
           'quantity': 1,
           'cost_per_unit': 5,
         });
-        final repo = ReportsRepository();
+        var auth = Session.fromJson({
+          'access_token': 'token',
+          'token_type': 'bearer',
+          'user': {
+            'id': 'admin-A',
+            'aud': 'authenticated',
+            'app_metadata': <String, dynamic>{},
+            'user_metadata': <String, dynamic>{},
+            'created_at': '2025-01-01T00:00:00Z',
+          },
+        })!;
+        final repo = ReportsRepository(currentSession: () => auth);
         final start = DateTime(2026, 1, 3);
         final end = DateTime(2026, 1, 3);
         expect(
@@ -132,6 +144,65 @@ void main() {
         expect(await repo.getPurchaseDetails(purchaseIds['B']!), isEmpty);
         expect(await repo.getPurchaseDetails(purchaseIds['A']!), hasLength(1));
         expect(await repo.getPurchaseDetails(legacyId), isEmpty);
+        final lockedReads = Completer<void>();
+        final releaseReads = Completer<void>();
+        final blocker = db.transaction((_) async {
+          lockedReads.complete();
+          await releaseReads.future;
+        });
+        await lockedReads.future;
+        try {
+          final staleReads = [
+            expectLater(repo.getSalesByDateRange(start, end), throwsStateError),
+            expectLater(repo.getSalesSummary(start, end), throwsStateError),
+            expectLater(repo.getSaleDetails(saleIds['A']!), throwsStateError),
+            expectLater(repo.getPurchasesByDateRange(start, end), throwsStateError),
+            expectLater(repo.getPurchasesSummary(start, end), throwsStateError),
+            expectLater(repo.getPurchaseDetails(purchaseIds['A']!), throwsStateError),
+            expectLater(repo.getPurchasesByDateRangeCashOnly(start, end), throwsStateError),
+            expectLater(repo.getInventoryMovements(1), throwsStateError),
+            expectLater(repo.getCashOutflows(start, end), throwsStateError),
+            expectLater(repo.getCashFlowSummary(start, end), throwsStateError),
+            expectLater(
+              repo.getSessionCashFlowSummary({
+                'billar_id': 'A',
+                'opened_at': '2026-01-03T10:00:00',
+                'closed_at': '2026-01-03T18:00:00',
+              }),
+              throwsStateError,
+            ),
+            expectLater(repo.getProfitSummary(start, end), throwsStateError),
+          ];
+          await Future<void>.delayed(Duration.zero);
+          await PreferencesService().setBillarId('B');
+          await PreferencesService().setBillarId('A');
+          releaseReads.complete();
+          await Future.wait(staleReads);
+        } finally {
+          if (!releaseReads.isCompleted) releaseReads.complete();
+          await blocker;
+        }
+        final sameUserLocked = Completer<void>();
+        final releaseSameUser = Completer<void>();
+        final sameUserBlocker = db.transaction((_) async {
+          sameUserLocked.complete();
+          await releaseSameUser.future;
+        });
+        await sameUserLocked.future;
+        try {
+          final staleReads = [
+            expectLater(repo.getSalesSummary(start, end), throwsStateError),
+            expectLater(repo.getCashFlowSummary(start, end), throwsStateError),
+            expectLater(repo.getProfitSummary(start, end), throwsStateError),
+          ];
+          await Future<void>.delayed(Duration.zero);
+          auth = Session.fromJson(auth.toJson())!;
+          releaseSameUser.complete();
+          await Future.wait(staleReads);
+        } finally {
+          if (!releaseSameUser.isCompleted) releaseSameUser.complete();
+          await sameUserBlocker;
+        }
         final profit = await repo.getProfitSummary(start, end);
         expect(profit['sales'], 10);
         expect(profit['expenses'], 10);
@@ -794,6 +865,58 @@ void main() {
           throwsStateError,
         );
         expect((await tableRepo.getById(45))!['name'], 'Mesa editada');
+
+        final scopeLocked = Completer<void>();
+        final releaseScopeLock = Completer<void>();
+        final scopeTransaction = db.transaction((_) async {
+          scopeLocked.complete();
+          await releaseScopeLock.future;
+        });
+        await scopeLocked.future;
+        final staleSale = salesRepo.saveSale(
+          items: [],
+          total: 0,
+          paid: 0,
+          paymentMethod: 'Efectivo',
+          saleType: 'Cuenta personal',
+          origin: SaleOrigin.personalAccount,
+        );
+        final rejectedSale = expectLater(staleSale, throwsStateError);
+        final staleCancellation = salesRepo.cancelSale(interruptedSale);
+        final rejectedStaleCancellation = expectLater(
+          staleCancellation,
+          throwsStateError,
+        );
+        final staleOrder = salesRepo.saveTableOrder(
+          tableId: 45,
+          tableName: 'Mesa editada',
+          items: [],
+        );
+        final rejectedStaleOrder = expectLater(staleOrder, throwsStateError);
+        final staleOccupy = salesRepo.occupyTable(45);
+        final rejectedStaleOccupy = expectLater(staleOccupy, throwsStateError);
+        final staleReservations = salesRepo.getReservedQuantities();
+        final rejectedStaleReservations = expectLater(
+          staleReservations,
+          throwsStateError,
+        );
+        await PreferencesService().setBillarId('B');
+        await PreferencesService().setBillarId('A');
+        releaseScopeLock.complete();
+        await scopeTransaction;
+        await rejectedSale;
+        await rejectedStaleCancellation;
+        await rejectedStaleOrder;
+        await rejectedStaleOccupy;
+        await rejectedStaleReservations;
+        expect(
+          (await db.query(
+            'sales_history',
+            where: 'id = ?',
+            whereArgs: [interruptedSale],
+          )).single['cancelled'],
+          0,
+        );
 
         await reservations.setQuickSaleReservation([
           SaleItemEntity(productId: 51, productName: 'PRODUCTO 51', price: 10),

@@ -1587,7 +1587,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
       PendingStaffTableCheckout result;
       if (recover) {
         if (pending.length != 1 ||
-            pending.single.tableId != widget.tableData['id']) {
+            !StaffTableAdminAdapter.checkoutMatchesTable(
+              pending.single,
+              _staffTableData,
+            )) {
           throw StateError('Recupera el cobro desde la lista de mesas.');
         }
         result = await adapter.recoverCheckout(pending.single);
@@ -2248,8 +2251,10 @@ class _TableDetailPageState extends State<_TableDetailPage> {
                                       (_pendingStaffCheckouts.isNotEmpty &&
                                           _pendingStaffCheckouts.every(
                                             (pending) =>
-                                                pending.tableId !=
-                                                widget.tableData['id'],
+                                                !StaffTableAdminAdapter.checkoutMatchesTable(
+                                                  pending,
+                                                  _staffTableData,
+                                                ),
                                           ))
                                   ? null
                                   : () => _staffCheckout(

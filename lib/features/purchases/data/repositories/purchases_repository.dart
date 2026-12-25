@@ -12,14 +12,12 @@ import '../../../../core/services/sync_session.dart';
 import '../../../../core/storage/preferences_service.dart';
 import '../../../../core/utils/uuid_v4.dart';
 import '../../../../features/inventory/data/repositories/product_repository.dart';
-import '../../../reports/data/repositories/reports_repository.dart';
 import '../../domain/entities/provider_entity.dart';
 import '../../domain/entities/purchase_entity.dart';
 
 class PurchasesRepository {
   final _db = DatabaseHelper.instance;
   final _sync = SyncService();
-  final _reports = ReportsRepository();
   static final _idRandom = Random.secure();
 
   Future<void> _enqueueProviderOperation(
@@ -61,7 +59,9 @@ class PurchasesRepository {
   }
 
   Future<List<ProviderEntity>> getProviders() async {
+    final session = _sync.captureProviderSession();
     final db = await _db.database;
+    _sync.requireProviderSession(session);
     // Descargar proveedores de la nube en background
     unawaited(_sync.pullProvidersFromCloud());
     final maps = await db.query(
@@ -70,6 +70,7 @@ class PurchasesRepository {
       whereArgs: [1],
       orderBy: 'name ASC',
     );
+    _sync.requireProviderSession(session);
     return maps.map((m) => ProviderEntity.fromMap(m)).toList();
   }
 
@@ -226,6 +227,15 @@ class PurchasesRepository {
       return id;
     });
 
+    try {
+      _sync.requireProviderSession(session);
+    } on StateError {
+      throw StateError(
+        'La compra quedó guardada en la cuenta anterior. '
+        'Verifica su estado antes de volver a registrarla.',
+      );
+    }
+
     // Sincronizar stock de productos a Supabase (fire-and-forget: sin
     // conexión no debe demorar/trabar el guardado de la compra, que ya
     // quedó registrada localmente arriba).
@@ -260,64 +270,109 @@ class PurchasesRepository {
   /// marca la compra y sus detalles como anulados (lógico, no físico) y
   /// sincroniza la anulación a Supabase. No borra registros.
   Future<bool> cancelPurchase(int purchaseId, {String notes = ''}) async {
+    final session = _sync.captureProviderSession();
     final db = await _db.database;
-    final purchases = await db.query(
-      'purchases',
-      where: 'id = ? AND ${purchaseBusinessScope()}',
-      whereArgs: [purchaseId, PreferencesService().billarId],
-    );
-    if (purchases.isEmpty) return false;
-    final purchase = purchases.first;
-    if ((purchase['cancelled'] as int? ?? 0) == 1) return true; // ya anulada
+    final productsToSync = <int>[];
+    final result = await db.transaction((txn) async {
+      _sync.requireProviderSession(session);
+      final purchases = await txn.query(
+        'purchases',
+        where: 'id = ? AND ${purchaseBusinessScope()}',
+        whereArgs: [purchaseId, session.billarId],
+      );
+      _sync.requireProviderSession(session);
+      if (purchases.isEmpty) return (found: false, changed: false);
+      final purchase = purchases.first;
+      if ((purchase['cancelled'] as int? ?? 0) == 1) {
+        return (found: true, changed: false);
+      }
 
-    final details = await db.query('purchase_details', where: 'purchase_id = ?', whereArgs: [purchaseId]);
-    final reference = purchase['reference']?.toString() ?? '';
+      final details = await txn.query(
+        'purchase_details',
+        where: 'purchase_id = ?',
+        whereArgs: [purchaseId],
+      );
+      final reference = purchase['reference']?.toString() ?? '';
+      for (final detail in details) {
+        final productId = detail['product_id'] as int?;
+        final qty = (detail['quantity'] as num?)?.toDouble() ?? 0;
+        final costPerUnit = (detail['cost_per_unit'] as num?)?.toDouble() ?? 0;
+        if (productId == null || qty <= 0) continue;
 
-    // Descontar el stock que cada producto recibió con esta compra,
-    // replicando la lógica de cajas/paquetes de savePurchase (inversa).
-    for (final d in details) {
-      final productId = d['product_id'] as int?;
-      final qty = (d['quantity'] as num?)?.toDouble() ?? 0;
-      final costPerUnit = (d['cost_per_unit'] as num?)?.toDouble() ?? 0;
-      if (productId == null || qty <= 0) continue;
+        final products = await txn.query(
+          'products',
+          where: 'id = ?',
+          whereArgs: [productId],
+        );
+        if (products.isEmpty) continue;
+        final product = products.first;
+        final parentId = product['parent_id'] as int?;
+        final piecesPerUnit = (product['pieces_per_unit'] as int?) ?? 1;
+        final targetId = parentId ?? productId;
+        final pieces = parentId != null ? qty * piecesPerUnit : qty;
+        final targetRows = await txn.query(
+          'products',
+          columns: ['stock'],
+          where: 'id = ?',
+          whereArgs: [targetId],
+        );
+        final currentStock = (targetRows.first['stock'] as num?)?.toDouble() ?? 0;
+        final discount = pieces > currentStock ? currentStock : pieces;
 
-      final prodRows = await db.query('products', where: 'id = ?', whereArgs: [productId]);
-      if (prodRows.isEmpty) continue;
-      final prod = prodRows.first;
-      final parentId = prod['parent_id'] as int?;
-      final piecesPerUnit = (prod['pieces_per_unit'] as int?) ?? 1;
-      final targetId = parentId ?? productId;
-      final pieces = parentId != null ? qty * piecesPerUnit : qty;
+        if (discount > 0) {
+          await txn.rawUpdate(
+            'UPDATE products SET stock = stock - ?, synced = 0 WHERE id = ?',
+            [discount, targetId],
+          );
+          await txn.insert('inventory_movements', {
+            'billar_id': session.billarId,
+            'product_id': targetId,
+            'movement_type': 'cancel',
+            'quantity': discount,
+            'unit_cost': parentId != null ? costPerUnit / piecesPerUnit : costPerUnit,
+            'unit_price': 0,
+            'reference_id': purchaseId,
+            'reference_type': 'purchases',
+            'notes': notes.isEmpty ? 'Anulación de compra $reference' : notes,
+            'synced': 0,
+          });
+        }
+        productsToSync.add(productId);
+      }
 
-      // Solo descontar si hay stock suficiente (evita stocks negativos si
-      // ya se vendió lo comprado; en ese caso el stock puede quedar en 0).
-      final targetRows = await db.query('products', columns: ['stock'], where: 'id = ?', whereArgs: [targetId]);
-      final currentStock = (targetRows.first['stock'] as num?)?.toDouble() ?? 0;
-      final discount = pieces > currentStock ? currentStock : pieces;
+      await txn.update(
+        'purchases',
+        {'cancelled': 1, 'synced': 0},
+        where: 'id = ?',
+        whereArgs: [purchaseId],
+      );
+      await txn.update(
+        'purchase_details',
+        {'cancelled': 1},
+        where: 'purchase_id = ?',
+        whereArgs: [purchaseId],
+      );
+      _sync.requireProviderSession(session);
+      return (found: true, changed: true);
+    });
 
-      if (discount > 0) {
-        await db.rawUpdate('UPDATE products SET stock = stock - ?, synced = 0 WHERE id = ?', [discount, targetId]);
-        await _reports.recordInventoryMovement(
-          productId: targetId,
-          movementType: 'cancel',
-          quantity: discount,
-          unitCost: parentId != null ? costPerUnit / piecesPerUnit : costPerUnit,
-          referenceId: purchaseId,
-          referenceType: 'purchases',
-          notes: notes.isEmpty ? 'Anulación de compra $reference' : notes,
+    if (result.changed) {
+      try {
+        _sync.requireProviderSession(session);
+      } on StateError {
+        throw StateError(
+          'La anulación quedó guardada en la cuenta anterior. '
+          'Verifica su estado antes de volver a intentarlo.',
         );
       }
-      unawaited(_syncProductStockToCloud(productId));
+      for (final productId in productsToSync) {
+        unawaited(_syncProductStockToCloud(productId, expectedSession: session));
+      }
+      _sync.schedulePendingSync();
+    } else {
+      _sync.requireProviderSession(session);
     }
-
-    // Marcar compra y detalles como anulados (local).
-    await db.update('purchases', {'cancelled': 1, 'synced': 0}, where: 'id = ?', whereArgs: [purchaseId]);
-    await db.update('purchase_details', {'cancelled': 1}, where: 'purchase_id = ?', whereArgs: [purchaseId]);
-
-    // La cola sube también el flag cancelled y reintenta si falla la red.
-    _sync.schedulePendingSync();
-
-    return true;
+    return result.found;
   }
 
   Future<void> _syncProductStockToCloud(int productId, {SyncSession? expectedSession}) async {
@@ -338,24 +393,30 @@ class PurchasesRepository {
   }
 
   Future<List<Map<String, dynamic>>> getHistory() async {
+    final session = _sync.captureProviderSession();
     final db = await _db.database;
+    _sync.requireProviderSession(session);
     // Descargar compras de la nube en background (igual que se hace con
     // proveedores en `getProviders`). Sin esto, el historial solo muestra la
     // BD local y no se ven las compras hechas desde el otro dispositivo.
     unawaited(_sync.pullPurchasesFromCloud());
-    return db.rawQuery('''
+    final rows = await db.rawQuery('''
       SELECT p.*, pr.name as provider_name
       FROM purchases p
       LEFT JOIN providers pr ON p.provider_id = pr.id
       WHERE p.cancelled = 0 AND ${purchaseBusinessScope('p')}
       ORDER BY p.date DESC
       LIMIT 100
-    ''', [PreferencesService().billarId]);
+    ''', [session.billarId]);
+    _sync.requireProviderSession(session);
+    return rows;
   }
 
   Future<List<Map<String, dynamic>>> getPurchaseDetails(int purchaseId) async {
+    final session = _sync.captureProviderSession();
     final db = await _db.database;
-    return db.rawQuery('''
+    _sync.requireProviderSession(session);
+    final rows = await db.rawQuery('''
       SELECT d.*, pd.name as product_name
       FROM purchase_details d
       LEFT JOIN products pd ON d.product_id = pd.id
@@ -364,7 +425,9 @@ class PurchasesRepository {
         WHERE p.id = d.purchase_id AND ${purchaseBusinessScope('p')}
       )
       ORDER BY d.id ASC
-    ''', [purchaseId, PreferencesService().billarId]);
+    ''', [purchaseId, session.billarId]);
+    _sync.requireProviderSession(session);
+    return rows;
   }
 
   // ── Relación proveedores ↔ productos ──
@@ -398,23 +461,29 @@ class PurchasesRepository {
   }
 
   Future<List<int>> getProviderProductIds(int providerId) async {
+    final session = _sync.captureProviderSession();
     final db = await _db.database;
+    _sync.requireProviderSession(session);
     final rows = await db.query(
       'provider_products',
       columns: ['product_id'],
       where: 'provider_id = ?',
       whereArgs: [providerId],
     );
+    _sync.requireProviderSession(session);
     return rows.map((r) => r['product_id'] as int).toList();
   }
 
   Future<List<int>> getProductProviderIds(int productId) async {
+    final session = _sync.captureProviderSession();
     final db = await _db.database;
+    _sync.requireProviderSession(session);
     final rows = await db.rawQuery('''
       SELECT pp.provider_id FROM provider_products pp
       JOIN providers p ON p.id = pp.provider_id
       WHERE pp.product_id = ? AND p.is_active = 1
     ''', [productId]);
+    _sync.requireProviderSession(session);
     return rows.map((r) => r['provider_id'] as int).toList();
   }
 

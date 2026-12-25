@@ -16,6 +16,36 @@ void main() {
     await PreferencesService().init();
     Uri? requested;
     final client = MockClient((request) async {
+      if (request.url.path == '/auth/v1/token') {
+        final payload = base64Url
+            .encode(
+              utf8.encode(
+                jsonEncode({
+                  'sub': 'owner',
+                  'exp': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+                }),
+              ),
+            )
+            .replaceAll('=', '');
+        return http.Response(
+          jsonEncode({
+            'access_token': 'eyJhbGciOiJub25lIn0.$payload.signature',
+            'token_type': 'bearer',
+            'expires_in': 3600,
+            'refresh_token': 'refresh',
+            'user': {
+              'id': 'owner',
+              'aud': 'authenticated',
+              'app_metadata': <String, dynamic>{},
+              'user_metadata': <String, dynamic>{},
+              'created_at': '2025-01-01T00:00:00Z',
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+          request: request,
+        );
+      }
       requested = request.url;
       final managers = [
         {'user_id': 'legacy', 'email': 'legacy@example.com'},
@@ -35,6 +65,10 @@ void main() {
         publishableKey: 'test-key',
         httpClient: client,
         authOptions: const FlutterAuthClientOptions(autoRefreshToken: false),
+      );
+      await Supabase.instance.client.auth.signInWithPassword(
+        email: 'owner@example.test',
+        password: 'test',
       );
       final managers = await PlayerRepository().getManagers();
       expect(requested?.queryParameters['username'], 'is.null');

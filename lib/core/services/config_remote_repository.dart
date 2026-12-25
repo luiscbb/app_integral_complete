@@ -59,7 +59,9 @@ class ConfigRemoteRepository {
     if (session == null) return null;
     void requireSameSession() {
       final current = _client.auth.currentSession;
-      if (current?.user.id != session.user.id || current?.accessToken != session.accessToken) {
+      if (!identical(current, session) ||
+          current?.user.id != session.user.id ||
+          current?.accessToken != session.accessToken) {
         throw StateError('La sesión cambió durante la descarga de configuración.');
       }
     }

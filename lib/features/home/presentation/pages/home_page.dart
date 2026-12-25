@@ -8,11 +8,13 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/routes/app_routes.dart';
 import '../../../../core/services/config_remote_repository.dart';
 import '../../../../core/services/product_realtime_service.dart';
+import '../../../../core/services/sync_service.dart';
 import '../../../../core/storage/account_storage.dart';
 import '../../../../core/storage/preferences_service.dart';
 import '../../../../core/theme/theme_provider.dart';
 import '../../../../core/widgets/module_card.dart';
 import '../../../inventory/data/repositories/product_repository.dart';
+import '../../../sales/presentation/pages/owner_sale_reviews_page.dart';
 import '../../../../features/home/presentation/widgets/home_header.dart';
 import '../../../../features/home/presentation/widgets/home_layout.dart';
 import '../widgets/home_modules.dart';
@@ -25,44 +27,68 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  final _prefs = PreferencesService();
+  PreferencesService? _pagePreferences;
+  PreferencesService get _prefs => _pagePreferences!;
   int _selectedIndex = 0;
   String _selectedCategory = 'Todos';
   final TextEditingController _searchCtrl = TextEditingController();
   bool _isSearching = false;
   RealtimeChannel? _settingsChannel;
+  Object? _productChannelOwner;
   int _stockConflictCount = 0;
+  int _ownerSaleReviewCount = 0;
   bool get _hasRetiredScope =>
-      AccountStorage.instance.requiresRestart &&
-      !AccountStorage.instance.isActive;
+      _pagePreferences?.isCurrentAccountScope != true;
 
   static const _modules = homeModules;
 
   @override
   void initState() {
     super.initState();
-    if (_hasRetiredScope) return;
+    if (!AccountStorage.instance.isActive) return;
+    _pagePreferences = PreferencesService().captureActiveScope();
     _subscribeToSettingsChanges();
-    ProductRealtimeService.instance.start();
+    _productChannelOwner = ProductRealtimeService.instance.start();
     ProductRepository.conflictChanges.addListener(_loadStockConflictCount);
+    SyncService.ownerSaleReviewChanges.addListener(_loadOwnerSaleReviewCount);
     _loadStockConflictCount();
+    _loadOwnerSaleReviewCount();
   }
 
   @override
   void dispose() {
     _settingsChannel?.unsubscribe();
-    ProductRealtimeService.instance.stop();
+    final owner = _productChannelOwner;
+    if (owner != null) ProductRealtimeService.instance.stop(owner: owner);
     ProductRepository.conflictChanges.removeListener(_loadStockConflictCount);
+    SyncService.ownerSaleReviewChanges.removeListener(_loadOwnerSaleReviewCount);
     _searchCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _loadStockConflictCount() async {
+    if (_hasRetiredScope) return;
     try {
       final conflicts = await ProductRepository().getStockConflicts();
-      if (mounted) setState(() => _stockConflictCount = conflicts.length);
+      if (mounted && !_hasRetiredScope) {
+        setState(() => _stockConflictCount = conflicts.length);
+      }
     } catch (e) {
       debugPrint('[HomePage] Error consultando conflictos de inventario: $e');
+    }
+  }
+
+  Future<void> _loadOwnerSaleReviewCount() async {
+    if (_hasRetiredScope) return;
+    try {
+      final sync = SyncService();
+      final session = sync.captureOwnerSaleReviewSession();
+      final reviews = await sync.ownerSaleReviews(session);
+      if (mounted && !_hasRetiredScope) {
+        setState(() => _ownerSaleReviewCount = reviews.length);
+      }
+    } catch (e) {
+      debugPrint('[HomePage] Error consultando ventas por revisar: $e');
     }
   }
   void _subscribeToSettingsChanges() {
@@ -77,6 +103,7 @@ class _HomePageState extends State<HomePage> {
           schema: 'public',
           table: 'billar_settings',
           callback: (payload) async {
+            if (!mounted || _hasRetiredScope) return;
             final newRecord = payload.newRecord;
             debugPrint('[HomePage] Realtime cambio en billar_settings: $newRecord');
             if (newRecord.isEmpty) return;
@@ -86,7 +113,11 @@ class _HomePageState extends State<HomePage> {
               debugPrint('[HomePage] Cambio descartado, no pertenece al usuario actual');
               return;
             }
-            await _applyRemoteSettings(newRecord);
+            try {
+              await _applyRemoteSettings(newRecord);
+            } on StateError catch (error) {
+              debugPrint('[HomePage] Configuración descartada: $error');
+            }
           },
         )
         .subscribe((status, [error]) {
@@ -174,9 +205,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _navigate(int index) async {
+    if (_hasRetiredScope) return;
     setState(() => _selectedIndex = index);
     await Navigator.pushNamed(context, _modules[index].route);
-    if (mounted && _modules[index].route == AppRoutes.config) setState(() {});
+    if (mounted && !_hasRetiredScope && _modules[index].route == AppRoutes.config) {
+      setState(() {});
+    }
   }
 
   List<HomeModule> get _filteredModules {
@@ -258,6 +292,18 @@ class _HomePageState extends State<HomePage> {
                   }),
             ),
             const Divider(color: Colors.white10, thickness: 1, indent: 20, endIndent: 20),
+            if (_ownerSaleReviewCount > 0)
+              ListTile(
+                leading: const Icon(Icons.warning_amber_rounded, color: Colors.orange),
+                title: Text('$_ownerSaleReviewCount ventas requieren revisión'),
+                trailing: TextButton(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const OwnerSaleReviewsPage()),
+                  ),
+                  child: const Text('Revisar'),
+                ),
+              ),
             if (_stockConflictCount > 0)
               ListTile(
                 leading: const Icon(Icons.warning_amber_rounded, color: Colors.orange),

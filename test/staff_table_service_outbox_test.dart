@@ -84,7 +84,7 @@ void main() {
       final now = DateTime.utc(2026, 11, 17, 18);
       var db = await DatabaseHelper.instance.database;
       try {
-        expect(await db.getVersion(), 69);
+        expect(await db.getVersion(), 70);
         expect((await db.query('existing_data')).single['value'], 'preserved');
         var outbox = StaffTableServiceOutbox(db, requireSession);
         final first = capture();

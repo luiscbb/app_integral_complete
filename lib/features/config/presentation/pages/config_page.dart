@@ -2097,22 +2097,31 @@ class _SesionSectionState extends State<_SesionSection> {
     setState(() => _loading = true);
     var failed = false;
     try {
-      await SyncService().syncAllPending();
+      await SyncService().syncAllPending().timeout(const Duration(seconds: 12));
     } catch (error, stackTrace) {
       failed = true;
       debugPrint(
         '[ConfigPage] No se pudieron sincronizar los pendientes: $error\n$stackTrace',
       );
     }
-    AccountStorage.instance.retire();
     try {
-      await Supabase.instance.client.auth.signOut().timeout(
+      await AccountStorage.instance.signOut().timeout(
         const Duration(seconds: 12),
       );
     } catch (error, stackTrace) {
       failed = true;
       debugPrint(
         '[ConfigPage] No se pudo cerrar completamente la sesión: $error\n$stackTrace',
+      );
+    }
+    try {
+      await AccountStorage.instance.deactivate().timeout(
+        const Duration(seconds: 12),
+      );
+    } catch (error, stackTrace) {
+      failed = true;
+      debugPrint(
+        '[ConfigPage] No se pudo cerrar el almacenamiento local: $error\n$stackTrace',
       );
     }
     if (mounted) {
@@ -2124,7 +2133,7 @@ class _SesionSectionState extends State<_SesionSection> {
         messenger.showSnackBar(
           const SnackBar(
             content: Text(
-              'No se pudo completar la sincronización o el cierre remoto. Los datos locales se conservan.',
+              'No se pudo completar la sincronización o el cierre de sesión. Los datos locales se conservan; reinicia la aplicación.',
             ),
           ),
         );

@@ -15,6 +15,7 @@ class DatabaseHelper {
   static bool _ffiInitialized = false;
   bool _legacyMigrationInProgress = false;
   bool _legacyClosedForMigration = false;
+  bool _legacyMigrationActivated = false;
   bool _requiresAccountScope = false;
   ScopedDatabase? _activeScopedDatabase;
   final Map<String, Future<void>> _scopeLocks = {};
@@ -24,7 +25,10 @@ class DatabaseHelper {
   bool get isAccountDatabaseAvailable =>
       !_requiresAccountScope || (_activeScopedDatabase?.isOpen ?? false);
   bool get requiresRestartAfterMigration =>
-      _legacyClosedForMigration && _activeScopedDatabase == null;
+      _legacyClosedForMigration &&
+      !_legacyMigrationActivated &&
+      _activeScopedDatabase == null;
+  bool get legacyMigrationActivated => _legacyMigrationActivated;
 
   Future<Database> get database async {
     if (_requiresAccountScope) {
@@ -52,6 +56,28 @@ class DatabaseHelper {
       throw StateError('No se puede activar la base de la cuenta.');
     }
     _activeScopedDatabase = database;
+  }
+
+  void confirmAccountActivation(ScopedDatabase database) {
+    if (!identical(_activeScopedDatabase, database) || !database.isOpen) {
+      throw StateError('No se puede confirmar la base de la cuenta.');
+    }
+    if (_legacyClosedForMigration) _legacyMigrationActivated = true;
+  }
+
+  Future<void> deactivateAccountDatabase() async {
+    final database = _activeScopedDatabase;
+    if (database == null) return;
+    if (database.isOpen) {
+      throw StateError(
+        'El ámbito de la base debe invalidarse antes del cierre.',
+      );
+    }
+    await database.close();
+    if (!identical(_activeScopedDatabase, database)) {
+      throw StateError('La base local cambió durante el cierre.');
+    }
+    _activeScopedDatabase = null;
   }
 
   Future<bool> hasLegacyDatabase() async =>
@@ -369,7 +395,7 @@ class DatabaseHelper {
     final path = await _databasePath(filePath);
     return await openDatabase(
       path,
-      version: 69,
+      version: 70,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
       singleInstance: singleInstance,
@@ -377,6 +403,32 @@ class DatabaseHelper {
   }
 
   Future<void> _upgradeDB(Database db, int oldV, int newV) async {
+    if (oldV < 70) {
+      await _createPendingOwnerTransactions(db);
+      if (!await _hasColumn(
+        db,
+        'pending_owner_transactions',
+        'manual_review',
+      )) {
+        await db.execute(
+          'ALTER TABLE pending_owner_transactions ADD COLUMN manual_review INTEGER NOT NULL DEFAULT 0 CHECK (manual_review IN (0, 1))',
+        );
+      }
+      if (!await _hasColumn(db, 'pending_owner_transactions', 'review_code')) {
+        await db.execute(
+          'ALTER TABLE pending_owner_transactions ADD COLUMN review_code TEXT',
+        );
+      }
+      if (!await _hasColumn(
+        db,
+        'pending_owner_transactions',
+        'review_message',
+      )) {
+        await db.execute(
+          'ALTER TABLE pending_owner_transactions ADD COLUMN review_message TEXT',
+        );
+      }
+    }
     if (oldV < 69) {
       await _createStaffTableStockCache(db);
     }
@@ -1216,6 +1268,9 @@ class DatabaseHelper {
         billar_id TEXT NOT NULL,
         request_id TEXT NOT NULL UNIQUE,
         payload TEXT NOT NULL,
+        manual_review INTEGER NOT NULL DEFAULT 0 CHECK (manual_review IN (0, 1)),
+        review_code TEXT,
+        review_message TEXT,
         PRIMARY KEY (kind, local_id)
       )
     ''');

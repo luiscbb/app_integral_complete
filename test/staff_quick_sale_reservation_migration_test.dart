@@ -52,7 +52,7 @@ void main() {
     await oldDatabase.close();
     final db = await DatabaseHelper.instance.database;
     try {
-      expect(await db.getVersion(), 69);
+      expect(await db.getVersion(), 70);
       expect((await db.query('staff_sale_cart')).single['quantity'], 2);
       expect(await db.query('staff_quick_sale_reservation_identity'), isEmpty);
     } finally {
